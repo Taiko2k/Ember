@@ -6,58 +6,35 @@ This dashboard tiles your windows and allows you to send them to and from your V
 
 This project is alpha quality. Run at your own risk.
 
+## Requirements
+
+- GNOME Shell 49–51 and [Monado](https://monado.freedesktop.org/) (for example through Envision)
+- Rust with the WASM target: `rustup target add wasm32-unknown-unknown`
+- For voice (optional): ROCm on AMD, or otherwise `cmake`, `clang`, `glslc` and the Vulkan headers
+
 ## Build
 
-From the repository root:
-
 ```sh
-rustup target add wasm32-unknown-unknown
-tools/build-host.sh     # host + emberctl + both WASM modules (the commands below), picks the voice backend
+tools/build-host.sh
 ```
 
-`tools/build-host.sh` uses ROCm/HIP when it is installed and Vulkan otherwise; force one with
-`EMBER_VOICE_BACKEND=hip|vulkan|cpu`. It prints the backend it chose and says what to install if
-the Vulkan build tools are missing. The same by hand:
+It picks the voice backend for you (ROCm if installed, else Vulkan) and tells you what to install if anything is missing.
 
-```sh
-# the host (and emberctl): feature voice-hip (default), voice-vulkan, or neither (CPU only)
-PATH=/opt/rocm/bin:$PATH CARGO_TARGET_DIR=target/host cargo build --release -p ember-host
-# without ROCm: ... cargo build --release -p ember-host --no-default-features --features voice-vulkan
-# the WASM modules: dock + window placement, and the agent widgets
-CARGO_TARGET_DIR=target/host cargo build --release --target wasm32-unknown-unknown \
-  --manifest-path crates/ember-host/modules/dashboard/Cargo.toml
-CARGO_TARGET_DIR=target/host cargo build --release --target wasm32-unknown-unknown \
-  --manifest-path crates/ember-host/modules/agent/Cargo.toml
-```
+## Install and run
 
-Outputs: `target/host/release/ember-host`, `target/host/release/emberctl` and
-`target/host/wasm32-unknown-unknown/release/ember_mod_{dashboard,agent}.wasm`.
+1. Install the GNOME extension, then log out and back in:
+   ```sh
+   tools/install-extension.sh
+   ```
+2. Start Monado, then run Ember from a terminal:
+   ```sh
+   tools/ember-host-run.sh
+   ```
+   The first time, approve Ember in the dialog on your desktop.
+3. Optional: add Ember to Envision with `tools/install-envision-host-plugin.sh`, then enable "Ember" in Envision's plugin list.
 
-Enable at most one of `voice-hip` / `voice-vulkan`. If the GPU backend cannot start at run time, the
-host retries on the CPU and shows a one-time note (`--voice-cpu` forces the CPU).
-
-**Tests.** Crates run their tests with `cargo test -p <crate>` (e.g. `-p ember-host`, `-p ember-layout`,
-`-p ember-ui`). The modules are separate workspaces; run their logic tests natively:
-`cargo test --manifest-path crates/ember-host/modules/dashboard/Cargo.toml` (same for `agent`).
-Without a headset, `target/host/release/ember-host --headless --fake-bridge --fake-aim` runs the host
-with no XR and no GNOME; headset checklists are in `crates/ember-host/TESTING.md`.
-
-## Install
-
-1. **GNOME extension:** `tools/install-extension.sh` links it into
-   `$XDG_DATA_HOME/gnome-shell/extensions/` and enables it. Log out and back in.
-2. **Speech models (optional):** put `ggml-large-v3-turbo.bin` (final text) and
-   `ggml-base.en.bin` (live partials) from whisper.cpp in `$XDG_DATA_HOME/ember/models`
-   (default `~/.local/share/ember/models`). Other paths: `--voice-model`, `--voice-partial-model`.
-3. **First run, from a terminal:** start Monado, then `tools/ember-host-run.sh`. Approve the
-   extension's consent dialog on the desktop. The token is kept in `$XDG_CONFIG_HOME/ember`, so later
-   starts don't ask until the binary changes. Log: `$XDG_RUNTIME_DIR/ember-host.log`.
-4. **Envision plugin (optional):** `tools/install-envision-host-plugin.sh`, then enable "Ember" in
-   Envision's plugin list.
-
-Useful run options (`ember-host --help` lists all): `--direct` (Mutter virtual monitor, no extension,
-no input), `--fake-bridge` (canned apps, no GNOME), `--no-voice`, `--no-agent`, `--agent codex|claude`.
-The agent backend (`codex` or `claude`) must be on `PATH`.
+Speech models are offered for download in the headset the first time you use dictation.
+Log: `$XDG_RUNTIME_DIR/ember-host.log`. All options: `target/host/release/ember-host --help`.
 
 ## Controls
 
