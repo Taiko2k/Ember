@@ -17,6 +17,7 @@ Monado is the only target runtime. Never stop or restart a monado-service you di
 
 ## Privacy: nothing personal in the project folder
 The project folder is meant to be shared. Never write private information into it: no personal data, window titles, transcripts, conversation content, screenshots or eye captures, logs, tokens, and no absolute paths to the user's home directory or files (use paths relative to the repository, or `$HOME`/XDG variables in code and docs).
+Exception: showcase images the user chooses for the README (in `data/branding/`). Point out any personal details they show (usernames, hostnames, window text) before adding one.
 Anything user-specific belongs in the XDG user folders, under a `ember` subfolder:
 - user data (models, saved layouts, history, captures you need to keep): `$XDG_DATA_HOME/ember` (default `~/.local/share/ember`);
 - settings: `$XDG_CONFIG_HOME/ember` (default `~/.config/ember`);

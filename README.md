@@ -1,10 +1,19 @@
 # ![Ember XR](data/branding/ember-xr-readme.png)
 
-Ember is a VR dashboard overlay for the agentic era. It currently works on Linux with OpenXR and Monado in a GNOME session only.
+Ember is a VR dashboard overlay. It currently works on Linux with OpenXR and Monado in a GNOME session only.
 
-This dashboard tiles your windows and allows you to send them to and from your VR space and desktop. 
+This project is a vibe coded research concept and is alpha quality. Run at your own risk.
 
-This project is alpha quality. Run at your own risk.
+![Ember in the headset: a terminal window above the dock, over the Afterglow sky](data/branding/ember-xr-screenshot.webp)
+
+## Features
+
+ - Launch and tile your windows
+ - Move windows to and from your desktop
+ - Playspace mover (tap and hold `B`)
+ - Dictation support (hold `Y`)
+ - Automatic audio device switching
+ - AI agent connection
 
 ## Requirements
 
