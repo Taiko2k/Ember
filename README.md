@@ -2,6 +2,8 @@
 
 Ember is a VR dashboard overlay. It currently works on Linux with OpenXR and Monado in a GNOME session only.
 
+Windows can be placed from your desktop into the VR environment and moved independently. This is achieved using a GNOME extension.
+
 This project is a vibe coded research concept and is alpha quality. Run at your own risk.
 
 ![Ember in the headset: a terminal window above the dock, over the Afterglow sky](data/branding/ember-xr-screenshot.webp)
