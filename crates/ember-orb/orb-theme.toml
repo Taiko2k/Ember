@@ -1,0 +1,112 @@
+# Colours are sRGB. Durations are seconds. Intensity gains are linear.
+[glass]
+shell_color = "#10141F"
+shell_opacity = 0.985
+rim_color = "#C2D1E9"
+rim_power = 3.4
+rim_tint = 0.68
+rim_bias = 0.91
+reflection_top = "#8394B4"
+reflection_bottom = "#222638"
+reflection_strength = 0.115
+reflection_lod = 0.0
+highlight_color = "#C7D7FF"
+highlight_strength = 0.11
+
+[cloud]
+radius = 0.88                 # fraction of the shell radius
+scale = 3.1                   # noise cells per shell radius
+density_low = 0.30
+density_high = 0.82
+detail_mix = 0.27
+edge_falloff = 1.1
+spiral_contrast = 0.66
+ripple_frequency = 13.5       # radians per shell radius
+band_frequency = 9.0          # radians per shell radius
+band_contrast = 0.38
+
+[motion]
+transition_s = 0.30
+breathing_period_s = 4.6
+approval_period_s = 3.4
+swirl_period_s = 8.5
+ripple_period_s = 0.90
+flow_cells_per_s = [0.071, -0.045, 0.033]
+voice_response_s = 0.055
+tool_attack_s = 0.065
+tool_decay_s = 0.49
+done_attack_s = 0.23
+done_fade_s = 0.53
+error_fade_s = 0.90
+
+[state.idle]
+color = "#91A6C5"
+glow = 0.145
+rim = 0.26
+swirl = 0.16
+ripple = 0.0
+flow_speed = 0.30
+
+[state.listening]
+color = "#78CCFA"
+glow = 0.29
+rim = 0.34
+swirl = 0.12
+ripple = 0.015
+flow_speed = 0.45
+
+[state.thinking]
+color = "#AEABF7"
+glow = 0.52
+rim = 0.34
+swirl = 1.0
+ripple = 0.0
+flow_speed = 1.0
+
+[state.working]
+color = "#78EAC4"
+glow = 0.41
+rim = 0.34
+swirl = 0.38
+ripple = 0.0
+flow_speed = 1.45
+
+[state.waiting_approval]
+color = "#FFB86B"
+glow = 0.55
+rim = 0.35
+swirl = 0.19
+ripple = 0.0
+flow_speed = 0.18
+
+[state.done]
+color = "#D9FFF5"
+glow = 0.145
+rim = 0.26
+swirl = 0.16
+ripple = 0.0
+flow_speed = 0.30
+
+[state.error]
+color = "#FF596B"
+glow = 0.23
+rim = 0.28
+swirl = 0.18
+ripple = 0.0
+flow_speed = 0.25
+
+[response]
+idle_breath_glow = 0.115
+idle_breath_rim = 0.038
+voice_glow = 0.72
+voice_rim = 0.19
+voice_ripple = 0.37
+tool_glow = 0.92
+tool_rim = 0.25
+tool_ripple = 0.12
+approval_glow = 0.115
+approval_rim = 0.042
+done_glow = 1.85
+done_rim = 0.70
+error_glow = 0.57
+error_rim = 0.32

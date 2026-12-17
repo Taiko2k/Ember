@@ -1,0 +1,2432 @@
+// Ember Bridge: GNOME Shell side of the Ember VR dashboard.
+//
+// Owns one high-resolution virtual monitor (the "dashboard monitor") throughout the
+// VR session, moves the windows the user picks onto it, tiles them,
+// reports where they are, injects VR pointer/keyboard input, and puts every
+// window back when the session closes. Hiding the overlay keeps the tiles live.
+//
+// D-Bus: name org.ember.Bridge, object /org/ember/Bridge, interface org.ember.Bridge1.
+//
+// Access: a client must call Hello first. The first time a program asks, GNOME Shell shows
+// a dialog; when the user allows it, the client gets a token to present next time. Only
+// the client that opened the dashboard may drive it, and input only reaches the dashboard
+// monitor. This keeps other programs, and sandboxed apps that can see the session bus,
+// from using the bridge. It cannot stop a program running unsandboxed as the same user.
+
+import Clutter from 'gi://Clutter';
+import Cogl from 'gi://Cogl';
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+import GObject from 'gi://GObject';
+import IBus from 'gi://IBus';
+import Meta from 'gi://Meta';
+import Shell from 'gi://Shell';
+import St from 'gi://St';
+
+import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+import {getIBusManager} from 'resource:///org/gnome/shell/misc/ibusManager.js';
+import * as AppFavorites from 'resource:///org/gnome/shell/ui/appFavorites.js';
+import * as Dialog from 'resource:///org/gnome/shell/ui/dialog.js';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as ModalDialog from 'resource:///org/gnome/shell/ui/modalDialog.js';
+import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
+import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
+
+import {parseState, planLayout, planRestore, snapshotLayout} from './displayLayout.js';
+
+Gio._promisify(Gio.DBusConnection.prototype, 'call');
+
+const BUS_NAME = 'org.ember.Bridge';
+const OBJECT_PATH = '/org/ember/Bridge';
+const IFACE_NAME = 'org.ember.Bridge1';
+
+const IFACE_XML = `
+<node>
+  <interface name="${IFACE_NAME}">
+    <method name="Hello">
+      <arg type="s" direction="in" name="saved_token"/>
+      <arg type="s" direction="out" name="token"/>
+    </method>
+    <method name="OpenDashboard">
+      <arg type="i" direction="in" name="width_px"/>
+      <arg type="i" direction="in" name="height_px"/>
+      <arg type="d" direction="in" name="scale"/>
+      <arg type="u" direction="out" name="pipewire_node_id"/>
+    </method>
+    <method name="CloseDashboard"/>
+    <method name="CloseDashboardForExit"/>
+    <method name="SetDashboardVisible">
+      <arg type="b" direction="in" name="visible"/>
+    </method>
+    <method name="SetWindowMode">
+      <arg type="u" direction="in" name="mode"/>
+    </method>
+    <method name="ListItems">
+      <arg type="s" direction="out" name="items_json"/>
+    </method>
+    <method name="ActivateItem">
+      <arg type="s" direction="in" name="item_id"/>
+    </method>
+    <method name="ActivateItemTraced">
+      <arg type="s" direction="in" name="item_id"/>
+      <arg type="t" direction="in" name="job"/>
+    </method>
+    <method name="HideAll"/>
+    <method name="CloseWindow">
+      <arg type="s" direction="in" name="id"/>
+    </method>
+    <method name="SetPin">
+      <arg type="s" direction="in" name="id"/>
+      <arg type="s" direction="in" name="mode"/>
+    </method>
+    <method name="ResizeWindow">
+      <arg type="s" direction="in" name="id"/>
+      <arg type="i" direction="in" name="width"/>
+      <arg type="i" direction="in" name="height"/>
+    </method>
+    <method name="GetLayout">
+      <arg type="s" direction="out" name="layout_json"/>
+    </method>
+    <method name="PointerMotion">
+      <arg type="d" direction="in" name="x"/>
+      <arg type="d" direction="in" name="y"/>
+    </method>
+    <method name="PointerButton">
+      <arg type="u" direction="in" name="button"/>
+      <arg type="b" direction="in" name="pressed"/>
+    </method>
+    <method name="PointerScroll">
+      <arg type="d" direction="in" name="dx"/>
+      <arg type="d" direction="in" name="dy"/>
+    </method>
+    <method name="Key">
+      <arg type="u" direction="in" name="keyval"/>
+      <arg type="b" direction="in" name="pressed"/>
+    </method>
+    <method name="KeyCode">
+      <arg type="u" direction="in" name="evdev_keycode"/>
+      <arg type="b" direction="in" name="pressed"/>
+    </method>
+    <method name="FocusWindow">
+      <arg type="s" direction="in" name="id"/>
+    </method>
+    <method name="TypeText">
+      <arg type="s" direction="in" name="text"/>
+    </method>
+    <method name="PressEnter"/>
+    <signal name="ItemsChanged"/>
+    <signal name="LayoutChanged">
+      <arg type="s" name="layout_json"/>
+    </signal>
+    <signal name="TextFocus">
+      <arg type="b" name="focused"/>
+      <arg type="s" name="window_id"/>
+      <arg type="u" name="purpose"/>
+    </signal>
+  </interface>
+</node>`;
+
+const LAYOUT_WIDTH_SCALE = {split: 1.25, multiple: 2};
+const TEXT_FOCUS_SAMPLE_MS = 50;
+const TEXT_FOCUS_DEBOUNCE_US = 150_000;
+const IBUS_PURPOSE = [
+    'NORMAL', 'ALPHA', 'DIGITS', 'NUMBER', 'PHONE', 'URL', 'EMAIL', 'NAME',
+    'PASSWORD', 'PASSWORD', 'TERMINAL', 'DATE', 'TIME', 'DATETIME',
+].map(name => Clutter.InputContentPurpose[name]);
+const TILE_GAP = 16; // logical px between tiles and around the edge
+const CONFIG_DIR = GLib.build_filenamev([GLib.get_user_config_dir(), 'ember']);
+// [{exe, token_sha256, approved}]: programs the user allowed, and a hash of the token each holds.
+const APPROVALS_PATH = GLib.build_filenamev([CONFIG_DIR, 'approved-callers.json']);
+// Written by tools/headless-shell.sh into its private config. Honoured only in a headless
+// shell, so the automated tests run without a dialog nobody can click.
+const TEST_TRUST_PATH = GLib.build_filenamev([CONFIG_DIR, 'trust-all-callers-in-headless-test-shell']);
+const CONSENT_TIMEOUT_S = 120;
+// What OpenDashboard accepts (physical px of the virtual monitor, and its GNOME scale).
+const DASH_MIN_PX = 640;
+const DASH_MAX_PX = 8192;
+const DASH_MIN_SCALE = 1;
+const DASH_MAX_SCALE = 4;
+const ERR = 'org.ember.Bridge1.Error';
+const DISPLAY_CONFIG = 'org.gnome.Mutter.DisplayConfig';
+const DISPLAY_CONFIG_PATH = '/org/gnome/Mutter/DisplayConfig';
+const APPLY_TEMPORARY = 1; // ApplyMonitorsConfig method: not saved to monitors.xml
+// After the dashboard closes: wait this often, this many times, for its monitor to go.
+const LAYOUT_RESTORE_POLL_MS = 300;
+const LAYOUT_RESTORE_TRIES = 10;
+// TypeText: longest text accepted, and the pause between characters.
+const TYPE_MAX_CHARS = 4000;
+const TYPE_PENDING_MAX = 4100; // typed-but-not-sent keys allowed in the queue at once
+const TYPE_INTERVAL_MS = 4;
+const RESTORE_SETTLE_MS = 150;
+// Tiles: requests to reach the tile rect are repeated at these delays after a retile, since
+// unmaximize, monitor moves and slow clients don't always take the first one.
+const SETTLE_RETRY_MS = [150, 400, 900, 1600];
+// A window joining the dashboard stays out of the VR layout until it reaches its tile size
+// (so VR never shows it at its old size first), but no longer than this.
+const FRESH_HIDE_MS = 1000;
+const TILE_SIZE_TOLERANCE = 8; // logical pixels, including client resize increments
+// A tile that changes size on its own (a client applying its saved size late) is put back,
+// at most this many times per window within CORRECTION_WINDOW_MS, so we never fight a client.
+const CORRECTION_BUDGET = 4;
+const CORRECTION_WINDOW_MS = 3000;
+const MONITOR_EDGE_RATIO = 0.90;
+const NORMAL_SIZE_RATIO = 0.85;
+
+function log(msg) {
+    console.log(`[ember] ${msg}`);
+}
+
+function activationStage(job, stage) {
+    if (job)
+        log(`[activation] job=${job} stage=${stage} +${((GLib.get_monotonic_time() - job) / 1000).toFixed(1)}ms`);
+}
+
+function bridgeError(name, message) {
+    const e = new Error(message);
+    e.dbusError = name;
+    return e;
+}
+
+const denied = msg => bridgeError(`${ERR}.AccessDenied`, msg);
+
+function sha256(text) {
+    return GLib.compute_checksum_for_string(GLib.ChecksumType.SHA256, text, -1);
+}
+
+function randomToken() {
+    const stream = Gio.File.new_for_path('/dev/urandom').read(null);
+    try {
+        const bytes = stream.read_bytes(32, null).toArray();
+        if (bytes.length !== 32)
+            throw new Error('short read from /dev/urandom');
+        return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+    } finally {
+        stream.close(null);
+    }
+}
+
+function windowId(w) {
+    return String(w.get_id());
+}
+
+function isEligible(w) {
+    // Native Wayland and XWayland windows are both eligible. XWayland apps work but are
+    // rendered at 1x and upscaled, so they look softer than native Wayland apps.
+    if (!w)
+        return false;
+    if (w.get_window_type() !== Meta.WindowType.NORMAL)
+        return false;
+    if (w.is_skip_taskbar() || w.get_transient_for())
+        return false;
+    return true;
+}
+
+function allWindows() {
+    return global.get_window_actors().map(a => a.meta_window).filter(w => w);
+}
+
+function rectOf(w) {
+    const r = w.get_frame_rect();
+    return {x: r.x, y: r.y, width: r.width, height: r.height};
+}
+
+// Emission hooks run before Shell's existing Shell.WM signal handlers. Arm its
+// one-shot skip only for an effect Mutter actually emits for this window.
+function skipEffect(signal, matches) {
+    const wm = global.window_manager;
+    const id = GObject.signal_lookup(signal, Shell.WM.$gtype);
+    const hook = GObject.signal_add_emission_hook(id, 0, (_hint, [emitter, actor]) => {
+        const w = actor?.meta_window;
+        if (emitter === wm && w && matches(w)) {
+            Main.wm.skipNextEffect(actor);
+            log(`skipped ${signal} effect for ${windowId(w)}`);
+        }
+        return true;
+    });
+    return () => GObject.signal_remove_emission_hook(id, hook);
+}
+
+function withoutWindowEffect(w, change) {
+    const actor = w.get_compositor_private();
+    if (!actor) {
+        change();
+        return;
+    }
+    const wm = Main.wm;
+    // Private Shell field: if a Shell version lacks it, only skip (never clear).
+    const skipped = wm._skippedActors;
+    const alreadySkipped = skipped?.has?.(actor) ?? true;
+    wm.skipNextEffect(actor);
+    try {
+        change();
+    } finally {
+        // GNOME Shell 49–51 has no cancellation API. A plain move or resize may
+        // emit no effect, so clear our unused skip before it affects a later action.
+        if (!alreadySkipped)
+            skipped.delete(actor);
+    }
+}
+
+function skipVisibilityEffect(w, signal) {
+    const stop = skipEffect(signal, win => win === w);
+    // Mutter processes queued visibility in CALC_SHOWING, ahead of BEFORE_REDRAW.
+    global.compositor.get_laters().add(Meta.LaterType.BEFORE_REDRAW, () => {
+        stop();
+        return GLib.SOURCE_REMOVE;
+    });
+}
+
+export default class EmberExtension extends Extension {
+    enable() {
+        this._dash = null; // {sessionPath, streamPath, nodeId, connector, monitorIndex, ownerName, ...}
+        this._tiles = []; // MetaWindow[] in order, on the dashboard
+        // Pinned windows: MetaWindow -> 'left' | 'right' (a copy docked on that wrist in VR)
+        // or 'detached' (floating free in VR, off the dashboard). They stay on the dashboard
+        // monitor, and keep the stream running, even while the dashboard is closed. One that
+        // is not a tile waits on the shelf, a row under the tiles that VR never shows as such.
+        this._pins = new Map();
+        this._sizes = new Map(); // MetaWindow -> requested logical dimensions
+        this._fresh = new Map(); // MetaWindow -> {since (monotonic us), timer}: joined, not yet at tile size
+        this._tileJobs = new Map(); // MetaWindow -> traced dock activation
+        this._corrections = new Map(); // MetaWindow -> {since (monotonic us), count}
+        this._settleSources = new Set(); // pending SETTLE_RETRY_MS timeouts
+        this._saved = new Map(); // windowId -> saved desktop state
+        this._desktopRects = new Map(); // windowId -> last normal desktop rect and work area
+        this._natural = new Map(); // windowId -> size and state of the window's first frame
+        this._pendingShows = new Map(); // MetaWindow -> first-show and unmanage handlers
+        this._restoring ??= new WeakMap(); // MetaWindow -> current desktop restore, including across disable
+        this._closingWindows ??= new WeakSet(); // MetaWindow -> pending Ember close
+        this._geomSignals = new Map(); // windowId -> [ [obj, id], ... ]
+        this._lastShown = []; // windowIds shown when the dashboard last closed
+        this._pendingApps = new Map(); // appId -> {expiry (monotonic us), job}
+        this._clients = new Map(); // unique bus name -> {exe}: approved with Hello this session
+        this._denied = new Set(); // unique bus names the user refused this session
+        this._consent = null; // the open consent dialog, if any
+        this._held = new Set(); // buttons and keys pressed through the bridge, not yet released
+        this._indicator = null;
+        this._signalIds = [];
+        this._windowSignals = new Map(); // windowId -> [ [obj, id], ... ]
+        this._itemsIdle = 0;
+        this._layoutIdle = 0;
+        this._layoutUrgent = false;
+        this._retileIdle = 0;
+        this._popupSignals = [];
+        this._pointer = null;
+        this._keyboard = null;
+        this._typeQueue = []; // keysyms waiting to be typed by TypeText / PressEnter
+        this._typeSource = 0;
+        this._textFocusSource = 0;
+        this._textFocusPending = this._textFocusSent = null;
+        this._textFocusSince = 0;
+        this._x11TextFocus = null;
+        this._timeouts = new Set(); // one-shot GLib timeouts to cancel on disable
+        this._layoutRead = null; // GetCurrentState in flight while the dashboard opens
+        this._layoutRestore = null; // the running _restoreLayoutAfter
+        this._enabled = true;
+
+        this._dbus = Gio.DBusExportedObject.wrapJSObject(IFACE_XML, this);
+        this._dbus.export(Gio.DBus.session, OBJECT_PATH);
+        this._nameId = Gio.bus_own_name_on_connection(Gio.DBus.session, BUS_NAME,
+            Gio.BusNameOwnerFlags.REPLACE, null, () => log(`lost bus name ${BUS_NAME}`));
+        // Forget clients when they disconnect.
+        this._nameOwnerSub = Gio.DBus.session.signal_subscribe('org.freedesktop.DBus',
+            'org.freedesktop.DBus', 'NameOwnerChanged', '/org/freedesktop/DBus', null,
+            Gio.DBusSignalFlags.NONE, (_c, _s, _p, _i, _n, params) => {
+                const [name, , newOwner] = params.deepUnpack();
+                if (newOwner === '' && name.startsWith(':')) {
+                    this._clients.delete(name);
+                    this._denied.delete(name);
+                }
+            });
+
+        const appSys = Shell.AppSystem.get_default();
+        this._connect(appSys, 'app-state-changed', () => this._queueItemsChanged());
+        this._connect(AppFavorites.getAppFavorites(), 'changed', () => this._queueItemsChanged());
+        this._connect(global.display, 'window-created', (_d, w) => this._onWindowCreated(w));
+        // Decide at map time, when Mutter has placed the window on its monitor.
+        this._stopMapEffectHook = skipEffect('map', w => this._skipMapEffect(w));
+        this._stopSizeEffectHook = skipEffect('size-change', w => {
+            const monitor = this._dashMonitorIndex();
+            return (monitor >= 0 && w.get_monitor() === monitor) ||
+                (this._pendingShows.has(w) && this._skipMapEffect(w));
+        });
+        this._connect(global.display, 'notify::focus-window', () => {
+            if (this._x11TextFocus?.window !== global.display.focus_window)
+                this._x11TextFocus = null;
+            if (this._dash)
+                this._queueLayout();
+        });
+        const ibus = getIBusManager();
+        this._connect(ibus, 'focus-in', () => {
+            const window = global.display.focus_window;
+            if (window?.get_client_type() === Meta.WindowClientType.X11)
+                this._x11TextFocus = {window, purpose: Clutter.InputContentPurpose.NORMAL, hints: 0};
+        });
+        this._connect(ibus, 'focus-out', () => { this._x11TextFocus = null; });
+        this._connect(ibus, 'set-content-type', (_manager, purpose, hints) => {
+            if (this._x11TextFocus) {
+                this._x11TextFocus.purpose = IBUS_PURPOSE[purpose] ?? Clutter.InputContentPurpose.NORMAL;
+                this._x11TextFocus.hints = hints;
+            }
+        });
+        this._connect(Main.layoutManager, 'monitors-changed', () => this._onMonitorsChanged());
+        for (const w of allWindows()) {
+            if (isEligible(w))
+                this._watchGeometry(w);
+        }
+        log('enabled');
+    }
+
+    disable() {
+        this._consent?.finish(false);
+        this._cancelTyping();
+        this._closeDashboard(true);
+        this._enabled = false;
+        for (const id of this._timeouts)
+            GLib.source_remove(id);
+        this._timeouts.clear();
+        this._stopMapEffectHook();
+        this._stopSizeEffectHook();
+        for (const w of this._pendingShows.keys())
+            this._forgetFirstShow(w);
+        this._hideIndicator();
+        if (this._nameOwnerSub)
+            Gio.DBus.session.signal_unsubscribe(this._nameOwnerSub);
+        this._nameOwnerSub = 0;
+        this._clients.clear();
+        this._denied.clear();
+        for (const [obj, id] of this._signalIds)
+            obj.disconnect(id);
+        this._signalIds = [];
+        for (const wid of [...this._windowSignals.keys()])
+            this._untrackWindow(wid);
+        for (const wid of [...this._geomSignals.keys()])
+            this._unwatchGeometry(wid);
+        this._sizes.clear();
+        this._cancelSettle();
+        for (const w of [...this._fresh.keys()])
+            this._forgetFresh(w);
+        this._corrections.clear();
+        if (this._itemsIdle)
+            GLib.source_remove(this._itemsIdle);
+        if (this._layoutIdle)
+            GLib.source_remove(this._layoutIdle);
+        if (this._retileIdle)
+            GLib.source_remove(this._retileIdle);
+        this._itemsIdle = this._layoutIdle = this._retileIdle = 0;
+        if (this._nameId)
+            Gio.bus_unown_name(this._nameId);
+        this._nameId = 0;
+        this._dbus?.unexport();
+        this._dbus = null;
+        this._pointer = this._keyboard = null;
+        this._x11TextFocus = null;
+        log('disabled');
+    }
+
+    _connect(obj, signal, fn) {
+        this._signalIds.push([obj, obj.connect(signal, fn)]);
+    }
+
+    // ---------------------------------------------------------------- callers
+
+    // The headless test shell (tools/headless-shell.sh) trusts every caller. Nowhere else.
+    _testTrust() {
+        if (!global.backend.is_headless() || !GLib.file_test(TEST_TRUST_PATH, GLib.FileTest.EXISTS))
+            return false;
+        if (!this._loggedTestTrust) {
+            log('headless test shell: trusting every caller');
+            this._loggedTestTrust = true;
+        }
+        return true;
+    }
+
+    // The program behind a bus name. The path is only meaningful in our own mount
+    // namespace: a Flatpak, Snap or container can put anything at any path inside its own.
+    async _callerExe(sender) {
+        const pidOf = async () => (await Gio.DBus.session.call('org.freedesktop.DBus',
+            '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'GetConnectionUnixProcessID',
+            new GLib.Variant('(s)', [sender]), new GLib.VariantType('(u)'),
+            Gio.DBusCallFlags.NONE, -1, null)).deepUnpack()[0];
+        const pid = await pidOf();
+        if (GLib.file_read_link(`/proc/${pid}/ns/mnt`) !== GLib.file_read_link('/proc/self/ns/mnt'))
+            throw denied('programs in another mount namespace (Flatpak, Snap, containers) cannot use the bridge');
+        const exe = GLib.file_read_link(`/proc/${pid}/exe`).replace(/ \(deleted\)$/, '');
+        // The sender still owning its name means it is still alive, so the pid was not reused
+        // by another process between the two lookups.
+        if (await pidOf() !== pid)
+            throw denied('caller changed while it was being checked');
+        return exe;
+    }
+
+    _loadApprovals() {
+        try {
+            const [, bytes] = GLib.file_get_contents(APPROVALS_PATH);
+            const list = JSON.parse(new TextDecoder().decode(bytes));
+            return Array.isArray(list) ? list : [];
+        } catch {
+            return [];
+        }
+    }
+
+    _saveApprovals(list) {
+        GLib.mkdir_with_parents(CONFIG_DIR, 0o700);
+        Gio.File.new_for_path(APPROVALS_PATH).replace_contents(
+            new TextEncoder().encode(`${JSON.stringify(list, null, 1)}\n`), null, false,
+            Gio.FileCreateFlags.PRIVATE | Gio.FileCreateFlags.REPLACE_DESTINATION, null);
+    }
+
+    _forgetApprovals() {
+        try {
+            Gio.File.new_for_path(APPROVALS_PATH).delete(null);
+        } catch {}
+        log('forgot every approved program; each will ask again next time');
+    }
+
+    // Returns the token the client should keep: the one it sent when that still holds, a new
+    // one after the user approves it, or '' in the test shell.
+    async _hello(sender, savedToken) {
+        if (this._clients.has(sender))
+            return savedToken;
+        if (this._denied.has(sender))
+            throw denied('the user refused this program access to the Ember bridge');
+        if (this._testTrust()) {
+            this._clients.set(sender, {exe: '(headless test shell)'});
+            return '';
+        }
+        const exe = await this._callerExe(sender);
+        const approvals = this._loadApprovals();
+        if (savedToken && approvals.some(a => a.exe === exe && a.token_sha256 === sha256(savedToken))) {
+            this._clients.set(sender, {exe});
+            log(`${sender} (${exe}) presented a valid token`);
+            return savedToken;
+        }
+        if (this._consent)
+            throw bridgeError(`${ERR}.Busy`, 'another approval request is waiting for the user');
+        const allowed = await this._askConsent(exe);
+        if (allowed === null)
+            throw bridgeError(`${ERR}.Busy`, 'could not ask the user right now (screen locked?); try again');
+        if (!allowed) {
+            this._denied.add(sender);
+            log(`user denied ${sender} (${exe})`);
+            throw denied('the user refused this program access to the Ember bridge');
+        }
+        const token = randomToken();
+        this._saveApprovals([...approvals.filter(a => a.exe !== exe),
+            {exe, token_sha256: sha256(token), approved: GLib.DateTime.new_now_local().format_iso8601()}]);
+        this._clients.set(sender, {exe});
+        log(`user allowed ${sender} (${exe})`);
+        return token;
+    }
+
+    // true = allow, false = deny or no answer in time, null = the dialog could not be shown.
+    // While it is open the bridge injects no input, so a client cannot click Allow itself.
+    _askConsent(exe) {
+        return new Promise(resolve => {
+            const dialog = new ModalDialog.ModalDialog({destroyOnClose: true});
+            dialog.contentLayout.add_child(new Dialog.MessageDialogContent({
+                title: 'Allow VR dashboard access?',
+                description: `${exe} wants to control the Ember VR dashboard.\n\n` +
+                    'It will be able to see your windows, show them in VR, and send keyboard and ' +
+                    'mouse input to the windows on the VR dashboard.\n\n' +
+                    'Only allow this if you just started Ember.',
+            }));
+            let timer = 0;
+            const finish = answer => {
+                if (this._consent !== consent)
+                    return;
+                this._consent = null;
+                if (timer)
+                    GLib.source_remove(timer);
+                timer = 0;
+                if (answer !== null)
+                    dialog.close();
+                resolve(answer);
+            };
+            const consent = {dialog, finish};
+            // No default button: a stray Enter must not allow it.
+            dialog.addButton({label: 'Deny', action: () => finish(false), key: Clutter.KEY_Escape});
+            dialog.addButton({label: 'Allow', action: () => finish(true)});
+            this._consent = consent;
+            if (!dialog.open()) {
+                dialog.destroy();
+                finish(null);
+                return;
+            }
+            timer = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, CONSENT_TIMEOUT_S, () => {
+                timer = 0;
+                log('consent dialog timed out; denying');
+                finish(false);
+                return GLib.SOURCE_REMOVE;
+            });
+        });
+    }
+
+    // Approved clients may call anything read-only. `owner`: while a dashboard exists, only
+    // the client that opened it may change it or send input.
+    async _guard(invocation, fn, {owner = false} = {}) {
+        try {
+            const sender = invocation.get_sender();
+            if (!this._clients.has(sender)) {
+                if (!this._testTrust())
+                    throw denied('call Hello first');
+                this._clients.set(sender, {exe: '(headless test shell)'});
+            }
+            if (owner && this._dash && this._dash.ownerName !== sender)
+                throw denied('the VR dashboard belongs to another client');
+            const result = await fn();
+            invocation.return_value(result ?? null);
+        } catch (e) {
+            if (!e.dbusError)
+                logError(e, '[ember] method failed');
+            invocation.return_dbus_error(e.dbusError ?? `${ERR}.Failed`, String(e.message ?? e));
+        }
+    }
+
+    // ---------------------------------------------------------- D-Bus methods
+
+    HelloAsync([savedToken], invocation) {
+        this._hello(invocation.get_sender(), savedToken)
+            .then(token => invocation.return_value(new GLib.Variant('(s)', [token])))
+            .catch(e => {
+                if (!e.dbusError)
+                    logError(e, '[ember] Hello failed');
+                invocation.return_dbus_error(e.dbusError ?? `${ERR}.Failed`, String(e.message ?? e));
+            });
+    }
+
+    OpenDashboardAsync([width, height, scale], invocation) {
+        this._guard(invocation, async () => {
+            const px = v => Number.isInteger(v) && v >= DASH_MIN_PX && v <= DASH_MAX_PX;
+            if (!px(width) || !px(height) || !Number.isFinite(scale) ||
+                scale < DASH_MIN_SCALE || scale > DASH_MAX_SCALE) {
+                throw bridgeError('org.freedesktop.DBus.Error.InvalidArgs',
+                    `dashboard must be ${DASH_MIN_PX}-${DASH_MAX_PX} px a side at scale ` +
+                    `${DASH_MIN_SCALE}-${DASH_MAX_SCALE} (got ${width}x${height} @${scale})`);
+            }
+            const nodeId = await this._openDashboard(width, height, scale, invocation.get_sender());
+            return new GLib.Variant('(u)', [nodeId]);
+        }, {owner: true});
+    }
+
+    CloseDashboardAsync(_params, invocation) {
+        this._guard(invocation, () => this._closeDashboard(), {owner: true});
+    }
+
+    CloseDashboardForExitAsync(_params, invocation) {
+        this._guard(invocation, () => this._closeDashboard(true), {owner: true});
+    }
+
+    SetDashboardVisibleAsync([visible], invocation) {
+        this._guard(invocation, () => {
+            if (!this._dash)
+                return;
+            // Only change whether new desktop windows can join the dashboard.
+            // Keep the monitor, placements and stream untouched.
+            this._dash.hidden = !visible;
+            this._queueLayout();
+        }, {owner: true});
+    }
+
+    SetWindowModeAsync([mode], invocation) {
+        this._guard(invocation, () => {
+            if (!this._dash || ![1, 2, 3].includes(mode))
+                throw new Error('invalid dashboard window mode');
+            if (this._dash.windowMode === mode)
+                return;
+            this._dash.windowMode = mode;
+            if (this._trimTiles())
+                this._retile();
+            else
+                this._queueLayout();
+        }, {owner: true});
+    }
+
+    ListItemsAsync(_params, invocation) {
+        this._guard(invocation, () => new GLib.Variant('(s)', [JSON.stringify(this._items())]));
+    }
+
+    ActivateItemAsync([itemId], invocation) {
+        this._guard(invocation, () => this._activateItem(itemId), {owner: true});
+    }
+
+    ActivateItemTracedAsync([itemId, job], invocation) {
+        this._guard(invocation, () => {
+            const now = GLib.get_monotonic_time();
+            if (!Number.isSafeInteger(job) || job <= 0 || job > now || now - job > 30 * GLib.USEC_PER_SEC)
+                job = 0;
+            activationStage(job, 'shell_received');
+            this._activateItem(itemId, job);
+        }, {owner: true});
+    }
+
+    HideAllAsync(_params, invocation) {
+        this._guard(invocation, () => {
+            for (const w of [...this._tiles])
+                this._hideWindow(w, false);
+            this._retile();
+        }, {owner: true});
+    }
+
+    _resizeLimits(w) {
+        const {width, height, scale} = this._dash;
+        const [, minW, minH] = w.get_min_size?.() ?? [false, 0, 0];
+        const [, maxW, maxH] = w.get_max_size?.() ?? [false, 0, 0];
+        const bound = (min, max, floor, cap) => {
+            const upper = Math.max(min, Math.min(max || cap, cap));
+            return [Math.min(upper, Math.max(min, floor)), upper];
+        };
+        const [x1, x2] = bound(minW, maxW, 320, Math.floor(1.25 * width / scale));
+        const [y1, y2] = bound(minH, maxH, 200, Math.floor(1.4 * height / scale));
+        return {min: [x1, y1], max: [x2, y2]};
+    }
+
+    // A window VR shows: a tile or a pinned window.
+    _shownWindow(id) {
+        return this._tiles.find(t => id === `win:${windowId(t)}`) ??
+            [...this._pins.keys()].find(t => id === `win:${windowId(t)}`);
+    }
+
+    // Ask the app to close the window, like its own close button (it may still ask
+    // about unsaved work). Only windows shown in VR can be closed this way.
+    CloseWindowAsync([id], invocation) {
+        this._guard(invocation, async () => {
+            const w = this._shownWindow(id);
+            if (!w || this._closingWindows.has(w))
+                return;
+            this._closingWindows.add(w);
+            let unmanaging = false;
+            const signal = w.connect('unmanaging', () => { unmanaging = true; });
+            try {
+                const pinned = this._pins.delete(w);
+                const restore = this._hideWindow(w, true, {forClose: true});
+                if (pinned && this._dash?.viewClosed && this._pins.size === 0)
+                    this._closeDashboard(true);
+                await restore;
+                if (!unmanaging) {
+                    log(`requesting close for ${windowId(w)} after desktop restore`);
+                    w.delete(global.get_current_time());
+                }
+            } finally {
+                w.disconnect(signal);
+                this._closingWindows.delete(w);
+            }
+        }, {owner: true});
+    }
+
+    SetPinAsync([id, mode], invocation) {
+        this._guard(invocation, () => this._setPin(id, mode), {owner: true});
+    }
+
+    ResizeWindowAsync([id, width, height], invocation) {
+        this._guard(invocation, () => {
+            const w = this._shownWindow(id);
+            if (!w || !this._dash || !w.allows_resize())
+                return;
+            const {min, max} = this._resizeLimits(w);
+            this._sizes.set(w, {
+                width: Math.max(min[0], Math.min(width, max[0])),
+                height: Math.max(min[1], Math.min(height, max[1])),
+            });
+            this._retile();
+        }, {owner: true});
+    }
+
+    GetLayoutAsync(_params, invocation) {
+        this._guard(invocation, () => new GLib.Variant('(s)', [JSON.stringify(this._layout())]));
+    }
+
+    // ------------------------------------------------------------------ input
+    //
+    // VR input only reaches the dashboard monitor: the pointer is kept inside it, clicks and
+    // scrolls need the pointer there, and keys need the focused window there. Nothing gets
+    // through while a shell modal holds the input (a password prompt, the lock screen, the
+    // consent dialog). Releases always go through, so nothing stays stuck down.
+
+    // The dashboard monitor when VR input may go to it now, else null.
+    _inputMonitor() {
+        if (!this._dash)
+            return null;
+        this._leaveOverview();
+        if (this._consent || Main.modalCount > 0)
+            return null;
+        return this._dashMonitor();
+    }
+
+    _pointerOn(mon) {
+        const [x, y] = global.get_pointer();
+        return x >= mon.x && y >= mon.y && x < mon.x + mon.width && y < mon.y + mon.height;
+    }
+
+    _focusOnDashboard() {
+        const w = global.display.focus_window;
+        return Boolean(w) && w.get_monitor() === this._dashMonitorIndex();
+    }
+
+    _dashboardTextFocus() {
+        const window = global.display.focus_window;
+        const monitor = this._dashMonitorIndex();
+        const actor = global.stage.get_key_focus();
+        if (monitor < 0 || window?.get_monitor() !== monitor || (actor && actor !== global.stage))
+            return null;
+
+        let purpose;
+        if (window.get_client_type() === Meta.WindowClientType.X11) {
+            const focus = this._x11TextFocus;
+            if (focus?.window !== window || (focus.hints & IBus.InputHints.INHIBIT_OSK))
+                return null;
+            purpose = focus.purpose;
+        } else {
+            const im = Main.inputMethod;
+            if (!im?.currentFocus?.is_focused() || (im.content_hints & Clutter.InputContentHintFlags.INHIBIT_OSK))
+                return null;
+            purpose = im.content_purpose;
+        }
+        return {id: `win:${windowId(window)}`, purpose: purpose ?? 0};
+    }
+
+    _startTextFocus() {
+        // Clutter exposes Wayland text focus through the Shell input method's accessor.
+        // It has no focus-changed signal, and input-panel-state is a visibility request.
+        this._textFocusSource = GLib.timeout_add(GLib.PRIORITY_DEFAULT, TEXT_FOCUS_SAMPLE_MS, () => {
+            const focus = this._dashboardTextFocus();
+            const now = GLib.get_monotonic_time();
+            const pending = this._textFocusPending;
+            if (focus?.id !== pending?.id || focus?.purpose !== pending?.purpose) {
+                this._textFocusPending = focus;
+                this._textFocusSince = now;
+            } else if (now - this._textFocusSince >= TEXT_FOCUS_DEBOUNCE_US) {
+                this._publishTextFocus(focus);
+            }
+            return GLib.SOURCE_CONTINUE;
+        });
+    }
+
+    _publishTextFocus(focus) {
+        const previous = this._textFocusSent;
+        if (focus?.id === previous?.id && focus?.purpose === previous?.purpose)
+            return;
+        this._textFocusSent = focus;
+        this._emitToClients('TextFocus', new GLib.Variant('(bsu)',
+            [Boolean(focus), focus?.id ?? previous.id, focus?.purpose ?? 0]));
+    }
+
+    _stopTextFocus() {
+        if (this._textFocusSource)
+            GLib.source_remove(this._textFocusSource);
+        this._textFocusSource = 0;
+        this._textFocusPending = null;
+        this._publishTextFocus(null);
+    }
+
+    // Whether a press or release of `what` may go out now; tracks what is held down.
+    _mayPress(what, pressed, allowedNow) {
+        if (!pressed)
+            return this._held.delete(what);
+        if (!allowedNow)
+            return false;
+        this._held.add(what);
+        return true;
+    }
+
+    _releaseHeld() {
+        const now = GLib.get_monotonic_time();
+        for (const what of this._held) {
+            const [kind, code] = [what[0], Number(what.slice(2))];
+            try {
+                if (kind === 'b')
+                    this._pointer?.notify_button(now, code, Clutter.ButtonState.RELEASED);
+                else if (kind === 'k')
+                    this._keyboard?.notify_key(now, code, Clutter.KeyState.RELEASED);
+                else
+                    this._keyboard?.notify_keyval(now, code, Clutter.KeyState.RELEASED);
+            } catch {}
+        }
+        this._held.clear();
+    }
+
+    PointerMotionAsync([x, y], invocation) {
+        this._guard(invocation, () => {
+            const mon = this._inputMonitor();
+            if (!mon || !Number.isFinite(x) || !Number.isFinite(y))
+                return;
+            const cx = Math.min(Math.max(x, 0), mon.width - 1);
+            const cy = Math.min(Math.max(y, 0), mon.height - 1);
+            this._pointerDevice().notify_absolute_motion(GLib.get_monotonic_time(), mon.x + cx, mon.y + cy);
+        }, {owner: true});
+    }
+
+    PointerButtonAsync([button, pressed], invocation) {
+        this._guard(invocation, () => {
+            const mon = pressed ? this._inputMonitor() : null;
+            if (!this._mayPress(`b:${button}`, pressed, mon && this._pointerOn(mon)))
+                return;
+            this._pointerDevice().notify_button(GLib.get_monotonic_time(), button,
+                pressed ? Clutter.ButtonState.PRESSED : Clutter.ButtonState.RELEASED);
+        }, {owner: true});
+    }
+
+    PointerScrollAsync([dx, dy], invocation) {
+        this._guard(invocation, () => {
+            const mon = this._inputMonitor();
+            if (!mon || !this._pointerOn(mon) || !Number.isFinite(dx) || !Number.isFinite(dy))
+                return;
+            this._pointerDevice().notify_scroll_continuous(GLib.get_monotonic_time(), dx, dy,
+                Clutter.ScrollSource.CONTINUOUS, Clutter.ScrollFinishFlags.NONE);
+        }, {owner: true});
+    }
+
+    KeyAsync([keyval, pressed], invocation) {
+        this._guard(invocation, () => {
+            const ok = pressed && this._inputMonitor() && this._focusOnDashboard();
+            if (!this._mayPress(`v:${keyval}`, pressed, ok))
+                return;
+            this._keyboardDevice().notify_keyval(GLib.get_monotonic_time(), keyval,
+                pressed ? Clutter.KeyState.PRESSED : Clutter.KeyState.RELEASED);
+        }, {owner: true});
+    }
+
+    // The Activities overview spans every monitor; while the user is working in VR it would
+    // replace the dashboard's contents and swallow typing, so keep it closed.
+    _leaveOverview() {
+        if (Main.overview.visible)
+            Main.overview.hide();
+    }
+
+    KeyCodeAsync([keycode, pressed], invocation) {
+        this._guard(invocation, () => {
+            const ok = pressed && this._inputMonitor() && this._focusOnDashboard();
+            if (!this._mayPress(`k:${keycode}`, pressed, ok))
+                return;
+            this._keyboardDevice().notify_key(GLib.get_monotonic_time(), keycode,
+                pressed ? Clutter.KeyState.PRESSED : Clutter.KeyState.RELEASED);
+        }, {owner: true});
+    }
+
+    // Bring a window shown in VR to the front and give it keyboard focus.
+    FocusWindowAsync([id], invocation) {
+        this._guard(invocation, () => {
+            const w = this._shownWindow(id);
+            if (!w)
+                throw bridgeError(`${ERR}.UnknownWindow`, `unknown window ${id}`);
+            const activate = () => w.activate(global.get_current_time());
+            if (w.minimized) {
+                skipVisibilityEffect(w, 'unminimize');
+                withoutWindowEffect(w, activate);
+            } else {
+                activate();
+            }
+            this._queueLayout();
+        }, {owner: true});
+    }
+
+    // Type text into the focused window (which must be on the dashboard monitor), a character
+    // every few ms from the main loop. Keysyms: ASCII and Latin-1 as they are, anything else
+    // as a Unicode keysym (0x01000000 + code point); Mutter's virtual keyboard gives a keysym
+    // that is not in the current keymap a spare keycode for the moment it is pressed.
+    // Newline is Return and tab is Tab; other control characters are skipped.
+    TypeTextAsync([text], invocation) {
+        this._guard(invocation, () => {
+            const chars = Array.from(text);
+            if (chars.length > TYPE_MAX_CHARS) {
+                throw bridgeError('org.freedesktop.DBus.Error.InvalidArgs',
+                    `text is ${chars.length} characters; the limit is ${TYPE_MAX_CHARS}`);
+            }
+            const keys = [];
+            for (const ch of chars) {
+                const cp = ch.codePointAt(0);
+                if (cp === 0x0a)
+                    keys.push(Clutter.KEY_Return);
+                else if (cp === 0x09)
+                    keys.push(Clutter.KEY_Tab);
+                else if ((cp >= 0x20 && cp <= 0x7e) || (cp >= 0xa0 && cp <= 0xff))
+                    keys.push(cp);
+                else if (cp > 0xff && !(cp >= 0xd800 && cp <= 0xdfff) && cp <= 0x10ffff)
+                    keys.push(0x01000000 + cp);
+            }
+            this._enqueueKeys(keys);
+        }, {owner: true});
+    }
+
+    // Press and release Return, in order with any text still being typed.
+    PressEnterAsync(_params, invocation) {
+        this._guard(invocation, () => this._enqueueKeys([Clutter.KEY_Return]), {owner: true});
+    }
+
+    _enqueueKeys(keys) {
+        if (!this._inputMonitor() || !this._focusOnDashboard())
+            throw bridgeError(`${ERR}.NoFocus`, 'the focused window is not on the VR dashboard');
+        if (this._typeQueue.length + keys.length > TYPE_PENDING_MAX)
+            throw bridgeError(`${ERR}.Busy`, 'still typing earlier text; try again shortly');
+        this._typeQueue.push(...keys);
+        if (this._typeSource || keys.length === 0)
+            return;
+        this._typeSource = GLib.timeout_add(GLib.PRIORITY_DEFAULT, TYPE_INTERVAL_MS, () => {
+            // Stop if the input is no longer allowed or the focus left the dashboard.
+            if (!this._typeQueue.length || !this._inputMonitor() || !this._focusOnDashboard()) {
+                this._typeQueue = [];
+                this._typeSource = 0;
+                return GLib.SOURCE_REMOVE;
+            }
+            const keyval = this._typeQueue.shift();
+            try {
+                const kb = this._keyboardDevice();
+                kb.notify_keyval(GLib.get_monotonic_time(), keyval, Clutter.KeyState.PRESSED);
+                kb.notify_keyval(GLib.get_monotonic_time(), keyval, Clutter.KeyState.RELEASED);
+            } catch (e) {
+                logError(e, '[ember] typing');
+                this._typeQueue = [];
+            }
+            if (this._typeQueue.length)
+                return GLib.SOURCE_CONTINUE;
+            this._typeSource = 0;
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _cancelTyping() {
+        this._typeQueue = [];
+        if (this._typeSource)
+            GLib.source_remove(this._typeSource);
+        this._typeSource = 0;
+    }
+
+    _keyboardDevice() {
+        if (!this._keyboard) {
+            const seat = global.stage.context.get_backend().get_default_seat();
+            this._keyboard = seat.create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
+        }
+        return this._keyboard;
+    }
+
+    _pointerDevice() {
+        if (!this._pointer) {
+            const seat = global.stage.context.get_backend().get_default_seat();
+            this._pointer = seat.create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
+        }
+        return this._pointer;
+    }
+
+    // ------------------------------------------------------- dashboard monitor
+
+    _existingVirtualConnectors() {
+        const mm = global.backend.get_monitor_manager();
+        const found = [];
+        for (let i = 0; i < 32; i++) {
+            const c = `Meta-${i}`;
+            if (mm.get_monitor_for_connector(c) >= 0)
+                found.push(c);
+        }
+        return found;
+    }
+
+    async _openDashboard(width, height, scale, ownerName) {
+        if (this._dash) {
+            if (this._dash.hidden) {
+                this._dash.hidden = false;
+                this._queueLayout();
+            }
+            if (this._dash.viewClosed) {
+                // Closed with pinned windows: the stream never stopped. Show the dashboard again.
+                log('reopening dashboard; stream kept for pinned windows');
+                this._dash.viewClosed = false;
+                this._restoreLastShown();
+                this._retile();
+                this._queueItemsChanged();
+            } else {
+                log('dashboard already open; returning existing stream');
+            }
+            return this._dash.nodeId;
+        }
+        const conn = Gio.DBus.session;
+        const sc = 'org.gnome.Mutter.ScreenCast';
+        // The desktop's layout as it is now, to keep once the dashboard monitor joins it.
+        // A second open while this one reads it waits for the first.
+        if (this._layoutRead)
+            return this._layoutRead.then(() => this._openDashboard(width, height, scale, ownerName));
+        let layout = null;
+        const read = this._displayState();
+        this._layoutRead = read.catch(() => {});
+        try {
+            layout = snapshotLayout(await read, this._existingVirtualConnectors());
+        } catch (e) {
+            logError(e, '[ember] could not read the monitor layout');
+        } finally {
+            this._layoutRead = null;
+        }
+        if (this._dash)
+            return this._openDashboard(width, height, scale, ownerName);
+        const dash = {
+            width, height, scale, ownerName, hidden: false, windowMode: 3,
+            knownConnectors: this._existingVirtualConnectors(),
+            connector: null,
+            layout, // snapshot of the other monitors (displayLayout.js)
+            placed: null, // where _ensureLayout last put the dashboard monitor
+            layoutBusy: false,
+            layoutAgain: false,
+            nodeId: 0,
+            subscriptions: [],
+            restores: new Set(),
+            watchId: 0,
+        };
+        this._dash = dash;
+        this._startTextFocus();
+
+        const [sessionPath] = (await conn.call(sc, '/org/gnome/Mutter/ScreenCast', sc, 'CreateSession',
+            new GLib.Variant('(a{sv})', [{}]), new GLib.VariantType('(o)'),
+            Gio.DBusCallFlags.NONE, -1, null)).deepUnpack();
+        dash.sessionPath = sessionPath;
+
+        const [streamPath] = (await conn.call(sc, sessionPath, `${sc}.Session`, 'RecordVirtual',
+            // cursor-mode 0 (hidden): the OpenXR laser marks the hit point.
+            new GLib.Variant('(a{sv})', [{'cursor-mode': new GLib.Variant('u', 0)}]),
+            new GLib.VariantType('(o)'), Gio.DBusCallFlags.NONE, -1, null)).deepUnpack();
+        dash.streamPath = streamPath;
+
+        const nodePromise = new Promise((resolve, reject) => {
+            const id = conn.signal_subscribe(sc, `${sc}.Stream`, 'PipeWireStreamAdded', streamPath, null,
+                Gio.DBusSignalFlags.NONE, (_c, _s, _p, _i, _n, params) => resolve(params.deepUnpack()[0]));
+            dash.subscriptions.push(id);
+            GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 10, () => {
+                reject(new Error('timed out waiting for the PipeWire stream'));
+                return GLib.SOURCE_REMOVE;
+            });
+        });
+        dash.subscriptions.push(conn.signal_subscribe(sc, `${sc}.Session`, 'Closed', sessionPath, null,
+            Gio.DBusSignalFlags.NONE, () => {
+                log('screencast session closed by mutter');
+                if (this._dash === dash)
+                    this._closeDashboard(true);
+            }));
+
+        await conn.call(sc, sessionPath, `${sc}.Session`, 'Start', null, null, Gio.DBusCallFlags.NONE, -1, null);
+        dash.nodeId = await nodePromise;
+
+        // Crash safety: if the VR app disappears, put everything back.
+        if (ownerName) {
+            dash.watchId = Gio.bus_watch_name_on_connection(conn, ownerName, Gio.BusNameWatcherFlags.NONE,
+                null, () => {
+                    log(`owner ${ownerName} vanished; closing dashboard`);
+                    if (this._dash === dash)
+                        this._closeDashboard(true);
+                });
+        }
+        log(`dashboard stream ready: node ${dash.nodeId} (${width}x${height} @${scale}x)`);
+        if (this._dash === dash)
+            this._showIndicator();
+        // The monitor itself appears once the consumer connects; see _onMonitorsChanged.
+        return dash.nodeId;
+    }
+
+    // `force`: also put pinned windows back and stop the stream (VR gone, extension off).
+    // Otherwise, with pinned windows, only the dashboard view closes: its other windows go
+    // back to the desktop and the pinned ones stay on the monitor for VR.
+    _closeDashboard(force = false) {
+        const dash = this._dash;
+        if (!dash)
+            return;
+        if (!force && this._pins.size > 0) {
+            if (dash.viewClosed)
+                return;
+            this._lastShown = this._tiles.map(windowId);
+            for (const w of [...this._tiles])
+                this._hideWindow(w, false, {closingDashboard: true});
+            this._tiles = [];
+            dash.viewClosed = true;
+            log(`dashboard view closed; ${this._pins.size} pinned window(s) stay in VR`);
+            this._retile();
+            this._queueItemsChanged();
+            return;
+        }
+        if (!dash.viewClosed)
+            this._lastShown = this._tiles.map(windowId);
+        for (const w of [...this._tiles])
+            this._hideWindow(w, false, {closingDashboard: true});
+        this._tiles = [];
+        for (const w of [...this._pins.keys()]) {
+            this._pins.delete(w);
+            this._restoreFromMonitor(w);
+        }
+        this._cancelTyping();
+        this._releaseHeld();
+        this._hideIndicator();
+        this._dash = null;
+        this._stopTextFocus();
+        this._pendingApps.clear();
+        for (const [obj, id] of this._popupSignals ?? []) {
+            try {
+                obj.disconnect(id);
+            } catch {}
+        }
+        this._popupSignals = [];
+        this._removeBlackout();
+        const conn = Gio.DBus.session;
+        for (const id of dash.subscriptions)
+            conn.signal_unsubscribe(id);
+        if (dash.watchId)
+            Gio.bus_unwatch_name(dash.watchId);
+        log(`dashboard closed; remembered ${this._lastShown.length} window(s)`);
+        this._emitLayout();
+        this._queueItemsChanged();
+        // Keep the monitor alive while pending restores finish their bounded
+        // resize retries. Dropping it can trigger Mutter's own migration.
+        return Promise.allSettled(dash.restores).then(() => {
+            if (dash.sessionPath)
+                conn.call('org.gnome.Mutter.ScreenCast', dash.sessionPath, 'org.gnome.Mutter.ScreenCast.Session',
+                    'Stop', null, null, Gio.DBusCallFlags.NONE, -1, null)
+                    .catch(() => {})
+                    .then(() => this._restoreLayoutAfter(dash));
+        });
+    }
+
+    _dashMonitorIndex() {
+        if (!this._dash?.connector)
+            return -1;
+        return global.backend.get_monitor_manager().get_monitor_for_connector(this._dash.connector);
+    }
+
+    _dashMonitor() {
+        const i = this._dashMonitorIndex();
+        return i >= 0 ? Main.layoutManager.monitors[i] : null;
+    }
+
+    _onMonitorsChanged() {
+        const dash = this._dash;
+        if (!dash)
+            return;
+        if (!dash.connector) {
+            const fresh = this._existingVirtualConnectors().filter(c => !dash.knownConnectors.includes(c));
+            if (fresh.length === 0)
+                return;
+            dash.connector = fresh[fresh.length - 1];
+            log(`dashboard monitor is ${dash.connector}`);
+            GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
+                if (this._dash === dash)
+                    this._onDashboardMonitorReady(dash);
+                return GLib.SOURCE_REMOVE;
+            });
+            return;
+        }
+        if (this._dashMonitorIndex() < 0) {
+            log('dashboard monitor went away');
+            return;
+        }
+        GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
+            if (this._dash !== dash)
+                return GLib.SOURCE_REMOVE;
+            const trace = dash.resizeTrace;
+            const mon = this._dashMonitor();
+            if (trace && mon && Math.abs(mon.width * dash.scale - trace.width) <= dash.scale &&
+                Math.abs(mon.height * dash.scale - trace.height) <= dash.scale) {
+                activationStage(trace.job, 'monitor_at_requested_size');
+                dash.resizeTrace = null;
+            }
+            this._ensureLayout().catch(e => logError(e, '[ember] monitor layout'));
+            this._hideBackground();
+            this._retile();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    async _onDashboardMonitorReady(dash) {
+        this._leaveOverview();
+        try {
+            await this._ensureLayout();
+        } catch (e) {
+            logError(e, '[ember] could not lay out the dashboard monitor');
+        }
+        if (this._dash !== dash)
+            return;
+        this._hideBackground();
+        this._restoreLastShown();
+        this._retile();
+    }
+
+    // Bring back exactly what was shown last time (detached windows stay detached).
+    _restoreLastShown() {
+        const byId = new Map(allWindows().map(w => [windowId(w), w]));
+        for (const id of this._lastShown) {
+            const w = byId.get(id);
+            if (w && isEligible(w) && this._pins.get(w) !== 'detached')
+                this._showWindow(w, false);
+        }
+    }
+
+    // ------------------------------------------------------------------ pins
+
+    _setPin(id, mode) {
+        if (!this._dash)
+            throw new Error('dashboard is not open');
+        const w = this._shownWindow(id);
+        if (!w)
+            throw new Error(`unknown window ${id}`);
+        if (!['', 'left', 'right', 'detached'].includes(mode))
+            throw new Error(`bad pin mode ${mode}`);
+        const before = this._pins.get(w) ?? '';
+        if (before === mode)
+            return;
+        log(`window ${windowId(w)}: pin ${before || 'none'} -> ${mode || 'none'}`);
+        if (mode) {
+            this._pins.set(w, mode);
+            if (mode === 'detached') {
+                const i = this._tiles.indexOf(w);
+                if (i >= 0) {
+                    this._tiles.splice(i, 1);
+                    this._forgetFresh(w);
+                    this._tileJobs.delete(w);
+                }
+            }
+            this._retile();
+            this._queueItemsChanged();
+            return;
+        }
+        // Unpinned: back on the dashboard, or, while it is closed, back on the desktop (and
+        // on the dashboard again next time it opens).
+        this._pins.delete(w);
+        if (!this._tiles.includes(w)) {
+            if (this._dash.viewClosed) {
+                if (!this._lastShown.includes(windowId(w)))
+                    this._lastShown.push(windowId(w));
+                this._restoreFromMonitor(w);
+            } else {
+                this._addTile(w);
+            }
+        }
+        if (this._dash.viewClosed && this._pins.size === 0) {
+            this._closeDashboard(true);
+            return;
+        }
+        this._retile();
+        this._queueItemsChanged();
+    }
+
+    // A window leaving the monitor altogether: back to its desktop place.
+    _restoreFromMonitor(w, {closingDashboard = false, forClose = false} = {}) {
+        if (!closingDashboard)
+            this._sizes.delete(w);
+        const wid = windowId(w);
+        const saved = this._saved.get(wid);
+        this._saved.delete(wid);
+        const restores = this._dash?.restores;
+        const restore = this._restoreWindow(w, saved, forClose)
+            .catch(e => logError(e, `[ember] restoring window ${wid}`))
+            .finally(() => restores?.delete(restore));
+        restores?.add(restore);
+        return restore;
+    }
+
+    // Pinned windows that are not tiles, in pin order.
+    _shelfWindows() {
+        return [...this._pins.keys()].filter(w => !this._tiles.includes(w));
+    }
+
+    async _displayState() {
+        const state = await Gio.DBus.session.call(DISPLAY_CONFIG, DISPLAY_CONFIG_PATH, DISPLAY_CONFIG,
+            'GetCurrentState', null, null, Gio.DBusCallFlags.NONE, -1, null);
+        return parseState(state.recursiveUnpack());
+    }
+
+    _applyDisplayConfig(serial, configs) {
+        return Gio.DBus.session.call(DISPLAY_CONFIG, DISPLAY_CONFIG_PATH, DISPLAY_CONFIG, 'ApplyMonitorsConfig',
+            new GLib.Variant('(uua(iiduba(ssa{sv}))a{sv})', [serial, APPLY_TEMPORARY, configs, {}]),
+            null, Gio.DBusCallFlags.NONE, -1, null);
+    }
+
+    // Give the dashboard monitor its scale and a place to the right of the other monitors,
+    // and keep those exactly as they were before it appeared: Mutter has no stored layout
+    // for the set of monitors that includes it, so it lays them all out afresh (rotation,
+    // positions and primary lost). One temporary ApplyMonitorsConfig, nothing saved.
+    async _ensureLayout() {
+        const dash = this._dash;
+        if (!dash?.connector)
+            return;
+        if (dash.layoutBusy) {
+            dash.layoutAgain = true;
+            return;
+        }
+        dash.layoutBusy = true;
+        try {
+            do {
+                dash.layoutAgain = false;
+                await this._layoutOnce(dash);
+            } while (dash.layoutAgain && this._dash === dash);
+        } finally {
+            dash.layoutBusy = false;
+        }
+    }
+
+    async _layoutOnce(dash, retry = true) {
+        const state = await this._displayState();
+        if (this._dash !== dash)
+            return;
+        const ours = state.logical.find(lm => lm.connectors.includes(dash.connector));
+        if (!ours)
+            return;
+        // The dashboard monitor still sits where we put it, so a different layout of the
+        // others is the user's own change (Settings): keep that from now on.
+        const placed = dash.placed;
+        if (placed && ours.x === placed.x && ours.y === placed.y && Math.abs(ours.scale - placed.scale) < 0.001)
+            dash.layout = snapshotLayout(state, [dash.connector]);
+        const plan = planLayout(dash.layout, state, dash.connector, dash.scale);
+        if (!plan)
+            return;
+        if (plan.stale && dash.layout)
+            log('monitors changed since the dashboard opened; keeping their current layout');
+        dash.layout = plan.snapshot;
+        if (!plan.needsApply) {
+            dash.placed = plan.virtualRect;
+            return;
+        }
+        try {
+            await this._applyDisplayConfig(state.serial, plan.configs);
+        } catch (e) {
+            // Most likely a stale serial: the monitors changed between reading and applying.
+            if (retry && this._dash === dash) {
+                log(`monitor layout not applied (${e.message}); trying again`);
+                await this._layoutOnce(dash, false);
+                return;
+            }
+            throw e;
+        }
+        dash.placed = plan.virtualRect;
+        log(`dashboard scale set to ${dash.scale}; monitor at ${plan.virtualRect.x},${plan.virtualRect.y}, ` +
+            `${plan.configs.length - 1} other logical monitor(s) kept as before`);
+    }
+
+    // Once the dashboard monitor is gone, Mutter goes back to its stored layout for the
+    // remaining monitors. If that is not the layout from before (it was never saved, say),
+    // put the snapshot back.
+    async _restoreLayoutAfter(dash) {
+        if (!dash.layout || !dash.connector || !this._enabled)
+            return;
+        const token = {};
+        this._layoutRestore = token;
+        const current = () => this._enabled && this._layoutRestore === token && !this._dash;
+        try {
+            for (let i = 0; i < LAYOUT_RESTORE_TRIES; i++) {
+                await new Promise(resolve => {
+                    const id = GLib.timeout_add(GLib.PRIORITY_DEFAULT, LAYOUT_RESTORE_POLL_MS, () => {
+                        this._timeouts.delete(id);
+                        resolve();
+                        return GLib.SOURCE_REMOVE;
+                    });
+                    this._timeouts.add(id);
+                });
+                if (!current())
+                    return;
+                const state = await this._displayState();
+                if (!current())
+                    return;
+                if (state.monitors.some(m => m.connector === dash.connector))
+                    continue;
+                const configs = planRestore(dash.layout, state);
+                if (configs) {
+                    await this._applyDisplayConfig(state.serial, configs);
+                    log('monitor layout from before the dashboard put back');
+                }
+                return;
+            }
+        } catch (e) {
+            logError(e, '[ember] restoring the monitor layout');
+        }
+    }
+
+    // Paint the dashboard monitor solid black (no wallpaper). A covering actor in the
+    // background group, rather than hiding the wallpaper, so the area is always repainted.
+    _hideBackground() {
+        const mon = this._dashMonitor();
+        if (!mon)
+            return;
+        if (!this._blackout) {
+            this._blackout = new Clutter.Actor({
+                background_color: new Cogl.Color({red: 0, green: 0, blue: 0, alpha: 255}),
+                reactive: false,
+            });
+            Main.layoutManager._backgroundGroup.add_child(this._blackout);
+        }
+        Main.layoutManager._backgroundGroup.set_child_above_sibling(this._blackout, null);
+        this._blackout.set_position(mon.x, mon.y);
+        this._blackout.set_size(mon.width, mon.height);
+        this._blackout.show();
+    }
+
+    _removeBlackout() {
+        this._blackout?.destroy();
+        this._blackout = null;
+    }
+
+    // ----------------------------------------------------------------- items
+
+    _appIcon(app) {
+        try {
+            return app.get_icon()?.to_string() ?? '';
+        } catch {
+            return '';
+        }
+    }
+
+    _items() {
+        const appSys = Shell.AppSystem.get_default();
+        const favs = AppFavorites.getAppFavorites().getFavorites();
+        const apps = [...favs];
+        for (const app of appSys.get_running()) {
+            if (!apps.includes(app))
+                apps.push(app);
+        }
+        const items = [];
+        for (const app of apps) {
+            const wins = app.get_windows().filter(isEligible)
+                .sort((a, b) => a.get_stable_sequence() - b.get_stable_sequence());
+            const base = {
+                app_id: app.get_id() ?? '',
+                name: app.get_name() ?? '',
+                icon: this._appIcon(app),
+                favorite: favs.includes(app),
+            };
+            if (wins.length === 0) {
+                items.push({...base, id: `app:${base.app_id}`, kind: 'app', title: '', running: false,
+                    shown: false, pending: this._pendingApps.has(base.app_id)});
+            } else {
+                for (const w of wins) {
+                    items.push({...base, id: `win:${windowId(w)}`, kind: 'window', title: w.get_title() ?? '',
+                        running: true, shown: this._tiles.includes(w), pending: false});
+                }
+            }
+        }
+        return items;
+    }
+
+    _activateItem(itemId, job = 0) {
+        if (itemId.startsWith('app:')) {
+            const appId = itemId.slice(4);
+            const app = Shell.AppSystem.get_default().lookup_app(appId);
+            if (!app)
+                throw new Error(`unknown app ${appId}`);
+            // Its first window should go straight to the dashboard.
+            this._pendingApps.set(appId, {expiry: GLib.get_monotonic_time() + 30 * GLib.USEC_PER_SEC, job});
+            activationStage(job, 'app_launch_requested');
+            app.open_new_window(-1);
+            this._queueItemsChanged();
+            return;
+        }
+        if (itemId.startsWith('win:')) {
+            const w = allWindows().find(win => windowId(win) === itemId.slice(4));
+            if (!w)
+                throw new Error(`unknown window ${itemId}`);
+            if (this._tiles.includes(w)) {
+                activationStage(job, 'tile_hide_requested');
+                this._hideWindow(w, true);
+            } else {
+                this._showWindow(w, true, job);
+            }
+            return;
+        }
+        throw new Error(`bad item id ${itemId}`);
+    }
+
+    _skipMapEffect(w) {
+        const idx = this._dashMonitorIndex();
+        if (idx >= 0 && w.get_monitor() === idx)
+            return true;
+        if (!this._dash || this._dash.viewClosed || !isEligible(w))
+            return false;
+        const appId = Shell.WindowTracker.get_default().get_window_app(w)?.get_id();
+        return this._pendingApps.get(appId)?.expiry > GLib.get_monotonic_time();
+    }
+
+    _onWindowCreated(w) {
+        // Menus, popovers and dialogs on the dashboard become their own panels in VR, so the
+        // layout must follow them too.
+        if (this._dash) {
+            const sigs = this._popupSignals ??= [];
+            for (const signal of ['shown', 'position-changed', 'size-changed', 'unmanaged'])
+                sigs.push([w, w.connect(signal, () => this._queueLayout())]);
+            this._queueLayout();
+        }
+        const ready = () => {
+            if (!isEligible(w)) {
+                this._forgetFirstShow(w);
+                return;
+            }
+            if (!this._noteNatural(w))
+                return;
+            this._forgetFirstShow(w);
+            this._watchGeometry(w);
+            const app = Shell.WindowTracker.get_default().get_window_app(w);
+            const appId = app?.get_id();
+            const pending = appId ? this._pendingApps.get(appId) : undefined;
+            const viewOpen = this._dash && !this._dash.viewClosed && !this._dash.hidden;
+            if (pending) {
+                this._pendingApps.delete(appId);
+                // A launch requested from the dock may finish after the user hides it.
+                if (pending.expiry > GLib.get_monotonic_time() && this._dash && !this._dash.viewClosed) {
+                    activationStage(pending.job, 'app_initial_geometry');
+                    this._showWindow(w, true, pending.job);
+                    return;
+                }
+            }
+            // A window that opens on the dashboard monitor joins the dashboard only if its app
+            // is already there (e.g. "New window" from an app the user is using in VR). Anything
+            // else (a runtime's preview window, a background tool) that GNOME happened to place
+            // on the virtual monitor goes to the desktop, including while the view is closed.
+            const appOnDash = Boolean(appId) && [...this._tiles, ...this._pins.keys()].some(t =>
+                Shell.WindowTracker.get_default().get_window_app(t)?.get_id() === appId);
+            const idx = this._dashMonitorIndex();
+            if (idx >= 0 && w.get_monitor() === idx && !this._tiles.includes(w) &&
+                !this._pins.has(w)) {
+                if (viewOpen && appOnDash)
+                    this._showWindow(w, true);
+                else
+                    this._restoreFromMonitor(w);
+                return;
+            }
+            this._queueItemsChanged();
+        };
+        const actor = w.get_compositor_private();
+        const signals = [
+            [w, w.connect('shown', ready)],
+            [w, w.connect('unmanaging', () => this._forgetFirstShow(w))],
+        ];
+        if (actor)
+            signals.push([actor, actor.connect('first-frame', ready)]);
+        this._pendingShows.set(w, signals);
+    }
+
+    _forgetFirstShow(w) {
+        for (const [obj, id] of this._pendingShows.get(w) ?? [])
+            obj.disconnect(id);
+        this._pendingShows.delete(w);
+    }
+
+    _noteNatural(w) {
+        const wid = windowId(w);
+        if (this._natural.has(wid))
+            return true;
+        const {width, height} = rectOf(w);
+        const monitor = w.get_monitor();
+        if (width <= 0 || height <= 0 || monitor < 0)
+            return false;
+        const onDash = monitor === this._dashMonitorIndex();
+        const area = onDash ? w.get_work_area_for_monitor(monitor) : null;
+        this._natural.set(wid, {width, height, maximizeFlags: w.get_maximize_flags(),
+            fullscreen: w.is_fullscreen(), workWidth: area?.width, workHeight: area?.height});
+        if (onDash)
+            log(`first dashboard size for ${wid}: ${width}x${height} in ${area.width}x${area.height} work area`);
+        return true;
+    }
+
+    // ------------------------------------------------------- show / hide / tile
+
+    // Keep each window's last normal size and place on the desktop, so it can be put back
+    // exactly, including the size a maximized window returns to when un-maximized.
+    _watchGeometry(w) {
+        const wid = windowId(w);
+        if (this._geomSignals.has(wid))
+            return;
+        const note = () => this._noteDesktopRect(w);
+        this._geomSignals.set(wid, [
+            [w, w.connect('size-changed', note)],
+            [w, w.connect('position-changed', note)],
+            [w, w.connect('unmanaged', () => {
+                this._unwatchGeometry(wid);
+                this._desktopRects.delete(wid);
+                this._natural.delete(wid);
+            })],
+        ]);
+        note();
+    }
+
+    _unwatchGeometry(wid) {
+        for (const [obj, id] of this._geomSignals.get(wid) ?? []) {
+            try {
+                obj.disconnect(id);
+            } catch {}
+        }
+        this._geomSignals.delete(wid);
+    }
+
+    _noteDesktopRect(w) {
+        const wid = windowId(w);
+        if (this._saved.has(wid) || this._restoring.has(w) || w.minimized || w.is_fullscreen() ||
+            w.get_maximize_flags() !== 0)
+            return;
+        const monitor = w.get_monitor();
+        if (monitor < 0 || monitor === this._dashMonitorIndex())
+            return;
+        const rect = rectOf(w);
+        if (rect.width > 0 && rect.height > 0) {
+            this._desktopRects.set(wid, {rect, area: w.get_work_area_for_monitor(monitor),
+                connector: this._monitorConnector(monitor)});
+        }
+    }
+
+    _trackWindow(w) {
+        const wid = windowId(w);
+        if (this._windowSignals.has(wid))
+            return;
+        const sigs = [];
+        sigs.push([w, w.connect('unmanaged', () => this._onWindowGone(w))]);
+        sigs.push([w, w.connect('size-changed', () => {
+            // Maximize / fullscreen on the dashboard would cover the other windows: undo it.
+            if ((this._tiles.includes(w) || this._pins.has(w)) && (w.get_maximize_flags() || w.is_fullscreen())) {
+                log(`undoing maximize/fullscreen of ${windowId(w)} on the dashboard`);
+                this._queueRetile();
+            } else if (this._dash && this._placementOf(w) && !this._atPlacement(w)) {
+                this._queueCorrection(w);
+            }
+            this._queueLayout(this._fresh.has(w));
+        })]);
+        // Minimizing a window in VR takes it off the dashboard (it stays minimized on the desktop).
+        sigs.push([w, w.connect('notify::minimized', () => {
+            if (w.minimized && this._tiles.includes(w)) {
+                skipVisibilityEffect(w, 'minimize');
+                log(`window ${windowId(w)} minimized: taking it off the dashboard`);
+                this._hideWindow(w, true);
+            } else if (w.minimized && this._pins.has(w)) {
+                skipVisibilityEffect(w, 'minimize');
+                // still shown in VR: keep it on the shelf (retiling unminimizes it)
+                this._queueRetile();
+            }
+        })]);
+        sigs.push([w, w.connect('position-changed', () => this._queueLayout(this._fresh.has(w)))]);
+        sigs.push([w, w.connect('notify::title', () => this._queueItemsChanged())]);
+        this._windowSignals.set(wid, sigs);
+    }
+
+    _untrackWindow(wid) {
+        for (const [obj, id] of this._windowSignals.get(wid) ?? []) {
+            try {
+                obj.disconnect(id);
+            } catch {}
+        }
+        this._windowSignals.delete(wid);
+    }
+
+    _onWindowGone(w) {
+        const wid = windowId(w);
+        this._untrackWindow(wid);
+        this._saved.delete(wid);
+        this._sizes.delete(w);
+        this._forgetFresh(w);
+        this._tileJobs.delete(w);
+        this._corrections.delete(w);
+        const pinned = this._pins.delete(w);
+        const i = this._tiles.indexOf(w);
+        if (i >= 0)
+            this._tiles.splice(i, 1);
+        if (pinned && this._dash?.viewClosed && this._pins.size === 0)
+            this._closeDashboard(true);
+        else if (i >= 0 || pinned)
+            this._retile();
+        this._queueItemsChanged();
+    }
+
+    _addTile(w) {
+        this._tiles.push(w);
+        this._trimTiles();
+    }
+
+    // New selections are always appended. Keep the newest tile, and in
+    // split mode keep the original left tile too. The third mode is uncapped.
+    _trimTiles() {
+        const mode = this._dash.windowMode;
+        if (mode === 3 || this._tiles.length <= mode)
+            return false;
+        for (const old of this._tiles.slice(mode - 1, -1))
+            this._hideWindow(old, false);
+        return true;
+    }
+
+    _showWindow(w, retile, job = 0) {
+        if (!this._dash || this._tiles.includes(w) || this._closingWindows.has(w))
+            return;
+        // Shown on the dashboard again (e.g. from the launcher): no longer floating free.
+        if (this._pins.get(w) === 'detached')
+            this._pins.delete(w);
+        const wid = windowId(w);
+        if (!this._saved.has(wid)) {
+            const returning = this._restoring.get(w);
+            returning?.stopWaiting?.();
+            this._restoring.delete(w);
+            const monitor = w.get_monitor();
+            const desktop = this._desktopRects.get(wid);
+            const maximizeFlags = w.get_maximize_flags();
+            const fullscreen = w.is_fullscreen();
+            if (returning) {
+                this._saved.set(wid, returning.target);
+            } else if (monitor >= 0 && monitor !== this._dashMonitorIndex()) {
+                const area = w.get_work_area_for_monitor(monitor);
+                let rect = rectOf(w);
+                if (maximizeFlags || fullscreen) {
+                    rect = desktop?.rect;
+                    if (rect && (desktop.area.x !== area.x || desktop.area.y !== area.y)) {
+                        rect = {...rect, x: rect.x + area.x - desktop.area.x,
+                            y: rect.y + area.y - desktop.area.y};
+                    }
+                }
+                this._saved.set(wid, {
+                    connector: this._monitorConnector(monitor), area, rect,
+                    maximizeFlags, fullscreen, minimized: w.minimized,
+                });
+            } else if (desktop) {
+                this._saved.set(wid, {...desktop, maximizeFlags, fullscreen, minimized: w.minimized});
+            } else {
+                this._noteNatural(w);
+                this._saved.set(wid, null);
+            }
+        }
+        this._watchGeometry(w);
+        this._trackWindow(w);
+        const before = this._row();
+        this._markFresh(w);
+        if (job)
+            this._tileJobs.set(w, job);
+        this._addTile(w);
+        const {width, height} = this._row();
+        if (width !== before.width || height !== before.height) {
+            this._dash.resizeTrace = job ? {job, width, height} : null;
+            activationStage(job, 'monitor_resize_requested');
+        }
+        if (retile) {
+            this._retile();
+            activationStage(job, 'initial_tile_rects_requested');
+            // Publish the offer in the same turn as the configure requests.
+            // The stream and the clients then settle independently.
+            this._queueLayout(true);
+        }
+        this._queueItemsChanged();
+    }
+
+    _hideWindow(w, retile, options) {
+        this._forgetFresh(w);
+        this._tileJobs.delete(w);
+        this._corrections.delete(w);
+        const i = this._tiles.indexOf(w);
+        if (i >= 0)
+            this._tiles.splice(i, 1);
+        // A pin that remains in VR moves to the shelf. It returns to the desktop
+        // when the view is closed and it is unpinned, or when the stream stops.
+        const restore = this._pins.has(w) ? null : this._restoreFromMonitor(w, options);
+        if (retile)
+            this._retile();
+        this._queueItemsChanged();
+        return restore;
+    }
+
+    _monitorConnector(index) {
+        const mm = global.backend.get_monitor_manager();
+        return (mm.get_logical_monitors() ?? []).find(m => m.get_number() === index)
+            ?.get_monitors()[0]?.get_connector() ?? null;
+    }
+
+    _desktopPlacement(w, saved) {
+        const wid = windowId(w);
+        const mm = global.backend.get_monitor_manager();
+        const dashIdx = this._dashMonitorIndex();
+        const monitors = Main.layoutManager.monitors;
+        const valid = i => i >= 0 && i < monitors.length && i !== dashIdx;
+        const original = saved?.connector ? mm.get_monitor_for_connector(saved.connector) : -1;
+        const sameMonitor = valid(original);
+        const primary = Main.layoutManager.primaryIndex;
+        const fallback = valid(primary) ? primary : monitors.find(m => valid(m.index))?.index;
+        const monitor = sameMonitor ? original : fallback;
+        if (monitor === undefined)
+            return null;
+
+        const area = w.get_work_area_for_monitor(monitor);
+        if (area.width <= 0 || area.height <= 0)
+            return null;
+        const natural = this._natural.get(wid);
+        const fullscreen = saved?.fullscreen ?? natural?.fullscreen ?? false;
+        let maximizeFlags = saved?.maximizeFlags ?? natural?.maximizeFlags ?? 0;
+        let rect = saved?.rect;
+        let reason = rect ? 'remembered desktop rectangle' : 'desktop fallback';
+        if (!rect && !saved && natural) {
+            const {width, height, workWidth, workHeight} = natural;
+            const nearWidth = workWidth > 0 && width >= workWidth * MONITOR_EDGE_RATIO;
+            const nearHeight = workHeight > 0 && height >= workHeight * MONITOR_EDGE_RATIO;
+            const nearFull = nearWidth && nearHeight;
+            const monitorRelative = nearWidth || nearHeight;
+            if (nearFull && !fullscreen)
+                maximizeFlags = w.can_maximize() ? Meta.MaximizeFlags.BOTH : 0;
+            const widthRatio = monitorRelative && workWidth > 0 ? area.width / workWidth : 1;
+            const heightRatio = monitorRelative && workHeight > 0 ? area.height / workHeight : 1;
+            const cap = nearFull || maximizeFlags || fullscreen ? NORMAL_SIZE_RATIO : 1;
+            rect = {
+                width: Math.min(Math.round(width * widthRatio), Math.round(area.width * cap)),
+                height: Math.min(Math.round(height * heightRatio), Math.round(area.height * cap)),
+            };
+            reason = nearFull ? 'near-full dashboard first size' : monitorRelative
+                ? 'monitor-relative dashboard first size' : 'first size';
+        }
+
+        const sameArea = sameMonitor && ['x', 'y', 'width', 'height'].every(k => area[k] === saved.area[k]);
+        if (!sameArea || rect?.x === undefined) {
+            const width = Math.max(1, Math.min(rect?.width ?? Math.round(area.width * 0.7), area.width));
+            const height = Math.max(1, Math.min(rect?.height ?? Math.round(area.height * 0.7), area.height));
+            const x = sameMonitor && rect?.x !== undefined
+                ? Math.max(area.x, Math.min(rect.x + area.x - saved.area.x, area.x + area.width - width))
+                : area.x + Math.round((area.width - width) / 2);
+            const y = sameMonitor && rect?.y !== undefined
+                ? Math.max(area.y, Math.min(rect.y + area.y - saved.area.y, area.y + area.height - height))
+                : area.y + Math.round((area.height - height) / 2);
+            rect = {x, y, width, height};
+        }
+        return {monitor, connector: this._monitorConnector(monitor), area, rect, reason,
+            maximizeFlags, fullscreen, minimized: Boolean(saved?.minimized || w.minimized)};
+    }
+
+    async _restoreWindow(w, saved, forClose) {
+        const wid = windowId(w);
+        const target = this._desktopPlacement(w, saved);
+        if (!target) {
+            log(`could not restore ${wid}: no desktop work area`);
+            return;
+        }
+        const {monitor, rect, maximizeFlags, fullscreen, minimized, reason} = target;
+        const before = rectOf(w);
+        const state = forClose ? ', before close' :
+            `${maximizeFlags ? ', maximize' : ''}${fullscreen ? ', fullscreen' : ''}${minimized ? ', minimize' : ''}`;
+        log(`restoring ${wid}: ${before.width}x${before.height} -> ${rect.width}x${rect.height} ` +
+            `on monitor ${monitor} (${reason}${state})`);
+
+        const job = {target};
+        this._restoring.set(w, job);
+        const active = () => this._restoring.get(w) === job && !job.unmanaging && w.get_monitor() >= 0;
+        const rectMatches = () => {
+            const now = rectOf(w);
+            return now.x === rect.x && now.y === rect.y && now.width === rect.width && now.height === rect.height;
+        };
+        const applyRect = () => withoutWindowEffect(w, () => {
+            if (w.allows_resize())
+                w.move_resize_frame(false, rect.x, rect.y, rect.width, rect.height);
+            else
+                w.move_frame(false, rect.x, rect.y);
+        });
+        try {
+            if (w.is_fullscreen())
+                withoutWindowEffect(w, () => w.unmake_fullscreen());
+            if (w.get_maximize_flags())
+                withoutWindowEffect(w, () => w.unmaximize());
+            if (w.get_monitor() !== monitor)
+                withoutWindowEffect(w, () => w.move_to_monitor(monitor));
+            applyRect();
+            if (w.allows_resize() && !rectMatches()) {
+                await this._waitForDesktopRect(w, job, rectMatches);
+                if (!active())
+                    return;
+                if (!rectMatches() && w.get_monitor() === monitor && !w.is_fullscreen() &&
+                    !w.get_maximize_flags()) {
+                    applyRect();
+                    await this._waitForDesktopRect(w, job, rectMatches);
+                    if (!active())
+                        return;
+                }
+            }
+            if (forClose) {
+                if (w.allows_resize() && !rectMatches())
+                    log(`desktop rectangle for ${wid} did not settle before close request`);
+                return;
+            }
+            if (w.get_monitor() === monitor && rectMatches()) {
+                // Keep the normal rectangle even when the next transition
+                // makes it impossible for the geometry watcher to record it.
+                this._desktopRects.set(wid, {rect, area: target.area, connector: target.connector});
+            }
+            if ((maximizeFlags || fullscreen) && w.get_monitor() === monitor && !w.is_fullscreen() &&
+                !w.get_maximize_flags()) {
+                // Mutter captures the underlying normal size when applying these states.
+                if (maximizeFlags && w.can_maximize())
+                    withoutWindowEffect(w, () => w.set_maximize_flags(maximizeFlags));
+                if (fullscreen)
+                    withoutWindowEffect(w, () => w.make_fullscreen());
+            }
+            if (minimized && !w.minimized && w.can_minimize()) {
+                skipVisibilityEffect(w, 'minimize');
+                w.minimize();
+            }
+            if (w.minimized && w.allows_resize() && !rectMatches() && !maximizeFlags && !fullscreen) {
+                // Some minimized clients defer resizing until they become visible again.
+                const stop = () => {
+                    w.disconnect(shown);
+                    w.disconnect(gone);
+                    this._restoring.delete(w);
+                };
+                const shown = w.connect('shown', () => {
+                    stop();
+                    if (w.get_monitor() === monitor && !w.get_maximize_flags() && !w.is_fullscreen() && !rectMatches())
+                        applyRect();
+                });
+                const gone = w.connect('unmanaging', stop);
+                job.stopWaiting = stop;
+            }
+        } finally {
+            if (this._restoring.get(w) === job && !job.stopWaiting) {
+                this._restoring.delete(w);
+                // Resume geometry tracking from the committed desktop rectangle.
+                if (rectMatches() && this._geomSignals.has(wid))
+                    this._noteDesktopRect(w);
+            }
+        }
+    }
+
+    _waitForDesktopRect(w, job, rectMatches) {
+        if (rectMatches())
+            return Promise.resolve();
+        return new Promise(resolve => {
+            let timer = 0;
+            const done = () => {
+                w.disconnect(size);
+                w.disconnect(position);
+                w.disconnect(gone);
+                if (timer)
+                    GLib.source_remove(timer);
+                job.stopWaiting = null;
+                resolve();
+            };
+            const check = () => {
+                if (rectMatches())
+                    done();
+            };
+            const size = w.connect('size-changed', check);
+            const position = w.connect('position-changed', check);
+            const gone = w.connect('unmanaging', () => {
+                job.unmanaging = true;
+                done();
+            });
+            timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, RESTORE_SETTLE_MS, () => {
+                timer = 0;
+                done();
+                return GLib.SOURCE_REMOVE;
+            });
+            job.stopWaiting = done;
+        });
+    }
+
+    // Compute the row from the original dashboard resolution. Feeding the
+    // negotiated monitor size back into this calculation causes resize loops.
+    // The shelf (pinned windows that are not tiles) goes under the row; `rowHeight` is
+    // the row's own height in logical px, which VR uses to place the tiles.
+    _row() {
+        const {width, height, scale} = this._dash;
+        const n = this._tiles.length;
+        const g = TILE_GAP;
+        const widthScale = n < 2 ? 1 : n === 2 ? LAYOUT_WIDTH_SCALE.split : LAYOUT_WIDTH_SCALE.multiple;
+        const base = Math.min(DASH_MAX_PX, 2 * Math.round(width * widthScale / 2));
+        const defaultW = Math.floor((base / scale - g * (n + 1)) / Math.max(n, 1));
+        const defaultH = Math.floor(height / scale) - 2 * g;
+        const sizes = this._tiles.map(w => this._sizes.get(w) ??
+            {width: defaultW, height: defaultH});
+        const rowWidth = sizes.reduce((sum, r) => sum + r.width + g, g);
+        // While the dashboard is closed only the shelf is on the monitor.
+        const rowHeight = this._dash.viewClosed ? 0 : Math.max(defaultH, ...sizes.map(r => r.height)) + 2 * g;
+        const shelf = this._shelfWindows().map(w => {
+            const r = this._sizes.get(w) ?? rectOf(w);
+            return {width: Math.max(1, r.width), height: Math.max(1, r.height)};
+        });
+        const shelfWidth = shelf.reduce((sum, r) => sum + r.width + g, g);
+        const shelfHeight = shelf.length ? Math.max(...shelf.map(r => r.height)) + g : 0;
+        return {sizes, shelf, rowHeight,
+            width: Math.min(DASH_MAX_PX, Math.max(base, 2 * Math.ceil(Math.max(rowWidth, shelfWidth) * scale / 2))),
+            height: Math.min(DASH_MAX_PX, 2 * Math.ceil(Math.max(height, (rowHeight + shelfHeight) * scale) / 2))};
+    }
+
+    // Height of the tile row on monitor `mon` (it may still be renegotiating).
+    _rowArea(mon) {
+        return Math.min(this._row().rowHeight, mon.height);
+    }
+
+    _tileRects(mon) {
+        const {sizes} = this._row();
+        const g = TILE_GAP;
+        const rowArea = this._rowArea(mon);
+        const available = mon.width - g * (sizes.length + 1);
+        const total = sizes.reduce((sum, r) => sum + r.width, 0);
+        // Keep surfaces inside the current monitor while PipeWire renegotiates.
+        const factor = Math.min(1, available / Math.max(total, 1));
+        let x = mon.x + Math.floor((mon.width - total * factor - (sizes.length - 1) * g) / 2);
+        return sizes.map(size => {
+            const width = Math.max(1, Math.floor(size.width * factor));
+            const height = Math.min(size.height, rowArea - 2 * g);
+            const rect = {x, y: mon.y + Math.floor((rowArea - height) / 2), width, height};
+            x += width + g;
+            return rect;
+        });
+    }
+
+    // The shelf: left to right under the row, at each window's own size.
+    _shelfRects(mon) {
+        const {shelf} = this._row();
+        const g = TILE_GAP;
+        const top = mon.y + this._rowArea(mon);
+        let x = mon.x + g;
+        return shelf.map(size => {
+            const rect = {x, y: top, width: size.width, height: size.height};
+            x += size.width + g;
+            return rect;
+        });
+    }
+
+    // Every window the dashboard monitor holds, with where it goes.
+    _placements(mon) {
+        const tiles = this._tileRects(mon).map((r, i) => [this._tiles[i], r]);
+        const shelf = this._shelfRects(mon).map((r, i) => [this._shelfWindows()[i], r]);
+        return [...tiles, ...shelf];
+    }
+
+    _queueRetile() {
+        if (this._retileIdle)
+            return;
+        this._retileIdle = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+            this._retileIdle = 0;
+            if (this._dash)
+                this._retile();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _retile() {
+        const dash = this._dash;
+        const mon = this._dashMonitor();
+        const idx = this._dashMonitorIndex();
+        if (!mon) {
+            this._queueLayout();
+            return;
+        }
+        for (const [w, r] of this._placements(mon)) {
+            try {
+                if (w.minimized) {
+                    skipVisibilityEffect(w, 'unminimize');
+                    withoutWindowEffect(w, () => w.unminimize());
+                }
+                if (w.is_fullscreen())
+                    withoutWindowEffect(w, () => w.unmake_fullscreen());
+                if (w.get_maximize_flags())
+                    withoutWindowEffect(w, () => w.unmaximize());
+                if (w.get_monitor() !== idx)
+                    withoutWindowEffect(w, () => w.move_to_monitor(idx));
+                if (!w.allows_resize())
+                    withoutWindowEffect(w, () => w.move_frame(false, r.x, r.y));
+                else if (!this._atPlacement(w, r))
+                    withoutWindowEffect(w, () => w.move_resize_frame(false, r.x, r.y, r.width, r.height));
+            } catch (e) {
+                logError(e, '[ember] tiling');
+            }
+        }
+        // Apply again while the move settles: unmaximize, monitor moves and slow clients
+        // (Electron apps especially) don't always take the first request.
+        this._cancelSettle();
+        for (const ms of SETTLE_RETRY_MS) {
+            const id = GLib.timeout_add(GLib.PRIORITY_DEFAULT, ms, () => {
+                this._settleSources.delete(id);
+                if (this._dash === dash)
+                    this._reapplyPlacements(ms === SETTLE_RETRY_MS.at(-1));
+                return GLib.SOURCE_REMOVE;
+            });
+            this._settleSources.add(id);
+        }
+        this._queueLayout(this._fresh.size > 0);
+    }
+
+    _cancelSettle() {
+        for (const id of this._settleSources)
+            GLib.source_remove(id);
+        this._settleSources.clear();
+    }
+
+    // Requests the tile rect again for every window not at it; `last`: log what never got there.
+    _reapplyPlacements(last) {
+        const mon = this._dashMonitor();
+        if (!mon)
+            return;
+        for (const [w, r] of this._placements(mon)) {
+            if (this._atPlacement(w, r) || w.get_maximize_flags() || w.is_fullscreen())
+                continue;
+            if (last) {
+                const fr = rectOf(w);
+                log(`window ${windowId(w)} is ${fr.width}x${fr.height}+${fr.x}+${fr.y}, tile asks ` +
+                    `${r.width}x${r.height}+${r.x}+${r.y}`);
+            }
+            try {
+                withoutWindowEffect(w, () => w.move_resize_frame(false, r.x, r.y, r.width, r.height));
+            } catch (e) {
+                logError(e, '[ember] tiling');
+            }
+        }
+        this._queueLayout(this._fresh.size > 0);
+    }
+
+    // Where window `w` goes on the dashboard monitor, or null.
+    _placementOf(w) {
+        const mon = this._dashMonitor();
+        return mon ? this._placements(mon).find(([t]) => t === w)?.[1] ?? null : null;
+    }
+
+    // The rect Mutter can actually give `w` for placement `r` (its min / max size win).
+    _reachable(w, r) {
+        const [, minW, minH] = w.get_min_size?.() ?? [false, 0, 0];
+        const [, maxW, maxH] = w.get_max_size?.() ?? [false, 0, 0];
+        const fit = (v, min, max) => Math.max(min || 0, max > 0 ? Math.min(v, max) : v);
+        return {x: r.x, y: r.y, width: fit(r.width, minW, maxW), height: fit(r.height, minH, maxH)};
+    }
+
+    _atPlacement(w, r = this._placementOf(w)) {
+        if (!r || !w.allows_resize())
+            return true;
+        const want = this._reachable(w, r);
+        const fr = rectOf(w);
+        return fr.x === want.x && fr.y === want.y && fr.width === want.width && fr.height === want.height;
+    }
+
+    // A tile or pin changed size on its own: put it back, within a budget.
+    _queueCorrection(w) {
+        const now = GLib.get_monotonic_time();
+        let c = this._corrections.get(w);
+        if (!c || now - c.since > CORRECTION_WINDOW_MS * 1000)
+            c = {since: now, count: 0};
+        this._corrections.set(w, c);
+        if (c.count >= CORRECTION_BUDGET) {
+            if (c.count === CORRECTION_BUDGET) {
+                const fr = rectOf(w);
+                log(`window ${windowId(w)} keeps its own size ${fr.width}x${fr.height}: not correcting it again for now`);
+                c.count++;
+            }
+            return;
+        }
+        c.count++;
+        this._queueRetile();
+    }
+
+    // ---- joining windows are kept out of VR until they reach their tile size
+
+    _markFresh(w) {
+        this._forgetFresh(w);
+        const since = GLib.get_monotonic_time();
+        const timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, FRESH_HIDE_MS, () => {
+            const f = this._fresh.get(w);
+            if (f)
+                f.timer = 0;
+            this._queueLayout(true);
+            return GLib.SOURCE_REMOVE;
+        });
+        this._fresh.set(w, {since, timer});
+    }
+
+    _forgetFresh(w) {
+        const f = this._fresh.get(w);
+        if (f?.timer)
+            GLib.source_remove(f.timer);
+        this._fresh.delete(w);
+    }
+
+    // Tile sizes before any shrink for a monitor that is still renegotiating its size.
+    _intendedTileSizes() {
+        const {sizes, rowHeight} = this._row();
+        return new Map(this._tiles.map((w, i) => [w, {width: sizes[i].width,
+            height: Math.min(sizes[i].height, rowHeight - 2 * TILE_GAP)}]));
+    }
+
+    _nearTileSize(w, want) {
+        if (!want || !w.allows_resize())
+            return true;
+        const reachable = this._reachable(w, {...want, x: 0, y: 0});
+        const fr = rectOf(w);
+        return Math.abs(fr.width - reachable.width) <= TILE_SIZE_TOLERANCE &&
+            Math.abs(fr.height - reachable.height) <= TILE_SIZE_TOLERANCE;
+    }
+
+    _freshReady(w, want) {
+        const f = this._fresh.get(w);
+        return !f || this._nearTileSize(w, want) ||
+            GLib.get_monotonic_time() - f.since >= FRESH_HIDE_MS * 1000;
+    }
+
+    _layout() {
+        const mon = this._dashMonitor();
+        const out = {
+            open: Boolean(this._dash),
+            view_open: Boolean(this._dash) && !this._dash.viewClosed && !this._dash.hidden,
+            window_mode: this._dash?.windowMode ?? 3,
+            ready: Boolean(mon),
+            node_id: this._dash?.nodeId ?? 0,
+            monitor: null,
+            focused_id: null,
+            tiles: [],
+            popups: [],
+            pinned: [],
+            desired_width_px: 0,
+            row_height: 0,
+        };
+        if (!mon)
+            return out;
+        const idx = this._dashMonitorIndex();
+        const scale = this._dash.scale;
+        out.monitor = {connector: this._dash.connector, x: mon.x, y: mon.y, width: mon.width, height: mon.height,
+            scale};
+        const n = this._tiles.length;
+        const row = this._row();
+        out.desired_width_px = row.width;
+        out.desired_height_px = row.height;
+        const resize = this._dash.resizeTrace;
+        if (resize?.width === row.width && resize.height === row.height)
+            out.resize_activation_job = resize.job;
+        out.row_height = this._rowArea(mon);
+        const fw = global.display.focus_window;
+        const isFocused = w => Boolean(fw) && w === fw;
+        const rel = r => ({x: r.x - mon.x, y: r.y - mon.y, width: r.width, height: r.height});
+        const onDashboard = w => {
+            if (w.get_monitor() !== idx || w.minimized)
+                return false;
+            const r = rel(rectOf(w));
+            return r.width > 0 && r.height > 0 && r.x < mon.width && r.y < mon.height &&
+                r.x + r.width > 0 && r.y + r.height > 0;
+        };
+        if (fw && (this._tiles.includes(fw) || this._pins.has(fw)) && onDashboard(fw))
+            out.focused_id = `win:${windowId(fw)}`;
+        for (const [w, mode] of this._pins) {
+            if (!onDashboard(w))
+                continue;
+            out.pinned.push({id: `win:${windowId(w)}`, mode, tile: this._tiles.includes(w), focused: isFocused(w),
+                limits: w.allows_resize() ? this._resizeLimits(w) : null,
+                title: w.get_title() ?? '', ...rel(rectOf(w))});
+        }
+        // A window moving back to the desktop can still be on the virtual
+        // monitor for a frame. Never expose it as an orphaned popup.
+        if (n === 0 && this._pins.size === 0)
+            return out;
+        const intended = this._intendedTileSizes();
+        for (const w of this._tiles) {
+            if (!onDashboard(w) || !this._freshReady(w, intended.get(w)))
+                continue;
+            const job = this._tileJobs.get(w);
+            out.tiles.push({id: `win:${windowId(w)}`, focused: isFocused(w), limits: w.allows_resize() ? this._resizeLimits(w) : null,
+                ...(job ? {activation_job: job} : {}),
+                title: w.get_title() ?? '', ...rel(rectOf(w))});
+        }
+        // A joining tile still held back is not something VR can focus yet.
+        if (out.focused_id && ![...out.tiles, ...out.pinned].some(t => t.id === out.focused_id))
+            out.focused_id = null;
+        for (const w of allWindows()) {
+            if (this._tiles.includes(w) || this._pins.has(w) || this._restoring.has(w) ||
+                w.get_monitor() !== idx || w.minimized)
+                continue;
+            // The window it belongs to, when GNOME knows (menus and dialogs of a pinned window
+            // must follow that window in VR); otherwise VR picks the nearest window.
+            let parent = w.get_transient_for();
+            while (parent && !this._tiles.includes(parent) && !this._pins.has(parent))
+                parent = parent.get_transient_for();
+            out.popups.push({id: `win:${windowId(w)}`, parent: parent ? `win:${windowId(parent)}` : null,
+                ...rel(rectOf(w))});
+        }
+        return out;
+    }
+
+    // --------------------------------------------------------------- signals
+
+    _queueItemsChanged() {
+        if (this._itemsIdle)
+            return;
+        this._itemsIdle = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+            this._itemsIdle = 0;
+            this._emitToClients('ItemsChanged', null);
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _queueLayout(urgent = false) {
+        if (this._layoutIdle) {
+            if (!urgent || this._layoutUrgent)
+                return;
+            GLib.source_remove(this._layoutIdle);
+        }
+        this._layoutUrgent = urgent;
+        const emit = () => {
+            this._layoutIdle = 0;
+            this._layoutUrgent = false;
+            this._emitLayout();
+            return GLib.SOURCE_REMOVE;
+        };
+        this._layoutIdle = urgent ? GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, emit) :
+            GLib.timeout_add(GLib.PRIORITY_DEFAULT_IDLE, 30, emit);
+    }
+
+    _emitLayout() {
+        // Window signals fire for moves anywhere; only tell VR when its layout really changed.
+        const layout = this._layout();
+        const json = JSON.stringify(layout);
+        if (json === this._lastLayoutJson)
+            return;
+        this._lastLayoutJson = json;
+        this._emitToClients('LayoutChanged', new GLib.Variant('(s)', [json]));
+        if (this._fresh.size > 0) {
+            const shown = new Set(layout.tiles.map(t => t.id));
+            const intended = this._intendedTileSizes();
+            for (const [w, fresh] of this._fresh) {
+                if (!shown.has(`win:${windowId(w)}`))
+                    continue;
+                const want = intended.get(w);
+                const sized = this._nearTileSize(w, want);
+                if (!sized) {
+                    const fr = rectOf(w);
+                    const waited = Math.round((GLib.get_monotonic_time() - fresh.since) / 1000);
+                    log(`window ${windowId(w)} shown at ${fr.width}x${fr.height} after ${waited} ms, ` +
+                        `outside its tile size ${want.width}x${want.height}`);
+                }
+                activationStage(this._tileJobs.get(w), sized ? 'tile_layout_published' : 'tile_layout_deadline');
+                this._forgetFresh(w);
+            }
+        }
+    }
+
+    // Signals go only to approved clients, not to the whole bus: layouts carry window titles.
+    _emitToClients(name, params) {
+        if (!this._dbus)
+            return;
+        for (const dest of this._clients.keys()) {
+            try {
+                Gio.DBus.session.emit_signal(dest, OBJECT_PATH, IFACE_NAME, name, params);
+            } catch (e) {
+                log(`could not send ${name} to ${dest}: ${e.message}`);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------- indicator
+
+    // A top-bar icon while the dashboard is live, so it never runs unnoticed, with a way to
+    // stop it and to withdraw approvals.
+    _showIndicator() {
+        if (this._indicator)
+            return;
+        const owner = this._dash?.ownerName;
+        const exe = this._clients.get(owner)?.exe ?? 'an unknown program';
+        const button = new PanelMenu.Button(0.0, 'Ember VR dashboard', false);
+        button.add_child(new St.Icon({icon_name: 'video-display-symbolic', style_class: 'system-status-icon'}));
+        const info = new PopupMenu.PopupMenuItem(`VR dashboard in use by ${GLib.path_get_basename(exe)}`,
+            {reactive: false});
+        button.menu.addMenuItem(info);
+        button.menu.addMenuItem(new PopupMenu.PopupMenuItem(
+            'It can see and control windows on the VR dashboard', {reactive: false}));
+        button.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+        const stop = new PopupMenu.PopupMenuItem('Stop and disconnect VR');
+        stop.connect('activate', () => {
+            log(`user stopped the dashboard and disconnected ${owner} (${exe})`);
+            if (owner) {
+                this._clients.delete(owner);
+                this._denied.add(owner);
+            }
+            this._closeDashboard(true);
+        });
+        button.menu.addMenuItem(stop);
+        const forget = new PopupMenu.PopupMenuItem('Forget approved programs');
+        forget.connect('activate', () => this._forgetApprovals());
+        button.menu.addMenuItem(forget);
+        Main.panel.addToStatusArea('ember-dashboard', button);
+        this._indicator = button;
+    }
+
+    _hideIndicator() {
+        this._indicator?.destroy();
+        this._indicator = null;
+    }
+}

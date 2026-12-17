@@ -1,0 +1,18 @@
+[package]
+name = "ember-module"
+edition.workspace = true
+version.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
+postcard = { version = "1.1", default-features = false, features = ["alloc"] }
+
+[features]
+# Deliberate failure paths for the reload tests (see reload-test.sh).
+panic-update = []   # update() panics on the first click it sees
+bad-restore = []    # restore_state() rejects the state
+bad-abi = []        # reports a wrong interface version
+slow-update = []    # update() burns ~35 ms on every click (tests "frame loop never blocks")

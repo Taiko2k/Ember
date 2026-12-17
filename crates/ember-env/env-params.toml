@@ -1,0 +1,81 @@
+# Ember environment look parameters (sky + floor grid).
+# Read at bake time; edit and the environment re-bakes (hot reload). Every key is optional:
+# missing keys use the built-in defaults below. Colours are linear RGB, angles in degrees,
+# azimuth 0 = forward (-Z), positive = to the right (+X).
+
+[sky]
+clouds = false                 # twilight cloud layers instead of aurora curtains
+resolution = "auto"            # auto | high (8192x4096) | low (4096x4096)
+seed = 7
+zenith = [0.0012, 0.0018, 0.0036]
+horizon = [0.0026, 0.0031, 0.0046]
+gradient_power = 0.6
+horizon_band = [0.0045, 0.0048, 0.0058]
+horizon_band_height = 5.0
+ground_horizon = [0.0048, 0.0051, 0.0060]
+ground_nadir = [0.0024, 0.0026, 0.0032]
+ground_falloff = 18.0
+horizon_softness = 0.25
+
+star_warm = [1.0, 0.708, 0.479]  # #FFDBB8
+star_cool = [0.708, 0.807, 1.0]  # #DBE8FF
+star_size = 0.022                # gaussian sigma, degrees (floored at ~half a texel)
+star_max = 0.72                  # soft maximum, stars never saturate
+star_density = 1.0
+star_brightness = 1.6
+star_faint = 1.0
+star_band_boost = 2.0
+
+band_through = [[-35.0, 50.0], [55.0, 2.0]]  # galactic band passes through these (az, el)
+band_width = 13.0
+band_color = [0.0055, 0.0052, 0.0068]
+dust_strength = 0.85
+dust_width = 0.28
+dust_offset = 0.1
+band_clumpiness = 0.7
+
+glow_azimuth = -40.0
+glow_width = 32.0
+glow_height = 5.0
+glow_depth = 1.2
+glow_color = [0.018, 0.0125, 0.0085]
+glow_halo = 0.35
+
+aurora_teal = [0.005, 0.031, 0.023]
+aurora_violet = [0.0050, 0.0030, 0.011]
+aurora_teal_decay = 0.8
+aurora_rays = 0.6
+
+[[sky.aurora]]
+azimuth = 25.0
+half_width = 34.0
+base_elevation = 6.0
+height = 11.0
+brightness = 1.0
+rim = 0.8
+fold = 1.4
+seed = 11
+
+[[sky.aurora]]
+azimuth = 78.0
+half_width = 24.0
+base_elevation = 4.5
+height = 9.0
+brightness = 0.7
+rim = 0.7
+fold = 1.0
+seed = 29
+
+[grid]
+resolution = "auto"            # auto | high (8192^2) | low (5120^2)
+color = [0.39, 0.50, 0.62]
+opacity = 0.15
+grid_opacity = 1.0
+size = 32.0
+cell = 0.5
+line_width = 0.0026
+eye_height = 1.6
+fade_start = 1.0
+fade_end = 13.0
+fade_power = 1.5
+floor_y = 0.0

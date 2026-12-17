@@ -1,0 +1,293 @@
+# Graphite & Amber (FEATURES 12.1). Default theme; every other theme overrides tokens by name.
+# Colours are the "final" values for linear-light blending (design/launcher-smoked-island.md).
+name = "Graphite & Amber"
+font_family = "Adwaita Sans"
+scale = 2.0          # supersampling of every panel (FEATURES 3)
+text_gamma = 1.0     # perceptual glyph coverage compensation
+
+[colors]
+primary = "#FFB86B"
+accent = "primary"
+on_primary = "#1A1208"
+secondary = "#C9CBD0"
+icon = "secondary"
+tab_icon = "#A8ABB1"
+tertiary = "#FFD3A1"
+success = "#7FCF8E"
+danger = "#F2766B"
+bg = "#141518"
+surface = "bg"
+raised = "#1E2024"
+text = "#E8E6E3"
+text_variant = "#B4B7BD"
+text_dim = "#8E8D93"
+bg_contrast = "#0E0F11"
+outline = "#2A2C31"
+muted = "#8A8D93"
+separator = "#29292C"
+dot_off = "#50535A"
+row_text = "#BEC0C6"
+page_bg = "#00000000"
+sidebar_tint = "#100D0940"
+hover_fill = "accent@0.045"
+hover_fill_strong = "accent@0.125"
+selected_fill = "accent@0.085"
+press_fill = "accent@0.2"
+switch_track_off = "#48433F"
+switch_track_on = "accent"
+switch_knob_off = "text"
+switch_knob_on = "#24190F"
+switch_hover = "accent@0.13"
+switch_press = "accent@0.25"
+slider_track = "#3A3C42"
+slider_fill = "accent"
+slider_knob = "#F4F2EF"
+tile_bg = "#26262AB3"
+button_bg = "#1B1C20"
+button_text = "text"
+glow = "#694B2C"
+transparent = "#00000000"
+scrollbar = "#C9CBD044"
+launcher_ember = "#19191BD9"
+window_mode_pane = "secondary"
+window_mode_selected = "accent@0.195"
+window_scale_tick = "secondary"
+list_bg = "#14151866"
+key_top = "#2C2926"
+key_bottom = "#1E1C1B"
+key_border = "#36302B"
+shadow.slider = "transparent"
+
+[dims]
+dashboard.curve_radius_m = 3.0
+space.xs = 4
+space.sm = 8
+space.md = 14
+space.lg = 20
+space.xl = 36
+radius.sm = 7
+radius.md = 10
+radius.lg = 22
+radius.xl = 26
+radius.pill = 999
+icon.sm = 26
+icon.md = 38
+icon.lg = 50
+switch.w = 54
+switch.h = 30
+switch.knob = 22
+switch.track_radius = 15
+switch.knob_radius = 11
+slider.h = 28
+slider.track = 6
+slider.knob = 20
+slider.track_radius = 3
+slider.knob_radius = 11
+slider.active_scale = 1.1
+shadow.slider.dx = 0
+shadow.slider.dy = 2
+shadow.slider.blur = 5
+shadow.slider.spread = 0
+row.h = 52
+dot.size = 10
+dot.radius = 5
+scrollbar.w = 6
+scrollbar.min_h = 24
+scrollbar.inset = 2
+scrollbar.radius = 3
+border.hair = 1
+motion.hover_ms = 90
+motion.press_ms = 50
+# launcher (FEATURES 3.x)
+launcher.gutter = 40
+launcher.island_h = 100
+launcher.pad_x = 14
+launcher.gap_item = 7
+launcher.gap_group = 6
+launcher.item = 76
+launcher.item_radius = 38
+launcher.icon = 50
+launcher.icon_top = 11
+launcher.pill_h = 4
+launcher.pill_radius = 2
+launcher.pill_w = 6
+launcher.pill_w_shown = 16
+launcher.pill_gap = 4
+launcher.sep_w = 1
+launcher.sep_h = 40
+launcher.sep_margin = 5
+launcher.ember_button = 72
+launcher.ember_disc = 60
+launcher.ember_radius = 30
+launcher.ember_icon = 46
+launcher.clock_pad_l = 14
+launcher.clock_pad_r = 10
+window_mode.w = 35.7143
+window_mode.gap = 15
+window_mode.pad = 1.7857
+window_mode.button_h = 32.1429
+window_mode.glow = 32.1429
+window_mode.pane_h = 12.5
+window_mode.panes_w = 24
+window_mode.pane_gap = 1.5
+window_mode.pane_stroke = 1.2
+window_mode.pane_radius = 1.4
+keyboard.key = 58     # key pitch (FEATURES 7.3), 1 mm per px
+keyboard.scale = 1.0  # keyboard_scale (FEATURES 7.2)
+window_scale.h = 35
+window_scale.gap = 5
+window_scale.pad = 9
+window_scale.track_w = 150
+window_scale.unity_position = 0.6
+window_scale.value_w = 57
+window_scale.tick_w = 2
+window_scale.tick_h = 25
+agent_chat.offset_x_m = 0.33
+agent_chat.offset_y_m = -0.02
+agent_chat.yaw_deg = -42
+agent_stop.size = 64
+agent_stop.icon = 20
+agent_stop.offset_x_m = -0.045
+agent_stop.offset_y_m = 0.105
+agent_stop.yaw_deg = -28
+settings.page_w = 864
+settings.tabs_w = 235
+settings.pad = 36
+settings.col_w = 380
+settings.list_h = 318
+settings.tab_h = 64
+settings.tab_pad = 16
+settings.row_pad = 12
+settings.columns_gap = 24
+settings.logo = 40
+settings.selection_top = 19
+settings.selection_w = 3
+settings.selection_h = 26
+settings.selection_radius = 1.5
+settings.width = 1100
+settings.height = 720
+
+[fills.shown_glow]
+kind = "radial"
+center = [0.5, 0.74]
+radius = [0.5, 0.5]
+stops = [[0.0, "glow"], [1.0, "glow@0"]]
+
+[fills.panel_flat]
+kind = "solid"
+color = "bg"
+
+[fills.window_mode_selected]
+kind = "radial"
+center = [0.5, 0.5]
+radius = [0.5, 0.5]
+stops = [[0.0, "window_mode_selected"], [1.0, "window_mode_selected@0"]]
+
+[text.window_scale]
+size = 18
+weight = 600
+color = "text"
+tabular = true
+
+[text.body]
+size = 18
+weight = 400
+color = "text"
+[text.label]
+size = 18
+weight = 500
+color = "row_text"
+[text.label_selected]
+size = 18
+weight = 600
+color = "text"
+[text.clock]
+size = 28
+weight = 600
+color = "text"
+tabular = true
+[text.app_initial]
+size = 30
+weight = 600
+color = "text"
+[text.title]
+size = 36
+weight = 600
+color = "text"
+[text.subtitle]
+size = 19
+weight = 400
+color = "text_variant"
+[text.heading]
+size = 23
+weight = 600
+color = "text"
+[text.readout]
+size = 19
+weight = 400
+color = "#D6D6D9"
+tabular = true
+[text.row_title]
+size = 24
+weight = 500
+color = "text"
+[text.help]
+size = 18
+weight = 400
+color = "text_variant"
+[text.button]
+size = 22
+weight = 500
+color = "text"
+[text.tab]
+size = 22
+weight = 500
+color = "secondary"
+[text.tab_selected]
+size = 22
+weight = 600
+color = "tertiary"
+[text.title_small]
+size = 30
+weight = 600
+color = "text"
+[text.tooltip]
+size = 16
+weight = 500
+color = "text"
+
+[glass.default]
+radius = 25
+tint = "#0C0C0E"
+opacity_base = 0.91
+opacity_smoke = 0.0
+env_gain = [0.020, 0.020, 0.024]
+env_smoke_falloff = 0.7
+top_light = "#694B2C1C"
+top_light_rx = 0.7
+top_light_ry = 0.6
+top_light_fade = 0.61
+pool = "#694B2C03"
+pool_center_x = 0.36
+pool_center_y = 0.95
+pool_rx = 0.40
+pool_ry = 0.55
+highlight = "#FFFFFF0F"
+highlight_px = 1
+bevel_px = 3.5
+fresnel_f0 = 0.04
+reflect_gain = 0.08
+saturation = 1.10
+shadow_color = "#00000047"
+shadow_dx = 0
+shadow_dy = 22
+shadow_blur = 24
+shadow_spread = -6
+
+[glass.panel]            # settings page: smoke 1.0
+radius = 26
+tint = "#0C0C0E"
+opacity_base = 0.97
+top_light = "#694B2C08"
+pool = "#FFB86B00"
+shadow_color = "transparent"

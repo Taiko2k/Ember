@@ -1,0 +1,14 @@
+# Phase 0 spike: wasm module hot reload. Standalone workspace (excluded from the root one).
+[workspace]
+resolver = "3"
+members = ["host", "module"]
+
+[workspace.package]
+edition = "2024"
+version = "0.0.1"
+
+[profile.release]
+# Incremental matters most for the module: it is rebuilt on every save.
+incremental = true
+codegen-units = 16
+debug = false

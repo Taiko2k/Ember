@@ -1,0 +1,17 @@
+[package]
+name = "pw-dmabuf"
+description = "Phase 0 spike: zero-copy capture of a Mutter virtual monitor (PipeWire DMA-BUF) into Vulkan"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+ash.workspace = true
+anyhow.workspace = true
+log.workspace = true
+env_logger.workspace = true
+pipewire = { version = "0.10", features = ["v1_2_0"] }
+zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
+png = "0.18"
+libc = "0.2"

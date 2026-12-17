@@ -1,0 +1,22 @@
+{"_delay_ms":400}
+{"type":"system","subtype":"init","session_id":"00000000-0000-4000-8000-00000000fa4e","cwd":"/path/to/repo","tools":["Read","Edit","Bash"],"model":"fake"}
+{"_delay_ms":900}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"thinking","thinking":"The user wants the sky dimmer. I should look at env-params.toml first and then change the aurora brightness."}]}}
+{"_delay_ms":1200}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_01","name":"Read","input":{"file_path":"/path/to/repo/crates/ember-env/env-params.toml"}}]}}
+{"_delay_ms":700}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_01","content":"[sky] ...","is_error":false}]}}
+{"_delay_ms":600}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"The aurora is set to 1.0. I will lower it to 0.6."}]}}
+{"_delay_ms":900}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_02","name":"Edit","input":{"file_path":"/path/to/repo/crates/ember-env/env-params.toml","old_string":"intensity = 1.0","new_string":"intensity = 0.6"}}]}}
+{"_delay_ms":700}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_02","content":"edited","is_error":false}]}}
+{"_delay_ms":500}
+{"type":"control_request","request_id":"req_fake_1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"systemctl --user restart pipewire","description":"Restart PipeWire"},"tool_use_id":"toolu_03"}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_03","name":"Bash","input":{"command":"systemctl --user restart pipewire","description":"Restart PipeWire"}}]}}
+{"_delay_ms":800}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_03","content":"","is_error":false}]}}
+{"_delay_ms":600}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Done. The sky is dimmer now; say the word if you want it darker still."}]}}
+{"type":"result","subtype":"success","is_error":false,"result":"Done. The sky is dimmer now.","session_id":"00000000-0000-4000-8000-00000000fa4e","num_turns":3}

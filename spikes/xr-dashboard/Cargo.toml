@@ -1,0 +1,26 @@
+[package]
+name = "xr-dashboard"
+description = "Phase 0 combined demo: overlay session + zero-copy dashboard stream on a quad layer + controller input"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "xr-dashboard"
+path = "src/main.rs"
+
+[dependencies]
+ash = { workspace = true }
+glam = { workspace = true }
+anyhow = { workspace = true }
+log = { workspace = true }
+env_logger = { workspace = true }
+ember-env = { path = "../../crates/ember-env" }
+openxr = "0.21"
+pipewire = { version = "0.10", features = ["v1_2_0"] }
+zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
+png = "0.18"
+ab_glyph = "0.2"
+libc = "0.2"
+serde_json = "1"

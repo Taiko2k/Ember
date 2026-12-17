@@ -1,0 +1,16 @@
+[workspace]
+resolver = "3"
+members = ["spikes/xr-overlay", "spikes/pw-dmabuf", "spikes/xr-dashboard", "crates/ember-env", "crates/ember-proto", "crates/ember-host", "crates/ember-ui", "crates/ember-layout", "crates/ember-voice", "crates/ember-orb"]
+exclude = ["spikes/wasm-reload"]
+
+[workspace.package]
+edition = "2024"
+version = "0.0.1"
+license = "GPL-3.0-or-later"
+
+[workspace.dependencies]
+ash = "0.38"
+glam = "0.30"
+anyhow = "1"
+log = "0.4"
+env_logger = "0.11"

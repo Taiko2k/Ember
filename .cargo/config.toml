@@ -1,0 +1,13 @@
+# whisper-rs-sys builds whisper.cpp with -march=x86-64, which leaves AVX2/FMA off and makes the
+# CPU path several times slower. Turn them on explicitly (Ryzen 5800X3D supports all of these).
+[env]
+GGML_AVX = "ON"
+GGML_AVX2 = "ON"
+GGML_FMA = "ON"
+GGML_F16C = "ON"
+GGML_BMI2 = "ON"
+
+# Whisper on ROCm/HIP (the default voice backend): 0.2-0.3 s per transcription, no VR frame stalls.
+AMDGPU_TARGETS = "gfx1100"
+HIP_PATH = "/opt/rocm"
+ROCM_PATH = "/opt/rocm"

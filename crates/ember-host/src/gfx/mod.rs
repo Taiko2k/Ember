@@ -1,0 +1,12 @@
+//! Vulkan: device, images, runtime-compiled shaders with last-good fallback, and the pipelines
+//! (window filter, lasers layer, debug eye composite), plus the ember-ui renderer for module
+//! panels (ui.rs) and its icon lookup (icons.rs).
+
+pub mod composite;
+pub mod device;
+pub mod filter;
+pub mod icons;
+pub mod image;
+pub mod scene;
+pub mod shaders;
+pub mod ui;

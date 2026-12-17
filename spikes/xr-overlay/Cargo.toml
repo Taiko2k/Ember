@@ -1,0 +1,20 @@
+[package]
+name = "xr-overlay"
+description = "Phase 0 spike: XR_EXTX_overlay session with a multiview projection layer + quad layer on Monado"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "xr-overlay"
+path = "src/main.rs"
+
+[dependencies]
+ash = { workspace = true }
+glam = { workspace = true }
+anyhow = { workspace = true }
+log = { workspace = true }
+env_logger = { workspace = true }
+# "loaded" (default) dlopens libopenxr_loader.so at runtime.
+openxr = "0.21"

@@ -1,0 +1,25 @@
+# Afterglow. Linear RGB, angles in degrees. The sun has already set.
+[sky]
+clouds = true
+zenith = [0.0016, 0.0014, 0.0032]
+horizon = [0.010, 0.006, 0.013]
+gradient_power = 0.38
+horizon_band = [0.017, 0.0024, 0.0015]
+horizon_band_height = 8.0
+ground_horizon = [0.006, 0.0032, 0.0048]
+ground_nadir = [0.0032, 0.0024, 0.0036]
+horizon_softness = 2.0
+star_density = 0.24
+star_brightness = 0.65
+star_faint = 0.45
+star_band_boost = 0.0
+band_color = [0.0, 0.0, 0.0]
+glow_azimuth = -18.0
+glow_width = 37.0
+glow_height = 6.4
+glow_depth = 1.5
+glow_color = [0.32, 0.013, 0.016]
+glow_halo = 0.065
+
+[grid]
+color = [0.36, 0.25, 0.25]

@@ -1,0 +1,168 @@
+# Testing ember-host in the headset
+
+What was checked without a headset (simulated Monado and `--headless`, both with
+`--fake-bridge`): the dock renders (icons, tooltip, shown glow, running dots, Ember symbol,
+clock), clicks on dock items send `ActivateItem`, 3 windows curve, 1 to 2 are flat, a dock click
+on a shown window hides it, the Ember symbol sends `HideAll`, clicks into windows send
+`FocusWindow` then `PointerButton`, B tap gives a right click, and a module hot reload keeps the
+state. What follows needs the real extension and a headset.
+
+## 0. Build
+
+```sh
+cd <repo>   # the project root
+CARGO_TARGET_DIR=target/host cargo build --release -p ember-host
+(cd crates/ember-host/modules/dashboard && CARGO_TARGET_DIR=../../../../target/host \
+   cargo build --release --target wasm32-unknown-unknown)
+tools/install-envision-host-plugin.sh     # once: "Ember (host)" in Envision's plugin list
+```
+
+## 1. First run: from a terminal, to approve the extension
+
+The GNOME extension asks once per host binary (a consent dialog on the desktop). Start Monado
+(Envision, without the plugin), then:
+
+```sh
+tools/ember-host-run.sh &
+tail -f $XDG_RUNTIME_DIR/ember-host.log
+```
+
+Approve the extension's dialog on the desktop. The log
+then shows `Hello` OK and `[dbus] ItemsChanged: N items`. The token is stored in
+`~/.config/ember/ember-host-token`, so later starts (also from Envision) don't ask again,
+until the binary changes. Quit with `pkill -INT ember-host` (or the menu button, see 6).
+From now on Envision can start it: enable "Ember (host)" in the plugin list.
+
+## 2. The dock looks like the reference
+
+Put the headset on. Below the (empty) window area, about 35 cm in front of the anchor and
+47 cm lower: the smoked island (`CONCEPT/design/launcher-smoked-island-ref.png`).
+
+- [ ] Favorite apps with their real icons; apps without an icon show their initial on a tile.
+- [ ] A separator, the Ember flame, the clock (24 h, local time).
+- [ ] Laser on an item: hover fill, tooltip above it with the app name (or window title).
+- [ ] Glass: the island picks up the sky's light; moving your head shifts it softly.
+- [ ] Text is sharp at 1 m (no shimmer, no blur). Compare against the reference image.
+
+## 3. Open three apps: the row curves
+
+- [ ] Click three favorites in the dock. Each window appears on the dashboard, the item gets
+      the shown glow and a pill.
+- [ ] 1 window: one flat panel, 2: two flat panels side by side, 3: the row curves around
+      you (each window faces you, same distance).
+- [ ] Popups (a menu, a dropdown) appear 1 cm in front of their window, aligned with it.
+
+## 4. Click and type in each window
+
+For each of the three windows:
+
+- [ ] Point and click: the click lands where the ring is (check text fields, buttons near the
+      edges, and on the curved outer windows). The first click on another window focuses it.
+- [ ] Drag (select text, move a slider): holds keep it steady.
+- [ ] B tap on a window: context menu at the pointer, as a popup in front.
+- [ ] Stick up/down over a window: it scrolls. Over the dock: no desktop scroll.
+- [ ] Type with the desktop keyboard: the text goes into the focused dashboard window.
+- [ ] `emberctl context`: `lasers[1]` names the window under the laser (`id`, `title`) or
+      the dock item (`widget.id` e.g. `app:org.gnome.Calculator.desktop`); `windows` lists the
+      three with `focused`; `dock_items` lists the items.
+
+## 5. Hide via the dock
+
+- [ ] Click the item of a shown window: it disappears from VR (still running, the item keeps
+      its pill, the glow goes). The others re-tile (3 -> 2: back to flat).
+- [ ] Click it again: it comes back.
+- [ ] Apps with several windows show one item per window; each toggles its own window.
+- [ ] The Ember flame hides all windows.
+
+## 6. Closing the overlay keeps the windows
+
+- [ ] Menu / system button: the dashboard hides (windows, dock and lasers in a game; in Home the
+      sky stays). Toggle again: it comes back 1.2 m in front of where you look now, with the
+      same windows.
+- [ ] While the overlay is closed the windows stay on the dashboard (not back on the desktop).
+
+## 7. Exit returns the windows
+
+- [ ] Stop the plugin in Envision (or `pkill -INT ember-host`). All dashboard windows are back
+      on the desktop, and the virtual monitor is gone (log: `cleanup: OK`).
+- [ ] No leftover `Meta-*` monitor in GNOME Settings > Displays.
+
+## Also check
+
+- Play-space move (left Y double-tap and hold), B hold / double-tap-hold: see section 8.
+- Hot reload: edit `crates/ember-host/modules/dashboard/src/lib.rs`, rebuild the wasm: the dock
+  changes in place, state kept. Edit the theme TOML: the dock restyles.
+- `emberctl stats`: `ui_ms` (frames that re-rendered the dock) and fps.
+
+## 8. Voice, agent orb, bubbles, haptics
+
+Build everything (voice uses ROCm/HIP, so `/opt/rocm/bin` must be on PATH):
+`PATH=/opt/rocm/bin:$PATH CARGO_TARGET_DIR=target/host cargo build --release -p ember-host`, and the agent
+module: `(cd crates/ember-host/modules/agent && CARGO_TARGET_DIR=../../../../target/host cargo build --release --target wasm32-unknown-unknown)`.
+Models: `~/.local/share/ember/models/ggml-large-v3-turbo.bin` (+ `ggml-base.en.bin` for live partials). The log shows
+`[voice] model ready` within about a second of starting (loaded on a worker thread; frames never wait).
+
+Real run: `tools/ember-host-run.sh` (add `--fake-agent` to avoid spending usage while testing; the agent is Codex by default, `--agent claude` for Claude Code).
+
+- [ ] **Dictate into a window.** Point at a text field in a window, hold right B (about 0.3 s, then speak): the ring
+      turns red, a panel near your right hand shows `Dictating -> <App> - <title>`, a level meter and the words as they
+      are recognised (about once a second). Release: "Sent" and the final text; the window is focused and the text typed.
+- [ ] **Cancel.** Hold B, speak, tap A (right A, or X on the left): ring back to normal, widget says "Cancelled",
+      nothing typed, no click goes through.
+- [ ] **Dictate into nothing.** Point at the empty sky: after release the widget says "Not typed: the laser pointed at nothing".
+- [ ] **Agent.** Double-tap B and hold on the second press: widget says `Listening to you -> Agent`, the orb turns
+      cyan and ripples with your voice. Release: your words appear as a bubble (right, warm tint), the orb goes thinking
+      (lavender), working (teal pulse per tool call, tool chips appear), amber when an approval bubble shows, a pale
+      flash when done. The first real request starts `codex app-server` (look for `[agent] started ... pid`; `--agent claude` starts `claude`).
+- [ ] **Context.** `emberctl get-snapshot` right after a B press holds what you pointed at; the request's context is
+      that snapshot (taken at the press), names only.
+- [ ] **Stop.** While the orb is working, tap A with the laser on the orb, or click the small stop button under it:
+      the turn ends, bubble "Stopped.", the conversation continues on the next request (same session).
+- [ ] **Approval.** Ask for something outside the allow list (e.g. "restart pipewire"): an approval bubble with
+      Allow / Deny appears by the orb, a stronger pulse in the right controller; Deny keeps the agent going.
+- [ ] **Orb grab.** Grip with the laser on the orb and move: it follows; release saves the spot
+      (`~/.config/ember/orb.json`); it keeps its place relative to the dashboard when the dashboard is re-placed.
+- [ ] **Haptics.** A light pulse when the laser moves onto a new dock item (and onto the orb), a stronger one on a click on
+      a dock item, on listen start and on the stop button. `--no-haptics`, `--no-hover-haptics`, `--haptic-hover 0.2,15`,
+      `--haptic-click 0.4,30`, `--haptic-scale 0.5` change them. (No sound tick: not built.)
+- [ ] Scroll the bubbles: point at them and push the stick; older bubbles fade.
+
+Codex specifics: a command that needs the session D-Bus (`emberctl`) or leaves the sandbox must show an
+Allow/Deny bubble (Deny: the agent carries on and tells you); stop mid-turn ends the turn and the next request continues the
+same thread; kill `codex app-server` during a turn: an error bubble, and the next request resumes the thread.
+A one-request check without a headset: `tools/ember-host-run.sh --headless --fake-bridge --fake-voice --seconds 60 &` then
+`emberctl voice say "This is a connection test. Reply with exactly: Ember agent connected. Do not use any tools."`
+and `emberctl voice state` (thinking, then an agent bubble, then done).
+
+### Voice / agent without a headset
+
+`--fake-voice` (scripted recogniser, no microphone) and `--fake-agent` (replays `testdata/fake-agent.jsonl`, no usage)
+with `emberctl voice`:
+
+```sh
+target/host/release/ember-host --headless --fake-bridge --fake-aim --fake-voice --fake-agent --seconds 120 &
+V=target/host/release/emberctl
+$V voice agent-start; sleep 2; $V capture /tmp/ember-cap     # red ring, transcript widget, cyan orb
+$V voice agent-stop; sleep 7; $V capture /tmp/ember-cap      # bubbles, approval, amber orb, stop button
+$V voice approve any; $V voice say "again"; $V voice stop     # allow, new request, interrupt
+$V voice dictate-start; $V voice cancel                       # "Cancelled"
+$V voice state
+```
+
+Real recogniser without a headset: `pactl load-module module-null-sink sink_name=vtest media.class=Audio/Sink`,
+`espeak-ng -w say.wav "text"`, start the host with `--voice-source vtest.monitor` (no `--fake-voice`),
+`voice dictate-start`, `pw-play --target vtest say.wav`, `voice dictate-stop`; unload the module afterwards.
+Dictation targets the current fake aim (`emberctl aim win:0,500,400` after opening an app from the dock).
+
+## Without a headset
+
+```sh
+XRT_NO_STDIN=1 SIMULATED_ENABLE=1 monado-service &     # only if no Monado is running
+target/host/release/ember-host --fake-bridge --fake-aim --seconds 60 &
+target/host/release/emberctl aim dock:111,90; target/host/release/emberctl click
+target/host/release/emberctl capture /tmp/ember-cap   # eye_left.png / eye_right.png
+target/host/release/emberctl context
+```
+
+`--headless --fake-bridge --fake-aim` does the same without OpenXR. Dock item x positions:
+read `lasers[1].widget` in `emberctl context` while moving the aim.

@@ -1,0 +1,3177 @@
+//! The host: setup, the frame loop, teardown. One frame in flight (like the spikes): every
+//! frame waits on its fence, so hot swaps between frames never race the GPU.
+//!
+//! Per frame: events (XR, stdin, dev control, watcher) -> input (lasers, pointer + holds,
+//! B/Y gestures) -> modules (events in, outputs into the retained tree; bridge commands to a
+//! worker) -> stream frame -> module panels (ember-ui renderer, synchronous) -> record
+//! (stream copy + window filter, env, lasers, debug composite) -> submit + wait -> release ->
+//! xrEndFrame with the layer list -> stats.
+//!
+//! Window quads: the dashboard module places them (ember-layout, `Output.windows`); until it
+//! has, the host uses the same placement computed by ember-layout itself (placement.rs).
+
+use std::collections::HashMap;
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail};
+use ash::vk;
+use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
+use openxr as xr;
+use ember_env::{Env, EnvConfig, EnvMode};
+use ember_proto::windows::WindowLayout;
+use ember_proto::{Button as PButton, Capability, CommandKind, CommandResult, Event, Hand, PointerKind, Poses, Topic};
+
+use crate::agent::{Agent, AgentCfg, AgentState};
+use crate::bridge::fake::{FakeBridge, test_texture};
+use crate::bridge::connect::Connector;
+use crate::bridge::{Bridge, CommandReq, InputCmd, Link, ShowState};
+use crate::capture::dmabuf::{Importer, ModifierInfo, PixFmt};
+use crate::capture::import::{self, Cache, ImportStats, InFlightCopy, StreamCopy};
+use crate::capture::mutter;
+use crate::capture::stream::{self, Capture, Event as CapEvent};
+use crate::config::Args;
+use crate::context::{self, PointTarget, Recorder};
+use crate::dev::{self, Request};
+use crate::gfx::composite::EyeCompositor;
+use crate::gfx::device::VkContext;
+use crate::gfx::filter::{self, Downsampler};
+use crate::gfx::icons::Icons;
+use crate::gfx::image::{GpuImage, HostBuffer, image_barrier, range, write_png};
+use crate::gfx::ui::UiGfx;
+use crate::gfx::scene::{FrameUniforms, LaserLayer, LaserScene};
+use crate::gfx::shaders;
+use crate::input::actions::{HANDS, HandState, Input, InputEvent};
+use crate::input::gestures::{Action, Recogniser};
+use crate::input::monado::PlaySpace;
+use crate::input::pointer::{ClickHold, Hit, HoldCfg, OneEuro};
+use crate::haptics::{Haptics, Kind as Haptic};
+use crate::input::voice::{Delivery, Job, Mode, Target, VoiceCtl};
+use crate::orb::{GrabButton, OrbHost};
+use crate::modules::ModuleHost;
+use crate::modules::retained::Retained;
+use crate::modules::worker::ToHost;
+use crate::panels::border::{self, BorderStyle, Borders};
+use crate::panels::buttons::{self, ButtonHit, Buttons};
+use crate::panels::module_panels::{Frames, Key, ModulePanels};
+use crate::panels::placeholder::{EMBER_ICON, IconSlot};
+use crate::panels::placement::{self, WinPanel};
+use crate::panels::resize::{self, Resizer, Source};
+use crate::panels::stage::{FrameCtx, Stage};
+use crate::panels::window_grab::{self, WindowGrab};
+use crate::panels::windows::{OCCLUDER_BEHIND, Windows};
+use crate::stats::{Snapshot, Stats};
+use crate::watch::{self, Change};
+use crate::xr::layers::{self, Layer};
+use crate::xr::math::{place_by_yaw, proto_pose, to_quat, to_vec3, view_proj};
+use crate::xr::swapchain::{Chain, Factory};
+use crate::xr::{info, instance};
+
+pub static QUIT: AtomicBool = AtomicBool::new(false);
+
+const VIEW_TYPE: xr::ViewConfigurationType = xr::ViewConfigurationType::PRIMARY_STEREO;
+/// The pointer ring floats this far (m) in front of what it is on.
+const RING_LIFT: f32 = 0.001;
+const RING_RADIUS_MM: f32 = 6.0;
+/// #FFB86B in linear RGB; alpha carries the outer radius in mm.
+const RING_AMBER: Vec4 = Vec4::new(1.0, 0.479, 0.147, RING_RADIUS_MM);
+const LASER_NO_HIT_M: f32 = 3.0;
+/// Laser colour on both hands: the palette accent `#FFB86B`, a lighter tint while it hits something.
+const LASER_AMBER: Vec4 = Vec4::new(1.0, 0.722, 0.42, 1.0);
+const LASER_AMBER_HIT: Vec4 = Vec4::new(1.0, 0.85, 0.62, 1.0);
+/// The right ring while recording (linear RGB).
+const RING_RED: Vec4 = Vec4::new(1.0, 0.06, 0.04, RING_RADIUS_MM);
+/// Timestamps: start, after copy+filter+panels, after env, after lasers.
+const TS_COUNT: u32 = 4;
+const HEADLESS_EYE: vk::Extent2D = vk::Extent2D { width: 1280, height: 1280 };
+
+/// Where the virtual monitor comes from; closed in Drop so every exit path cleans up.
+enum Dashboard {
+    Bridge(Bridge),
+    Direct(mutter::DirectMonitor),
+}
+
+struct DashboardGuard(Option<Dashboard>);
+impl Drop for DashboardGuard {
+    fn drop(&mut self) {
+        if let Some(d) = self.0.take() {
+            let r = match &d {
+                Dashboard::Bridge(b) => b.close_dashboard(),
+                Dashboard::Direct(m) => m.stop(),
+            };
+            if let Err(e) = r {
+                log::error!("closing the dashboard: {e:#}");
+            }
+        }
+    }
+}
+
+struct XrCtx {
+    instance: xr::Instance,
+    session: xr::Session<xr::Vulkan>,
+    waiter: xr::FrameWaiter,
+    stream: xr::FrameStream<xr::Vulkan>,
+    space: xr::Space,
+    view_space: xr::Space,
+    input: Input,
+    use_depth: bool,
+    use_cylinder: bool,
+}
+
+/// Everything the dashboard stream needs (XR mode only).
+struct StreamCtx {
+    importer: Importer,
+    capture: Capture,
+    cache: Cache,
+    copy: Option<StreamCopy>,
+    stats: ImportStats,
+    implicit_warned: bool,
+    logged_first: bool,
+}
+
+pub fn run(args: Args) -> Result<()> {
+    stream::MAX_FPS.store(args.stream_fps, Ordering::Relaxed);
+    log::info!(
+        "ember-host: {} | stream {}x{} scale {} | modules {:?} | env {}",
+        if args.headless {
+            "--headless (no OpenXR, no stream)"
+        } else if args.direct {
+            "--direct (Mutter RecordVirtual, no input)"
+        } else {
+            "extension org.ember.Bridge1"
+        },
+        args.size.0,
+        args.size.1,
+        args.scale,
+        args.modules.iter().map(|m| format!("{}={}", m.name, m.path.display())).collect::<Vec<_>>(),
+        args.env_dir.display()
+    );
+
+    // ------------------------------------------------------------ dev control + modules
+    let snapshot = Arc::new(Mutex::new(Snapshot::default()));
+    let (dev_tx, dev_rx) = mpsc::channel::<Request>();
+    let ctx = Recorder::default();
+    let _dev_conn = match dev::serve(dev_tx, snapshot.clone(), ctx.clone()) {
+        Ok(c) => Some(c),
+        Err(e) => {
+            log::error!("[dev] cannot register {} ({e:#}); dev control is off", dev::BUS);
+            None
+        }
+    };
+    let mut modules = ModuleHost::new(args.modules.clone(), args.module_deadline_ms)?;
+    log::info!("[modules] {} module(s), CPU limit {} ms per call", args.modules.len(), modules.deadline_ms);
+
+    // ------------------------------------------------------------ D-Bus: approval first
+    let icons = Icons::default();
+    let conn = if args.headless || args.no_stream || args.fake_bridge { None } else { Some(zbus::blocking::Connection::session().context("session bus")?) };
+    let link = if args.fake_bridge { Some(Link::Fake(FakeBridge::new(args.size, args.scale, icons.clone())?)) } else { None };
+    // The extension is reached after OpenXR is up (a worker thread; the headset shows a notice
+    // until it answers), so a missing or unapproved extension does not hide the problem.
+    let connector = match (&conn, args.fake_bridge || args.direct || args.headless) {
+        (Some(c), false) => Some(Connector::spawn(c, icons.clone(), args.size, args.scale)),
+        _ => None,
+    };
+    let connectors_before = conn.as_ref().map(|c| mutter::current_connectors(c).unwrap_or_default()).unwrap_or_default();
+    let result = run_inner(&args, conn.as_ref(), link, connector, icons, &mut modules, dev_rx, snapshot, ctx);
+    if let Some(c) = &conn {
+        std::thread::sleep(Duration::from_millis(500));
+        let after = mutter::current_connectors(c).unwrap_or_default();
+        let leaked: Vec<_> = after.iter().filter(|x| !connectors_before.contains(x)).collect();
+        if leaked.is_empty() {
+            log::info!("cleanup: OK, no virtual monitor left behind");
+        } else {
+            log::error!("cleanup: virtual monitor still present: {leaked:?}");
+        }
+    }
+    drop(modules);
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_inner(
+    args: &Args,
+    conn: Option<&zbus::blocking::Connection>,
+    mut link: Option<Link>,
+    mut connector: Option<Connector>,
+    icons: Icons,
+    modules: &mut ModuleHost,
+    dev_rx: mpsc::Receiver<Request>,
+    snapshot: Arc<Mutex<Snapshot>>,
+    ctx: Recorder,
+) -> Result<()> {
+    let mut bridge: Option<Bridge> = match &link {
+        Some(Link::Real(b)) => Some(b.clone()),
+        _ => None,
+    };
+    // ------------------------------------------------------------ OpenXR + Vulkan
+    let (mut vkc, mut xrc) = if args.headless {
+        (VkContext::standalone()?, None)
+    } else {
+        let (partial, system) = create_xr_parts(args)?;
+        let vkc = VkContext::new(&partial.instance, system)?;
+        let x = attach_session(partial, system, &vkc)?;
+        (vkc, Some(x))
+    };
+    let device = vkc.device.clone();
+
+    // ------------------------------------------------------------ formats, eye size
+    let (color_format, depth_format, eye_extent) = match &xrc {
+        Some(x) => {
+            let formats = x.session.enumerate_swapchain_formats()?;
+            let color = instance::pick_format(&formats, &[vk::Format::R8G8B8A8_SRGB, vk::Format::B8G8R8A8_SRGB]).context("no sRGB swapchain format")?;
+            let depth = instance::pick_format(&formats, &[vk::Format::D32_SFLOAT, vk::Format::D16_UNORM]).unwrap_or(vk::Format::D32_SFLOAT);
+            let system = x.instance.system(xr::FormFactor::HEAD_MOUNTED_DISPLAY)?;
+            let v = x.instance.enumerate_view_configuration_views(system, VIEW_TYPE)?;
+            (color, depth, vk::Extent2D { width: v[0].recommended_image_rect_width, height: v[0].recommended_image_rect_height })
+        }
+        None => (vk::Format::R8G8B8A8_SRGB, vk::Format::D32_SFLOAT, HEADLESS_EYE),
+    };
+    log::info!("eye {}x{}, color {color_format:?}, depth {depth_format:?}", eye_extent.width, eye_extent.height);
+    let mut env_color = Chain::new(&fact(&xrc), &vkc, color_format, eye_extent, 2, true)?;
+    let mut env_depth = Chain::new(&fact(&xrc), &vkc, depth_format, eye_extent, 2, false)?;
+    let mut laser_color = Chain::new(&fact(&xrc), &vkc, color_format, eye_extent, 2, true)?;
+    let mut laser_depth = Chain::new(&fact(&xrc), &vkc, depth_format, eye_extent, 2, false)?;
+
+    // ------------------------------------------------------------ pipelines (runtime GLSL)
+    let (shader_set, err) = shaders::compile_startup(args.shader_dir.as_deref());
+    if let Some(e) = err {
+        log::error!("[shaders] overrides in {:?} do not compile, built-ins in use:\n{e}", args.shader_dir);
+    }
+    log::info!("[shaders] compiled in {:.0} ms (overrides: {:?})", shader_set.compile_time.as_secs_f32() * 1e3, shader_set.overridden);
+    let mut lasers = LaserLayer::new(&vkc, &shader_set, color_format, depth_format)?;
+    let mut downsampler = Downsampler::new(&vkc, &shader_set, color_format)?;
+    let mut compositor = EyeCompositor::new(&vkc, &shader_set, eye_extent)?;
+    let mut shaders_label = format!("ok ({} overrides)", shader_set.overridden.len());
+    drop(shader_set);
+
+    // Persistent settings (settings.toml) with the command line's session overrides.
+    let mut settings = crate::panels::settings::Store::load(crate::panels::settings::default_path(), args.overrides);
+    let mut env_cfg = EnvConfig::new(color_format, depth_format);
+    env_cfg.prepare_afterglow = true;
+    env_cfg.view_count = 2;
+    env_cfg.reverse_z = false;
+    env_cfg.shader_dir = Some(args.env_dir.join("shaders"));
+    env_cfg.params_path = Some(args.env_dir.join("env-params.toml"));
+    let t_env = Instant::now();
+    let mut env = Env::new(&vkc.env_context(), env_cfg).map_err(|e| anyhow::anyhow!("ember-env: {e}"))?;
+    log::info!("[env] ready in {:.2} s", t_env.elapsed().as_secs_f32());
+    if let Some(e) = env.last_error() {
+        log::error!("[env] override files at startup: {e} (built-in version in use)");
+    }
+    env.set_mode(EnvMode::Home);
+    settings.set_afterglow_available(env.has_afterglow());
+    let mut ui = unsafe { UiGfx::new(&vkc, icons.clone())? };
+    ui.prepare_skies(&vkc, &mut env, settings.effective().afterglow);
+    let mut theme_text = read_theme(&args.theme);
+    let can_curve = xrc.as_ref().is_none_or(|x| x.use_cylinder);
+    let mut curve_radius = dashboard_curve_radius(&theme_text, can_curve);
+    let mut orb: Option<OrbHost> = if args.orb {
+        let octx = ember_orb::DeviceContext { instance: vkc.instance.clone(), physical_device: vkc.physical_device, device: vkc.device.clone() };
+        match unsafe { OrbHost::new(&octx, color_format, depth_format, &args.orb_dir) } {
+            Ok(o) => Some(o),
+            Err(e) => {
+                log::error!("[orb] disabled: {e}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    // ------------------------------------------------------------ command recording
+    let cmd_pool = unsafe {
+        device.create_command_pool(&vk::CommandPoolCreateInfo::default().queue_family_index(vkc.queue_family).flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER), None)?
+    };
+    let cmd = unsafe { device.allocate_command_buffers(&vk::CommandBufferAllocateInfo::default().command_pool(cmd_pool).command_buffer_count(1))?[0] };
+    let fence = unsafe { device.create_fence(&vk::FenceCreateInfo::default(), None)? };
+    let query_pool = unsafe { device.create_query_pool(&vk::QueryPoolCreateInfo::default().query_type(vk::QueryType::TIMESTAMP).query_count(TS_COUNT), None)? };
+
+    // ------------------------------------------------------------ dashboard + stream
+    let mut dash = DashboardGuard(None);
+    let mut stream_ctx: Option<StreamCtx> = None;
+    // --direct: the monitor is made here. Through the extension, the stream starts when the
+    // connector has an approved bridge (in the loop).
+    if let (Some(_), Some(conn), None) = (&xrc, conn, &connector) {
+        let (importer, mods) = stream_importer(&vkc, args);
+        let node_id = match &bridge {
+            Some(b) => {
+                let node = b.open_dashboard(args.size.0 as i32, args.size.1 as i32, args.scale)?;
+                dash.0 = Some(Dashboard::Bridge(b.clone()));
+                node
+            }
+            None => {
+                let d = mutter::DirectMonitor::create(conn, mutter::CursorMode::Hidden)?;
+                let node = d.node_id;
+                dash.0 = Some(Dashboard::Direct(d));
+                node
+            }
+        };
+        stream_ctx = Some(start_stream(args, importer, mods, node_id)?);
+    }
+    let mut pointer_tx: Option<mpsc::Sender<InputCmd>> = link.as_ref().map(|l| l.spawn_input_worker());
+    let (mut cmd_tx, mut cmd_rx) = match link.as_ref().map(|l| l.spawn_command_worker()) {
+        Some((t, r)) => (Some(t), Some(r)),
+        None => (None, None),
+    };
+    let fake = match &link {
+        Some(Link::Fake(f)) => Some(f.clone()),
+        _ => None,
+    };
+    let mut fake_stream: Option<FakeStream> = None;
+    let mut logical = (args.size.0 as f64 / args.scale, args.size.1 as f64 / args.scale);
+    let mut layout_checked = false;
+    let mut windows = Windows::new(color_format, args.kernel, args.oversample);
+    let mut mpanels = ModulePanels::new(color_format);
+    let mut win_panels: Vec<WinPanel> = Vec::new();
+    let mut fallback_layout: (u64, WindowLayout) = (u64::MAX, WindowLayout::default());
+    let mut owner_rot = Quat::IDENTITY;
+    let mut items_sent = 0u64;
+    let mut layout_sent = 0u64;
+    let mut text_focus_sent = None;
+    let mut aim_target: Option<String> = args.aim_at.clone();
+    let mut fake_events: VecDeque<(u64, InputEvent)> = VecDeque::new();
+    let mut last_clock = 0i64;
+    let mut retained = Retained::default();
+    let mut notices = crate::panels::notice::Notices::new();
+
+    // ------------------------------------------------------------ watcher, stdin
+    let mut watched = modules.watched_paths();
+    watched.push(args.theme.clone());
+    let watcher = watch::start(args.shader_dir.clone(), args.env_dir.clone(), orb.as_ref().map(|_| args.orb_dir.clone()), watched)
+        .map_err(|e| log::error!("[watch] hot reload is off: {e:#}"))
+        .ok();
+    let (stdin_tx, stdin_rx) = mpsc::channel::<bool>();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match std::io::stdin().read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    if stdin_tx.send(line.trim() == "q").is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+
+    // ------------------------------------------------------------ loop state
+    let mut playspace = if xrc.is_some() && !args.direct {
+        match PlaySpace::connect() {
+            Ok(mut p) => {
+                p.apply_saved();
+                Some(p)
+            }
+            Err(e) => {
+                log::error!("[playspace] libmonado unavailable, play-space move is OFF: {e:#}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    // Running VR games for the dashboard's games sub-dock (own libmonado connection, own thread).
+    let mut games = (xrc.is_some() && !args.direct).then(crate::games::Games::start);
+    // Voice models load on voice's worker thread; the agent process starts on the first request.
+    // In-headset download of missing speech models (offer on a dictate press, progress, reload).
+    let mut model_flow = {
+        let backend = if args.voice_cpu { "cpu" } else { ember_voice::BACKEND };
+        let setup = crate::panels::model_download::Setup {
+            dir: ember_voice::models_dir(),
+            enabled: args.voice && !args.fake_voice,
+            user_main: args.voice_model.is_some(),
+            want_partial: args.voice_partial_model.is_none(),
+            // EMBER_MODEL_URL points the download at a mirror or a local test server.
+            base_url: std::env::var("EMBER_MODEL_URL").ok().filter(|u| !u.is_empty()).unwrap_or_else(|| ember_voice::models::BASE_URL.to_string()),
+        };
+        crate::panels::model_download::ModelFlow::new(setup, backend, settings.voice_model_size())
+    };
+    let mut voice_reload = false;
+    let mut host_pressed = [false; 2];
+    let mut voice: Option<VoiceCtl> = make_voice(args, model_flow.size());
+    let mut agent: Option<Agent> = settings.effective().agent.then(|| make_agent(args));
+    if agent.is_none() {
+        log::info!("[agent] off (settings or --no-agent)");
+    }
+    let mut haptics = Haptics::new(args.haptics.clone()).with_sound(crate::sound::Sound::spawn(crate::panels::settings::sound_cfg(&args.sound, &settings.effective())));
+    haptics.cfg.hover_enabled = settings.effective().hover_haptics;
+    let mut volume = crate::panels::volume::Volume::spawn();
+    // Preferred audio devices: applied now, the desktop's defaults restored on exit (worker thread).
+    let mut audio = {
+        let (o, i) = settings.audio_prefs();
+        crate::panels::audio::Audio::spawn(o, i)
+    };
+    let mut swallow_select = [false; 2];
+    let mut last_orb_hit: [bool; 2] = [false; 2];
+    let mut last_hover_obj: [Option<(Key, String)>; 2] = [None, None];
+    let mut dev_actions: Vec<(usize, Action)> = Vec::new();
+    let mut press_info: [(Option<String>, String, u64); 2] = [(None, String::new(), 0), (None, String::new(), 0)];
+    let mut last_voice_json = String::new();
+    // The desktop keymap for the VR keyboard (FEATURES 7.5), re-sent when the layout changes.
+    let keymap_rx = crate::keymap::watch();
+    let mut last_keymap_json = String::new();
+    let mut last_agent_rev = 0u64;
+    let mut last_orb_sent: Option<Vec3> = None;
+    let mut agent_pulses = 0u32;
+    let mut last_agent_json = String::new();
+    let mut last_orb_json = String::new();
+    let mut stats = Stats::new(snapshot);
+    let mut visible = true;
+    let mut running = xrc.is_none();
+    let mut focused = xrc.is_none();
+    let mut exit_requested = false;
+    let mut event_buf = xr::EventDataBuffer::new();
+    let start = Instant::now();
+    let mut frame_no: u64 = 0;
+    let mut anchor: Option<(Vec3, Quat)> = None;
+    let mut place_pending = true;
+    let mut px_per_tan: Option<f32> = None;
+    let mut has_content = false;
+    let mut active_hand = 1usize;
+    let mut pressed_by: Option<usize> = None;
+    let mut right_down_by: Option<usize> = None;
+    let mut last_motion: Option<(f64, f64)> = None;
+    let mut scroll_acc = 0.0f64;
+    let mut input_events: Vec<InputEvent> = Vec::new();
+    let mut last_profile_refresh = Instant::now();
+    let mut last_frame_time = Instant::now();
+    let mut borders = Borders::default();
+    let mut buttons = Buttons::default();
+    // Window staging (FEATURES 2.24, 2.25): predicted layouts, slides, placeholders.
+    let mut stage = Stage::default();
+    stage.debug_hold = std::env::var_os("EMBER_DEBUG_PLACEHOLDERS").is_some();
+    let mut stage_gen = u64::MAX;
+    let mut last_mpp: Option<f32> = None;
+    let mut resizer = Resizer::default();
+    let debug_borders = std::env::var_os(border::DEBUG_ENV).is_some();
+    let mut hold = ClickHold::new(HoldCfg { after_press: args.hold_press_ms as f64 / 1e3, after_release: args.hold_release_ms as f64 / 1e3, drag_deg: args.drag_deg });
+    let mut euro = OneEuro::new(args.one_euro.0, args.one_euro.1);
+    let mut euro_owner: Option<usize> = None;
+    let mut last_sent: Option<Hit> = None;
+    let mut gestures = [Recogniser::new(0), Recogniser::new(1)];
+    let mut press_target: [Target; 2] = [Target::Nothing; 2];
+    let mut grab_hand: Option<usize> = None;
+    let mut grab_log = Instant::now();
+    let mut mod_hover: [Option<(Key, (f32, f32))>; 2] = [None, None];
+    let mut mod_pressed: [Option<Key>; 2] = [None, None];
+    // Module panel each hand's grip went down on (it gets the matching Up, wherever the laser is).
+    let mut grip_panel: [Option<Key>; 2] = [None, None];
+    // Hard-grip window gestures: detach, move, re-attach, dock (panels/window_grab.rs).
+    let mut win_grab = WindowGrab::default();
+    let mut show = ShowState::default();
+    let mut capture_req: Option<(PathBuf, dev::ReplyTx<Result<Vec<String>, String>>)> = None;
+    // Screenshot of Ember's own view (screenshot.rs): the system button's hold, `emberctl screenshot`.
+    let mut sys_button = crate::screenshot::Hold::default();
+    let mut shot_job: Option<crate::screenshot::Job> = None;
+    // Hand and reply of the screenshot whose PNG is being written.
+    let mut shot_saving: Option<(usize, Option<dev::ReplyTx<Result<String, String>>>)> = None;
+    let (shot_tx, shot_rx) = mpsc::channel::<crate::screenshot::Saved>();
+    let mut env_dirty = false;
+    let mut next_headless = Instant::now();
+    let mut last_layers;
+    // Blocking the game's input while a hand is engaged with Ember (input/block.rs).
+    let mut block_machine = crate::input::block::BlockMachine::default();
+    let mut block_worker = (xrc.is_some() && !args.direct).then(|| crate::input::block::BlockWorker::spawn(PlaySpace::connect, crate::input::block::RESCAN));
+    let mut btn_down = 0u32;
+    let mut last_ids: Vec<String> = Vec::new();
+    let module_names: HashMap<u32, String> = modules.ids().into_iter().map(|(id, n)| (id.0, n)).collect();
+    let dashboard_module = module_names.iter().find_map(|(&id, name)| (name == "dashboard").then_some(ember_proto::ModuleId(id)));
+    let keyboard_panel = dashboard_module.map(|id| (id, ember_proto::PanelId(3)));
+    log::info!(
+        "[pointer] hold {} ms after a press, {} ms after a release, drag beyond {:.1} deg; smoothing {}",
+        args.hold_press_ms,
+        args.hold_release_ms,
+        args.drag_deg,
+        if args.smooth { "ON" } else { "off" }
+    );
+    log::info!("running. Toggle with the menu/system button or <Enter> on stdin; q<Enter> / Ctrl+C quits.");
+
+    'main: loop {
+        // ---- quit / stdin
+        let mut quit = QUIT.load(Ordering::SeqCst) || args.seconds.is_some_and(|s| start.elapsed().as_secs_f32() > s);
+        let mut toggles: Vec<String> = Vec::new();
+        while let Ok(q) = stdin_rx.try_recv() {
+            if q {
+                quit = true;
+            } else {
+                toggles.push("stdin <Enter>".into());
+            }
+        }
+        if quit && !exit_requested {
+            exit_requested = true;
+            log::info!("shutting down");
+            match &xrc {
+                Some(x) if running => x.session.request_exit()?,
+                _ => break 'main,
+            }
+        }
+
+        // ---- GNOME extension: notice while it is not connected, then the normal startup steps
+        if let Some(c) = connector.as_mut() {
+            let polled = c.poll(Instant::now());
+            match polled.notice {
+                Some(n) => notices.set(crate::bridge::connect::NOTICE_KEY, n),
+                None => notices.clear(crate::bridge::connect::NOTICE_KEY),
+            }
+            if let Some((b, node_id)) = polled.ready {
+                connector = None;
+                log::info!("[dbus] GNOME extension connected; starting the stream");
+                dash.0 = Some(Dashboard::Bridge(b.clone()));
+                let (importer, mods) = stream_importer(&vkc, args);
+                stream_ctx = Some(start_stream(args, importer, mods, node_id)?);
+                let l = Link::Real(b.clone());
+                pointer_tx = Some(l.spawn_input_worker());
+                let (t, r) = l.spawn_command_worker();
+                cmd_tx = Some(t);
+                cmd_rx = Some(r);
+                bridge = Some(b);
+                link = Some(l);
+            }
+        }
+        if frame_no % 30 == 0 {
+            // The dashboard module's file is missing or failed to load; clears when it loads (hot reload).
+            match modules.list().iter().find_map(crate::panels::failures::dashboard_notice) {
+                Some(n) => notices.set(crate::panels::failures::DASHBOARD_KEY, n),
+                None => notices.clear(crate::panels::failures::DASHBOARD_KEY),
+            }
+        }
+        // Speech model download: notice buttons, progress, and reloading the models when a file lands.
+        {
+            let mut fx = Vec::new();
+            for (key, id) in notices.take_clicks() {
+                if key == crate::panels::model_download::KEY {
+                    fx.extend(model_flow.click(&id));
+                }
+            }
+            fx.extend(model_flow.tick(Instant::now(), visible, voice.is_some(), &mut notices));
+            for e in fx {
+                match e {
+                    crate::panels::model_download::Effect::SaveSize(size) => {
+                        if let Err(e) = settings.set_voice_model_size(size) {
+                            log::warn!("[settings] {e:#}");
+                        }
+                    }
+                    crate::panels::model_download::Effect::ReloadVoice => voice_reload = true,
+                }
+            }
+            if voice_reload && voice.as_ref().is_none_or(|v| v.can_reload()) {
+                match (voice.as_mut(), voice_config(args, model_flow.size())) {
+                    (_, None) => voice_reload = false,
+                    (Some(v), Some(cfg)) => voice_reload = !v.reload(cfg),
+                    (None, Some(cfg)) => {
+                        voice = Some(VoiceCtl::new(cfg));
+                        voice_reload = false;
+                    }
+                }
+            }
+        }
+        notices.expire(Instant::now());
+        notices.sync(&mut retained);
+
+        // ---- dev control (nothing is in flight here)
+        while let Ok(r) = dev_rx.try_recv() {
+            match r {
+                Request::CaptureEyes { dir, reply } => {
+                    if capture_req.is_some() {
+                        reply.send(Err("a capture is already pending".into()));
+                    } else {
+                        capture_req = Some((dir, reply));
+                    }
+                }
+                Request::Screenshot { reply } => {
+                    if let Err(e) = start_screenshot(&mut shot_job, shot_saving.is_some(), 1, Some(reply), args.shader_dir.clone()) {
+                        notices.set_for(crate::screenshot::NOTICE_KEY, crate::screenshot::failed_notice(&e), Instant::now() + crate::screenshot::NOTICE_FOR);
+                    }
+                }
+                Request::ListModules { reply } => reply.send(serde_json::to_string_pretty(&modules.list()).unwrap_or_default()),
+                Request::SetAim { target, reply } => {
+                    if !args.fake_aim {
+                        reply.send(Err("needs --fake-aim".into()));
+                    } else if target == "default" {
+                        aim_target = None;
+                        reply.send(Ok(()));
+                    } else {
+                        match parse_aim(&target) {
+                            Ok(_) => {
+                                log::info!("[dev] aim at {target}");
+                                aim_target = Some(target);
+                                reply.send(Ok(()));
+                            }
+                            Err(e) => reply.send(Err(e)),
+                        }
+                    }
+                }
+                Request::Click { button, reply } => {
+                    let pair = |press: InputEvent, release: InputEvent| [(frame_no + 1, press), (frame_no + 6, release)];
+                    let evs = match button.as_str() {
+                        "left" => Some(pair(InputEvent::Select { hand: 1, pressed: true }, InputEvent::Select { hand: 1, pressed: false })),
+                        "right" => Some(pair(InputEvent::Back { hand: 1, pressed: true }, InputEvent::Back { hand: 1, pressed: false })),
+                        _ => None,
+                    };
+                    match (args.fake_aim, evs) {
+                        (false, _) => reply.send(Err("needs --fake-aim".into())),
+                        (_, None) => reply.send(Err(format!("unknown button {button} (left | right)"))),
+                        (_, Some(e)) => {
+                            log::info!("[dev] {button} click with the fake right ray");
+                            fake_events.extend(e);
+                            reply.send(Ok(()));
+                        }
+                    }
+                }
+                Request::Voice { action, arg, reply } => {
+                    let r = dev_voice(&action, &arg, &mut dev_actions, &mut voice, &mut agent, &ctx, &haptics, orb.as_ref());
+                    reply.send(r);
+                }
+                Request::ReloadModules { reply } => {
+                    let h = modules.reload_all_handle();
+                    std::thread::spawn(move || reply.send(serde_json::to_string_pretty(&h.wait(Duration::from_secs(20))).unwrap_or_default()));
+                }
+            }
+        }
+
+        // ---- hot reload
+        if let Some(w) = &watcher {
+            while let Ok(c) = w.rx.try_recv() {
+                match c {
+                    Change::Shaders(Ok(set)) => {
+                        let t = Instant::now();
+                        let r = lasers.rebuild(&set).and(downsampler.rebuild(&set)).and(compositor.rebuild(&set));
+                        match r {
+                            Ok(()) => {
+                                shaders_label = format!("reloaded ({} overrides)", set.overridden.len());
+                                log::info!("[shaders] reload OK: compile {:.0} ms (off-thread), pipelines {:.1} ms", set.compile_time.as_secs_f32() * 1e3, t.elapsed().as_secs_f32() * 1e3);
+                                windows.mark_all_dirty();
+                                mpanels.mark_all_dirty();
+                            }
+                            Err(e) => log::error!("[shaders] pipeline rebuild failed, previous pipelines stay: {e:#}"),
+                        }
+                    }
+                    Change::Shaders(Err(e)) => {
+                        shaders_label = "last reload FAILED (previous in use)".into();
+                        log::error!("[shaders] reload FAILED, previous version stays in use:\n{e}");
+                    }
+                    Change::Env => env_dirty = true,
+                    Change::Orb => {
+                        if let Some(o) = orb.as_mut() {
+                            log::info!("[watch] orb theme / shaders changed, preparing off the frame thread");
+                            o.changed();
+                        }
+                    }
+                    Change::Module(p) => {
+                        if p == args.theme {
+                            let t = read_theme(&args.theme);
+                            if t != theme_text {
+                                theme_text = t;
+                                curve_radius = dashboard_curve_radius(&theme_text, can_curve);
+                                log::info!("[ui] theme {} changed; sent to the modules", args.theme.display());
+                                modules.broadcast(Topic::Theme, Event::Theme(theme_text.clone()));
+                            }
+                        } else {
+                            modules.file_changed(&p);
+                        }
+                    }
+                }
+            }
+        }
+        if env_dirty {
+            env_dirty = false;
+            // ember-env compiles and bakes on this thread (see README: API change requested).
+            match env.poll_reload() {
+                None => {}
+                Some(Ok(r)) => {
+                    log::info!("[env] reload OK: compile {:.0} ms", r.compile.as_secs_f32() * 1e3);
+                    if settings.effective().afterglow_unavailable && env.has_afterglow() {
+                        settings.set_afterglow_available(true);
+                        modules.broadcast(Topic::Bridge, Event::BusSignal { name: crate::panels::settings::SIGNAL.into(), body: settings.to_json() });
+                    }
+                    ui.prepare_skies(&vkc, &mut env, settings.effective().afterglow);
+                    mpanels.mark_all_dirty();
+                }
+                Some(Err(e)) => log::error!("[env] reload FAILED (previous version stays in use): {e}"),
+            }
+        }
+
+        // ---- stream events
+        if let Some(s) = stream_ctx.as_mut() {
+            while let Ok(ev) = s.capture.events.try_recv() {
+                match ev {
+                    CapEvent::Format(n) => log::info!("[stream] format {}x{} {:?}", n.width, n.height, n.fmt),
+                    CapEvent::Forget(serial) => {
+                        if let Some(c) = s.cache.remove(&serial) {
+                            import::drop_cached(&s.importer, c);
+                        }
+                    }
+                    CapEvent::StreamError(e) => {
+                        log::error!("[stream] error: {e}");
+                        notices.set_for(crate::panels::failures::CAPTURE_KEY, crate::panels::failures::capture_notice(&e), Instant::now() + NOTICE_SECS);
+                    }
+                }
+            }
+        }
+
+        // ---- OpenXR events
+        if let Some(x) = xrc.as_mut() {
+            while let Some(event) = x.instance.poll_event(&mut event_buf)? {
+                use xr::Event::*;
+                match event {
+                    SessionStateChanged(e) => {
+                        log::info!("session state -> {:?}", e.state());
+                        focused = e.state() == xr::SessionState::FOCUSED;
+                        match e.state() {
+                            xr::SessionState::READY => {
+                                x.session.begin(VIEW_TYPE)?;
+                                running = true;
+                            }
+                            xr::SessionState::STOPPING => {
+                                x.session.end()?;
+                                running = false;
+                            }
+                            xr::SessionState::EXITING | xr::SessionState::LOSS_PENDING => break 'main,
+                            _ => {}
+                        }
+                    }
+                    InteractionProfileChanged(_) => x.input.refresh_profiles(&x.session, true),
+                    MainSessionVisibilityChangedEXTX(e) => {
+                        let over = e.visible();
+                        env.set_mode(if over { EnvMode::OverGame } else { EnvMode::Home });
+                        modules.broadcast(Topic::Overlay, Event::OverGame(over));
+                        log::info!("main session visible: {over} -> env mode {:?}; dashboard {}", env.mode(), if visible { "shown" } else { "hidden" });
+                    }
+                    InstanceLossPending(_) => break 'main,
+                    EventsLost(e) => log::warn!("lost {} events", e.lost_event_count()),
+                    _ => {}
+                }
+            }
+            if running && last_profile_refresh.elapsed() > Duration::from_secs(2) {
+                last_profile_refresh = Instant::now();
+                x.input.refresh_profiles(&x.session, false);
+            }
+        }
+        if !running {
+            if let Some((_, reply)) = capture_req.take() {
+                reply.send(Err("the XR session is not running".into()));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            continue;
+        }
+
+        // ---- frame begin
+        let t_wait = Instant::now();
+        let (time, should_render, period_ms) = match xrc.as_mut() {
+            Some(x) => {
+                let fs = x.waiter.wait()?;
+                x.stream.begin()?;
+                (fs.predicted_display_time, fs.should_render, fs.predicted_display_period.as_nanos() as f32 / 1e6)
+            }
+            None => {
+                next_headless += Duration::from_micros(11_111);
+                let now = Instant::now();
+                if next_headless > now {
+                    std::thread::sleep(next_headless - now);
+                } else {
+                    next_headless = now;
+                }
+                (xr::Time::from_nanos(start.elapsed().as_nanos() as i64), true, 11.111)
+            }
+        };
+        let wait_ms = t_wait.elapsed().as_secs_f32() * 1e3;
+        let t_cpu = Instant::now();
+        stats.w.period_ms = period_ms;
+        let dt = last_frame_time.elapsed().as_secs_f64().min(0.1);
+        last_frame_time = Instant::now();
+        frame_no += 1;
+        let now = start.elapsed().as_secs_f64();
+        let now_i = Instant::now();
+
+        // ---- views, head, input
+        let views: [xr::View; 2] = match &xrc {
+            Some(x) => {
+                let (_, v) = x.session.locate_views(VIEW_TYPE, time, &x.space)?;
+                [v[0], v[1]]
+            }
+            None => headless_views(),
+        };
+        let head: Option<(Vec3, Quat)> = match &xrc {
+            Some(x) => x.view_space.locate(&x.space, time).ok().and_then(|l| {
+                let ok = xr::SpaceLocationFlags::POSITION_VALID | xr::SpaceLocationFlags::ORIENTATION_VALID;
+                l.location_flags.contains(ok).then(|| (to_vec3(l.pose.position), to_quat(l.pose.orientation)))
+            }),
+            None => Some((Vec3::new(0.0, 1.6, 0.0), Quat::IDENTITY)),
+        };
+        input_events.clear();
+        let mut hands = match xrc.as_mut() {
+            Some(x) if focused => x.input.sync(&x.session, &x.space, time, &mut input_events)?,
+            _ => [HandState::default(); 2],
+        };
+        while fake_events.front().is_some_and(|(f, _)| *f <= frame_no) {
+            input_events.push(fake_events.pop_front().unwrap().1);
+        }
+        if let (true, None, Some((c, r))) = (args.fake_aim, hands[1].aim, anchor) {
+            // From 25 cm right / 35 cm below / 60 cm in front of the anchor, at `--aim-at` /
+            // `emberctl aim`, else 30 % from the left and 40 % from the top of the first window,
+            // else the first module panel's centre.
+            let named = aim_target.as_deref().and_then(|t| parse_aim(t).ok()).and_then(|a| match a {
+                Aim::Dock(x, y) => mpanels.map.keys().next().and_then(|k| mpanels.px_to_world(k, x, y)),
+                Aim::Panel(p, x, y) => {
+                    let first = mpanels.map.keys().next().map(|k| k.0);
+                    mpanels.map.keys().find(|k| Some(k.0) == first && k.1.0 == p).and_then(|k| mpanels.px_to_world(k, x, y))
+                }
+                Aim::Win(n, x, y) => win_panels.get(n).map(|p| p.px_to_world((x, y))),
+            });
+            let first_win = win_panels.first().map(|p| p.px_to_world((p.source[0] + 0.3 * p.source[2], p.source[1] + 0.4 * p.source[3])));
+            let target = named.or(first_win).or(mpanels.first_center()).unwrap_or(c);
+            let origin = c + r * Vec3::new(0.25, -0.35, 0.6);
+            hands[1].aim = Some(crate::xr::math::to_posef(origin, Quat::from_rotation_arc(Vec3::NEG_Z, (target - origin).normalize())));
+        }
+        // Controller buttons held, from the press / release events (bit = hand * 5 + button).
+        if !focused {
+            btn_down = 0;
+        }
+        for ev in &input_events {
+            let (hand, bit, pressed) = match *ev {
+                InputEvent::Select { hand, pressed } => (hand, 0, pressed),
+                InputEvent::Menu { hand, pressed } => (hand, 1, pressed),
+                InputEvent::Back { hand, pressed } => (hand, 2, pressed),
+                InputEvent::AButton { hand, pressed } => (hand, 3, pressed),
+                InputEvent::Grip { hand, pressed } => (hand, 4, pressed),
+                InputEvent::WindowGrip { .. } => continue,
+            };
+            let mask = 1u32 << (hand * 5 + bit);
+            if pressed {
+                btn_down |= mask;
+            } else {
+                btn_down &= !mask;
+            }
+        }
+        // The system / menu button: a short press toggles on release, a hold of 0.8 s takes a
+        // screenshot instead (screenshot.rs). With the shortcut off it toggles on press, as before.
+        if !focused {
+            sys_button.cancel();
+        }
+        let shortcut_on = settings.effective().screenshot_shortcut;
+        for ev in &input_events {
+            if let InputEvent::Menu { hand, pressed } = *ev {
+                let out = if pressed { sys_button.press(hand, now_i, shortcut_on) } else { sys_button.release(hand) };
+                if let Some(crate::screenshot::Out::Toggle(h)) = out {
+                    toggles.push(format!("menu ({})", HANDS[h]));
+                }
+            }
+        }
+        for out in sys_button.update(now_i) {
+            if let crate::screenshot::Out::HoldReached(h) = out {
+                haptics.custom(h, 0.15, 20);
+                if let Err(e) = start_screenshot(&mut shot_job, shot_saving.is_some(), h, None, args.shader_dir.clone()) {
+                    notices.set_for(crate::screenshot::NOTICE_KEY, crate::screenshot::failed_notice(&e), Instant::now() + crate::screenshot::NOTICE_FOR);
+                }
+            }
+        }
+
+        // ---- toggle (PLAN 3.6)
+        if let Some(src) = toggles.first() {
+            visible = !visible;
+            log::info!(
+                "TOGGLE by {src} -> dashboard {} (env {:?}: {})",
+                if visible { "SHOWN" } else { "HIDDEN" },
+                env.mode(),
+                match (env.mode(), visible) {
+                    (EnvMode::Home, _) => "sky, floor and lasers stay",
+                    (EnvMode::OverGame, true) => "dashboard and lasers over the game",
+                    (EnvMode::OverGame, false) => "nothing of Ember is drawn",
+                }
+            );
+            modules.broadcast(Topic::Overlay, Event::OverlayVisible(visible));
+            if let Some(l) = &link {
+                let l = l.clone();
+                std::thread::spawn(move || {
+                    let _ = l.set_dashboard_visible(visible);
+                });
+            }
+            if visible {
+                place_pending = true;
+            } else {
+                if let (Some(h), Some(tx)) = (pressed_by.take(), &pointer_tx) {
+                    let _ = tx.send(InputCmd::Button(1, false));
+                    log::info!("released left button held by {} (overlay hidden)", HANDS[h]);
+                }
+                let mut acts = Vec::new();
+                for g in &mut gestures {
+                    if g.right_held() {
+                        g.cancel(&mut acts);
+                    }
+                }
+                if !acts.is_empty() {
+                    if let (Some(_), Some(tx)) = (right_down_by.take(), &pointer_tx) {
+                        let _ = tx.send(InputCmd::Button(3, false));
+                    }
+                }
+            }
+        }
+        let over_game = env.mode() == EnvMode::OverGame;
+
+        // ---- anchor: 1.2 m in front of the head, yaw only, at start / on show
+        if place_pending {
+            if let Some((hp, hr)) = head {
+                let (p, r) = place_by_yaw(hp, hr, args.distance);
+                anchor = Some((p, r));
+                place_pending = false;
+                log::info!("anchor placed at ({:.2}, {:.2}, {:.2})", p.x, p.y, p.z);
+            }
+        }
+
+        // ---- dashboard geometry: window panels from the module's placement (or the built-in one)
+        if let Some(m) = link.as_ref().and_then(|l| *l.state().monitor.lock().unwrap()) {
+            logical = m;
+        }
+        let win_count = link.as_ref().map(|l| l.state().windows.load(Ordering::SeqCst)).unwrap_or(-1);
+        let frames = Frames { anchor, head, hands: [0, 1].map(|h| hands[h].aim.map(|a| (to_vec3(a.position), to_quat(a.orientation)))) };
+        let module_layout = retained.windows.iter().find(|(m, _)| modules.granted(**m, &Capability::Windows));
+        let layout_gen = link.as_ref().map(|l| l.state().layout_gen.load(Ordering::SeqCst)).unwrap_or(0);
+        if module_layout.is_none() && fallback_layout.0 != layout_gen {
+            fallback_layout = (layout_gen, built_in_layout(link.as_ref(), args, logical));
+        }
+        // ---- staging: the extension's layout feeds the predictor; while a layout change is
+        // predicted (or previewed) the windows are placed from the predicted layout (FEATURES 2.25).
+        if let Some(l) = &link {
+            let g = l.state().layout_gen.load(Ordering::SeqCst);
+            if g != stage_gen {
+                stage_gen = g;
+                if let Ok(ext) = serde_json::from_value::<ember_layout::ExtLayout>(l.state().layout.lock().unwrap().clone()) {
+                    stage.set_layout(g, ext, now);
+                }
+            }
+        }
+        stage.tick(now);
+        let staged_layout = stage.effective(now).map(|ext| {
+            let settings = placement::settings_for_mpp(stage.base(), last_mpp);
+            let distance = if module_layout.is_some() { ember_layout::spec::ANCHOR_DISTANCE_DEFAULT } else { args.distance };
+            placement::layout_with(ext, distance, &settings, visible)
+        });
+        let win_layout = match (&staged_layout, module_layout) {
+            (Some(l), _) => l,
+            (None, Some((_, w))) => w,
+            (None, None) => &fallback_layout.1,
+        };
+        if staged_layout.is_none() {
+            if let Some(m) = placement::tile_mpp(win_layout) {
+                last_mpp = Some(m);
+            }
+        }
+        let window_curve = if module_layout.is_none_or(|(m, _)| Some(*m) == dashboard_module) { curve_radius } else { 0.0 };
+        win_panels = placement::resolve_all(win_layout, &frames, window_curve);
+        // Slide the tiles to their slots; draw only windows that are ready (FEATURES 2.24, 2.25).
+        let stage_out = {
+            let stream_px = stream_ctx
+                .as_ref()
+                .and_then(|s| s.copy.as_ref())
+                .map(|c| c.img.extent)
+                .or(fake_stream.as_ref().map(|f| f.img.extent))
+                .map(|e| (e.width, e.height));
+            let has_frame = |k: &str| windows.has_frame(k);
+            let out = stage.process(now, dt as f32, anchor, &mut win_panels, &FrameCtx { stream: stream_px, has_frame: &has_frame });
+            windows.alpha.clone_from(&out.alpha);
+            out
+        };
+        if !(visible && focused && has_content && (stream_ctx.is_some() || fake.is_some())) {
+            win_grab.cancel();
+        }
+        // The stick of a hand carrying a window tilts it (and does not scroll, below).
+        for h in 0..2 {
+            win_grab.stick(h, hands[h].stick, dt as f32);
+        }
+        // The drop preview's slot stands where the layout puts it, not under the laser.
+        let preview_slot = stage.preview().and_then(|(k, _)| win_panels.iter().find(|p| p.key == k).cloned());
+        let grab_actions = win_grab.update(window_grab::FrameIn {
+            head: head.map(|h| h.0),
+            rays: frames.hands.map(|a| a.map(|(p, r)| (p, r * Vec3::NEG_Z))),
+            aims: frames.hands,
+            anchor,
+            panels: &mut win_panels,
+        });
+        window_grab_actions(grab_actions, cmd_tx.as_ref(), &mut haptics, &mut stage, now);
+        if let Some(slot) = preview_slot {
+            if let Some(p) = win_panels.iter_mut().find(|p| p.key == slot.key) {
+                *p = slot;
+            }
+        }
+        // Dragging a detached window over the row previews the layout; leaving it restores it.
+        stage.set_preview(win_grab.drop_preview());
+        let win_curved = win_layout.curved || win_panels.iter().any(|p| p.curve_radius > 0.0);
+        if let Some(l) = &link {
+            // Window opens/closes for the context's recent interactions.
+            let lay = l.state().layout.lock().unwrap();
+            let ids: Vec<String> = lay["tiles"].as_array().into_iter().chain(lay["pinned"].as_array()).flatten().filter_map(|t| t["id"].as_str().map(String::from)).collect();
+            drop(lay);
+            for id in ids.iter().filter(|i| !last_ids.contains(i)) {
+                ctx.interaction(now, "window_opened", serde_json::json!({ "id": id }));
+            }
+            for id in last_ids.iter().filter(|i| !ids.contains(i)) {
+                ctx.interaction(now, "window_closed", serde_json::json!({ "id": id }));
+            }
+            last_ids = ids;
+            last_ids.dedup();
+        }
+        let windows_shown = visible && has_content && (stream_ctx.is_some() || fake.is_some());
+        let shown_panels: &[WinPanel] = if windows_shown { &win_panels } else { &[] };
+
+        // ---- placeholders (FEATURES 2.24): the slot's border and a symbol while its window isn't ready
+        windows.icon_slots.clear();
+        windows.icon_time = now;
+        if windows_shown {
+            let items = link.as_ref().map(|l| l.state().items.lock().unwrap().clone()).unwrap_or_default();
+            for (key, window) in &stage_out.placeholders {
+                let Some(p) = win_panels.iter().find(|p| &p.key == key) else { continue };
+                borders.show(key, BorderStyle::Normal, 1.0);
+                let app = items.iter().find(|i| i["id"].as_str() == Some(window)).and_then(|i| i["app_id"].as_str()).map(|a| format!("app:{a}"));
+                let icon = app.filter(|a| icons.path(a).is_some()).unwrap_or_else(|| EMBER_ICON.to_owned());
+                windows.icon_slots.push(IconSlot { icon, pos: p.pos, rot: p.rot, curve_radius: p.curve_radius, size: p.size });
+            }
+            // The incoming slot of a drop preview: insertion (empty slot) or replacement (FEATURES 2.23).
+            if let Some((key, replaces)) = stage.preview() {
+                borders.show(&key, if replaces { BorderStyle::Replacement } else { BorderStyle::Insertion }, 1.0);
+            }
+        }
+
+        // ---- window borders: dev flag shows the normal border on every tile; the resize glow
+        // (FEATURES 4.1) follows a laser pointing just past a tile's edge.
+        if debug_borders {
+            for p in shown_panels.iter().filter(|p| p.popup_of.is_none()) {
+                borders.show(&p.key, BorderStyle::Normal, 1.0);
+            }
+        }
+
+        // ---- the orb: pose from the anchor (or the grabbing hand), animation from voice / agent
+        let rec_hand_red = voice.as_ref().is_some_and(|v| v.active());
+        if let Some(o) = orb.as_mut() {
+            if !visible || !focused {
+                o.end_grab();
+            }
+            if let Some(h) = o.grabbing() {
+                if let Some(a) = hands[h].aim {
+                    o.update_grab((to_vec3(a.position), to_quat(a.orientation)), anchor);
+                }
+            }
+            o.place(anchor);
+            let ag_state = agent.as_ref().map(|a| a.state).unwrap_or(AgentState::Idle);
+            let listening = voice.as_ref().filter(|v| v.active()).map(|v| v.level());
+            let pulses = agent_pulses;
+            agent_pulses = 0;
+            o.drive(now, listening, ag_state, pulses);
+            o.apply_ready(frame_no.saturating_sub(1));
+        }
+
+        // ---- lasers + hits
+        let mut scene = LaserScene::default();
+        let mut orb_hit = [None; 2];
+        let mut raw: [Option<(Hit, usize)>; 2] = [None, None];
+        let mut mhit: [Option<(Key, (f32, f32), Vec3, Quat)>; 2] = [None, None];
+        let mut rays: [Option<(Vec3, Vec3)>; 2] = [None, None];
+        let mut bhit: [Option<ButtonHit>; 2] = [None, None];
+        // Which hand's laser is on an Ember surface (set below, after the hits are known).
+        let mut ember_hit = [false; 2];
+        // Window buttons (FEATURES 4.6) are hidden, and cannot be pointed at, during a resize or grip drag.
+        let hide_buttons = resizer.is_dragging() || win_grab.holding(0) || win_grab.holding(1);
+        let floor_y = env.params().grid.floor_y;
+        for h in 0..2 {
+            let Some(aim) = hands[h].aim else { continue };
+            let origin = to_vec3(aim.position);
+            let dir = to_quat(aim.orientation) * Vec3::NEG_Z;
+            rays[h] = Some((origin, dir));
+            let floor_distance = if !over_game && dir.y < 0.0 && origin.y >= floor_y {
+                (origin.y - floor_y) / -dir.y
+            } else {
+                f32::INFINITY
+            };
+            let mut len = LASER_NO_HIT_M.min(floor_distance);
+            if let Some((i, t, px, p)) = placement::hit(shown_panels, origin, dir).filter(|hit| hit.1 < floor_distance) {
+                len = t;
+                raw[h] = Some((Hit { px, world: p }, i));
+            }
+            if visible {
+                if let Some((k, t, xy, p, rot)) = mpanels.hit(origin, dir) {
+                    if t < len {
+                        len = t;
+                        raw[h] = None;
+                        mhit[h] = Some((k, xy, p, rot));
+                    }
+                }
+            }
+            // A window button beats whatever is behind it, but not what is in front of it.
+            if visible && focused && windows_shown {
+                if let Some(b) = buttons::pick(shown_panels, |k| buttons.pickable(k, hide_buttons), origin, dir).filter(|b| b.t < len) {
+                    len = b.t;
+                    raw[h] = None;
+                    mhit[h] = None;
+                    bhit[h] = Some(b);
+                }
+            }
+            if let (true, Some(o)) = (visible && anchor.is_some() && agent.is_some(), orb.as_ref()) {
+                if let Some(hit) = o.hit(origin, dir).filter(|hit| hit.distance < len) {
+                    len = hit.distance;
+                    raw[h] = None;
+                    mhit[h] = None;
+                    bhit[h] = None;
+                    orb_hit[h] = Some(hit);
+                }
+            }
+            let hit_any = raw[h].is_some() || mhit[h].is_some() || orb_hit[h].is_some() || bhit[h].is_some();
+            ember_hit[h] = hit_any && visible;
+            let mid = origin + dir * (len * 0.5);
+            let rot = Quat::from_rotation_arc(Vec3::NEG_Z, dir);
+            let color = match (h, hit_any) {
+                (1, _) if rec_hand_red => Vec4::new(1.0, 0.18, 0.15, 1.0),
+                (_, false) => LASER_AMBER,
+                (_, true) => LASER_AMBER_HIT,
+            };
+            if len > 0.0 {
+                scene.beams.push((Mat4::from_scale_rotation_translation(Vec3::new(0.0015, 0.0015, len * 0.5), rot, mid), color));
+            }
+            if let Some(hit) = orb_hit[h] {
+                let s = RING_RADIUS_MM / 1000.0;
+                let surface_rot = Quat::from_rotation_arc(Vec3::Z, hit.normal);
+                let surface_pos = hit.position + hit.normal * RING_LIFT;
+                scene.rings.push((Mat4::from_scale_rotation_translation(Vec3::new(s, s, 1.0), surface_rot, surface_pos), color.truncate().extend(RING_RADIUS_MM)));
+            } else if !hit_any && len < floor_distance {
+                scene.beams.push((Mat4::from_scale_rotation_translation(Vec3::splat(0.005), rot, origin + dir * len), color));
+            }
+        }
+        // ---- context (GetContext): what each laser and the gaze point at
+        let layout_json = link.as_ref().map(|l| l.state().layout.lock().unwrap().clone()).unwrap_or(serde_json::Value::Null);
+        let window_target = |px: (f64, f64)| match context::window_at(&layout_json, px) {
+            Some((id, title, popup)) => PointTarget::Window { id, title, x: px.0, y: px.1, popup },
+            None => PointTarget::Dashboard { x: px.0, y: px.1 },
+        };
+        let panel_target = |k: Key, xy: (f32, f32)| PointTarget::Panel {
+            module: k.0.0,
+            module_name: module_names.get(&k.0.0).cloned().unwrap_or_default(),
+            panel: k.1.0,
+            x: xy.0,
+            y: xy.1,
+            widget: retained.object_at(k.0, k.1, xy.0, xy.1).map(|o| serde_json::json!({ "id": o.object.id, "kind": format!("{:?}", o.object.kind), "label": o.object.label })),
+        };
+        for h in 0..2 {
+            let t = match (mhit[h], raw[h]) {
+                (Some((k, xy, _, _)), _) => Some(panel_target(k, xy)),
+                (None, Some((hit, _))) => Some(window_target(hit.px)),
+                _ => None,
+            };
+            ctx.set_laser(h, t);
+        }
+        let gaze = head.and_then(|(hp, hr)| {
+            let dir = hr * Vec3::NEG_Z;
+            let w = placement::hit(shown_panels, hp, dir);
+            let m = if visible { mpanels.hit(hp, dir) } else { None };
+            match (w, m) {
+                (Some(w), Some(m)) if m.1 < w.1 => Some(panel_target(m.0, m.2)),
+                (Some(w), _) => Some(window_target(w.2)),
+                (None, Some(m)) => Some(panel_target(m.0, m.2)),
+                _ => None,
+            }
+        });
+        ctx.set_gaze(gaze);
+
+        // ---- window resize (FEATURES 4.3): trigger or grip on a showing glow starts the drag; its
+        // events never reach the click / grab code below, and the dragging hand's hits are dropped.
+        if !(visible && focused && windows_shown) {
+            resizer.cancel();
+            buttons.cancel();
+        }
+        for ev in std::mem::take(&mut input_events) {
+            let (hand, src, pressed) = match ev {
+                InputEvent::Select { hand, pressed } => (hand, Some(Source::Trigger), pressed),
+                InputEvent::Grip { hand, pressed } => (hand, Some(Source::Grip), pressed),
+                InputEvent::WindowGrip { hand } => (hand, None, true),
+                _ => {
+                    input_events.push(ev);
+                    continue;
+                }
+            };
+            if resizer.consumes(hand) {
+                if let Some(src) = src {
+                    if let Some(resize::Action::Apply { window, w, h }) = resizer.button(now, hand, src, pressed) {
+                        send_resize(cmd_tx.as_ref(), &window, w, h);
+                        // The slot goes to the new size at once; the requested-size border is not needed.
+                        if stage.note_command(now, "ResizeWindow", &serde_json::json!([window, w, h]).to_string()) {
+                            resizer.settle();
+                        }
+                        haptics.pulse(hand, Haptic::Click);
+                    }
+                }
+                continue;
+            }
+            // A trigger press on a window button is the button's: it sends its command, the window
+            // behind gets no click and no resize starts.
+            match buttons.route(&ev, bhit[hand].as_ref(), shown_panels) {
+                buttons::Routed::Pass => {}
+                buttons::Routed::Swallow => continue,
+                buttons::Routed::Run { hand, cmds } => {
+                    for c in cmds {
+                        send_bridge(cmd_tx.as_ref(), &mut stage, now, c.method, &c.args_json);
+                    }
+                    haptics.pulse(hand, Haptic::Click);
+                    continue;
+                }
+            }
+            let free = raw[hand].is_none() && mhit[hand].is_none() && orb_hit[hand].is_none() && bhit[hand].is_none() && !win_grab.holding(hand);
+            let started = match (src, rays[hand]) {
+                (Some(src), Some((origin, dir))) if pressed && free && grip_panel[hand].is_none() && !resizer.is_dragging() => {
+                    resize::edge_target(shown_panels, &layout_json, origin, dir, |k| borders.glow_showing(k, hand))
+                        .is_some_and(|t| resizer.start(now, hand, src, &shown_panels[t.index], &t))
+                }
+                _ => false,
+            };
+            if started {
+                haptics.pulse(hand, Haptic::Click);
+            } else {
+                input_events.push(ev);
+            }
+        }
+        if let Some(h) = resizer.dragging_hand() {
+            let frame_laser = rays[h].and_then(|(o, d)| resizer.laser_in_frame(o, d));
+            resizer.laser(frame_laser);
+            (raw[h], mhit[h], orb_hit[h], bhit[h]) = (None, None, None, None);
+        }
+        resizer.update(now, shown_panels);
+
+        // ---- grip: capture the keyboard's dragging hand until the grip is released.
+        let is_keyboard = |k: Key| Some(k) == keyboard_panel;
+        let was_dragging = grip_panel.map(|k| k.is_some_and(is_keyboard));
+        for (hand, dragging) in was_dragging.into_iter().enumerate() {
+            if dragging && (!visible || !focused) {
+                input_events.push(InputEvent::Grip { hand, pressed: false });
+            }
+        }
+        for ev in &input_events {
+            match *ev {
+                InputEvent::Grip { hand, pressed: true } if !was_dragging[hand] && orb_hit[hand].is_some() && orb.as_ref().is_some_and(|o| o.grabbing().is_none()) => {
+                    if let (Some(a), Some(o)) = (hands[hand].aim, orb.as_mut()) {
+                        o.begin_grab(hand, GrabButton::Grip, (to_vec3(a.position), to_quat(a.orientation)));
+                        haptics.pulse(hand, Haptic::Click);
+                        log::info!("[orb] grabbed by {}", HANDS[hand]);
+                    }
+                }
+                // Grip on a module panel: the module decides what it means (the keyboard moves).
+                InputEvent::Grip { hand, pressed: true } if visible && grip_panel[hand].is_none() => {
+                    if let Some((k, xy, _, _)) = mhit[hand] {
+                        if is_keyboard(k) && (anchor.is_none() || was_dragging.contains(&true) || grip_panel.contains(&Some(k))) {
+                            continue;
+                        }
+                        let h = if hand == 0 { Hand::Left } else { Hand::Right };
+                        modules.push_event(k.0, Event::Pointer { panel: k.1, hand: h, x: xy.0, y: xy.1, kind: PointerKind::Down(PButton::Grip) });
+                        grip_panel[hand] = Some(k);
+                    }
+                }
+                // A firmer squeeze on a desktop window: detach / move / dock gestures.
+                InputEvent::WindowGrip { hand } if visible && grip_panel[hand].is_none() && mhit[hand].is_none() => {
+                    if let (Some((hit, i)), Some((origin, _)), false) = (raw[hand], rays[hand], win_grab.holding(hand)) {
+                        let (_, acts) = win_grab.begin(hand, &win_panels[i], hit.px, hit.world, origin);
+                        window_grab_actions(acts, cmd_tx.as_ref(), &mut haptics, &mut stage, now);
+                    }
+                }
+                InputEvent::Grip { hand, pressed: false } => {
+                    if let Some(o) = orb.as_mut() {
+                        o.release_grab(hand, GrabButton::Grip);
+                    }
+                    window_grab_actions(win_grab.release(hand), cmd_tx.as_ref(), &mut haptics, &mut stage, now);
+                    if let Some(k) = grip_panel[hand].take() {
+                        let h = if hand == 0 { Hand::Left } else { Hand::Right };
+                        let (x, y) = mhit[hand].filter(|m| m.0 == k).map(|m| m.1).unwrap_or((-1.0, -1.0));
+                        modules.push_event(k.0, Event::Pointer { panel: k.1, hand: h, x, y, kind: PointerKind::Up(PButton::Grip) });
+                    }
+                }
+                _ => {}
+            }
+        }
+        let dragging_keyboard: [bool; 2] = [0, 1].map(|h| was_dragging[h] || grip_panel[h].is_some_and(is_keyboard));
+        let keyboard_input_blocked: [bool; 2] = [0, 1].map(|h| {
+            dragging_keyboard[h] || (dragging_keyboard.contains(&true) && mhit[h].is_some_and(|m| is_keyboard(m.0)))
+        });
+        for h in 0..2 {
+            if keyboard_input_blocked[h] {
+                mhit[h] = None;
+                raw[h] = None;
+                orb_hit[h] = None;
+            }
+        }
+        for ev in &input_events {
+            let InputEvent::AButton { hand, pressed: true } = *ev else { continue };
+            if keyboard_input_blocked[hand] {
+                continue;
+            }
+            if voice.as_ref().is_some_and(|v| v.active()) {
+                log::info!("[voice] A while recording: cancel");
+                if let Some(v) = voice.as_mut() {
+                    v.cancel();
+                }
+                swallow_select[hand] = true;
+            } else if orb_hit[hand].is_some() {
+                log::info!("[agent] A on the orb: stop");
+                if let Some(a) = agent.as_mut() {
+                    a.stop();
+                }
+                haptics.pulse(hand, Haptic::Click);
+                swallow_select[hand] = true;
+            }
+        }
+        // A also fires Select. Handle A first so it can stop the agent without starting a drag.
+        input_events.retain(|e| {
+            let InputEvent::Select { hand, pressed } = *e else { return true };
+            if !pressed {
+                if let Some(o) = orb.as_mut() {
+                    o.release_grab(hand, GrabButton::Trigger);
+                }
+                return !std::mem::take(&mut swallow_select[hand]);
+            }
+            if swallow_select[hand] || keyboard_input_blocked[hand] {
+                return false;
+            }
+            if orb_hit[hand].is_none() {
+                return true;
+            }
+            if let (Some(a), Some(o)) = (hands[hand].aim, orb.as_mut()) {
+                if o.grabbing().is_none() {
+                    o.begin_grab(hand, GrabButton::Trigger, (to_vec3(a.position), to_quat(a.orientation)));
+                    haptics.pulse(hand, Haptic::Click);
+                    log::info!("[orb] grabbed by {}", HANDS[hand]);
+                }
+            }
+            swallow_select[hand] = true;
+            false
+        });
+        // Hover haptics: a new Ember control (dock object) or the orb under a laser.
+        for h in 0..2 {
+            let obj = mhit[h].and_then(|(k, xy, _, _)| retained.object_at(k.0, k.1, xy.0, xy.1).map(|o| (k, o.object.id.clone())));
+            // The dashboard pulses for its window-mode / window-scale controls itself.
+            let own_haptic = obj.as_ref().is_some_and(|(_, id)| id.starts_with("window-mode-") || id == "window-scale");
+            if obj.is_some() && obj != last_hover_obj[h] && !own_haptic {
+                haptics.pulse(h, Haptic::Hover);
+            }
+            last_hover_obj[h] = obj;
+            let on_orb = orb_hit[h].is_some();
+            if on_orb && !last_orb_hit[h] {
+                haptics.pulse(h, Haptic::Hover);
+            }
+            last_orb_hit[h] = on_orb;
+        }
+
+        // ---- desktop pointer (one owner; holds; PLAN 4)
+        let hits = raw.map(|hit| hit.map(|r| r.0.px));
+        let owner = pressed_by.or(right_down_by).unwrap_or(if hits[active_hand].is_some() || hold.active() { active_hand } else { 1 - active_hand });
+        if dragging_keyboard[owner] && hold.active() {
+            hold.cancel(now, "keyboard grabbed");
+        }
+        if euro_owner != Some(owner) || raw[owner].is_none() {
+            euro.reset();
+        }
+        euro_owner = raw[owner].map(|_| owner);
+        if let Some((hit, i)) = raw[owner] {
+            owner_rot = win_panels[i].tangent_at_px(hit.px);
+        }
+        let live: Option<Hit> = if !args.smooth {
+            raw[owner].map(|r| r.0)
+        } else {
+            raw[owner].map(|(hit, i)| {
+                let f = euro.filter(now, [hit.px.0, hit.px.1]);
+                let px = (f[0], f[1]);
+                Hit { px, world: win_panels[i].px_to_world(px) }
+            })
+        };
+        let send = |c: InputCmd| {
+            if let Some(tx) = &pointer_tx {
+                let _ = tx.send(c);
+            }
+        };
+        let was_holding = hold.active();
+        hold.update(now, rays[owner], live);
+        let pid = |k: Key| k.1;
+        let hand_of = |h: usize| if h == 0 { Hand::Left } else { Hand::Right };
+        if visible {
+            for ev in &input_events {
+                let InputEvent::Select { hand, pressed } = *ev else { continue };
+                if pressed {
+                    if let Some((k, xy, _, _)) = mhit[hand] {
+                        if k.0 == crate::panels::notice::HOST_MODULE {
+                            // A notice with buttons (the speech model download).
+                            if pressed_by.is_none() {
+                                notices.press(xy.0, xy.1);
+                                host_pressed[hand] = true;
+                                haptics.pulse(hand, Haptic::Click);
+                            }
+                            continue;
+                        }
+                        if pressed_by.is_none() {
+                            modules.push_event(k.0, Event::Pointer { panel: pid(k), hand: hand_of(hand), x: xy.0, y: xy.1, kind: PointerKind::Down(PButton::Primary) });
+                            mod_pressed[hand] = Some(k);
+                            if retained.object_at(k.0, k.1, xy.0, xy.1).is_some() {
+                                haptics.pulse(hand, Haptic::Click);
+                            }
+                            ctx.interaction(now, "click", serde_json::json!({ "hand": HANDS[hand], "button": "left", "target": panel_target(k, xy) }));
+                        }
+                        continue;
+                    }
+                    if pressed_by.is_some() || right_down_by.is_some() {
+                        continue;
+                    }
+                    let hand_live = if hand == owner { live } else { raw[hand].map(|r| r.0) };
+                    if hand_live.is_none() && !(hold.active() && hand == owner) {
+                        continue;
+                    }
+                    let Some(at) = hold.press(now, hand_live) else { continue };
+                    active_hand = hand;
+                    // PLAN 4: a click on a window that is not focused focuses it first.
+                    let target_win = placement::panel_at_px(shown_panels, at.px).map(|i| win_panels[i].popup_of.clone().unwrap_or_else(|| win_panels[i].window.clone()));
+                    if let Some(id) = target_win.filter(|id| id.starts_with("win:") && layout_json["focused_id"].as_str() != Some(id.as_str())) {
+                        send(InputCmd::Focus(id));
+                    }
+                    if last_motion != Some(at.px) {
+                        send(InputCmd::Motion(at.px.0, at.px.1));
+                        last_motion = Some(at.px);
+                    }
+                    last_sent = Some(at);
+                    send(InputCmd::Button(1, true));
+                    pressed_by = Some(hand);
+                    log::info!("[pointer] left DOWN at ({:.0}, {:.0}) by {}", at.px.0, at.px.1, HANDS[hand]);
+                    ctx.interaction(now, "click", serde_json::json!({ "hand": HANDS[hand], "button": "left", "target": window_target(at.px) }));
+                } else if std::mem::take(&mut host_pressed[hand]) {
+                    notices.release(mhit[hand].filter(|m| m.0.0 == crate::panels::notice::HOST_MODULE).map(|m| m.1));
+                } else if let Some(k) = mod_pressed[hand].take() {
+                    let xy = mhit[hand].filter(|m| m.0 == k).map(|m| m.1).unwrap_or((-1.0, -1.0));
+                    modules.push_event(k.0, Event::Pointer { panel: pid(k), hand: hand_of(hand), x: xy.0, y: xy.1, kind: PointerKind::Up(PButton::Primary) });
+                } else if pressed_by == Some(hand) {
+                    send(InputCmd::Button(1, false));
+                    pressed_by = None;
+                    hold.release(now, last_sent);
+                    log::info!("[pointer] left UP by {}", HANDS[hand]);
+                }
+            }
+            let sent = hold.update(now, rays[owner], live);
+            if was_holding && !hold.active() {
+                if let Some(p) = sent {
+                    log::info!("[hold] following the aim again at ({:.0}, {:.0})", p.px.0, p.px.1);
+                }
+            }
+            if let Some(pos) = sent {
+                if pressed_by.is_none() && hits[owner].is_some() {
+                    active_hand = owner;
+                }
+                if last_motion.is_none_or(|l| (l.0 - pos.px.0).abs() > 0.25 || (l.1 - pos.px.1).abs() > 0.25) {
+                    send(InputCmd::Motion(pos.px.0, pos.px.1));
+                    last_motion = Some(pos.px);
+                }
+                last_sent = Some(pos);
+            }
+            for h in 0..2 {
+                let Some((k, xy, _, _)) = mhit[h] else { continue };
+                if win_grab.holding(h) {
+                    continue;
+                }
+                let y = hands[h].stick.1;
+                if y.abs() > 0.15 {
+                    // Logical px per frame, like a smooth touchpad scroll (stick forward = up).
+                    let dy = -y * 900.0 * dt as f32;
+                    modules.push_event(k.0, Event::Pointer { panel: pid(k), hand: hand_of(h), x: xy.0, y: xy.1, kind: PointerKind::Scroll { dx: 0.0, dy } });
+                }
+            }
+            if hits[owner].is_some() && !win_grab.holding(owner) {
+                let y = hands[owner].stick.1 as f64;
+                if y.abs() > 0.15 {
+                    // Stick forward = scroll up (negative dy). Full deflection ~20 notches/s.
+                    scroll_acc += -y * 200.0 * dt;
+                    if scroll_acc.abs() >= 1.0 {
+                        send(InputCmd::Scroll(0.0, scroll_acc));
+                        scroll_acc = 0.0;
+                    }
+                } else {
+                    scroll_acc = 0.0;
+                }
+            }
+        } else if hold.active() {
+            hold.cancel(now, "overlay hidden");
+        }
+
+        // ---- notice panel hover (its buttons)
+        match (0..2).find_map(|h| mhit[h].filter(|m| m.0.0 == crate::panels::notice::HOST_MODULE).map(|m| m.1)) {
+            Some(xy) => notices.pointer_move(xy.0, xy.1),
+            None => notices.pointer_leave(),
+        }
+        // ---- module panel hover (Enter / Move / Leave)
+        for h in 0..2 {
+            let cur = mhit[h].map(|m| (m.0, m.1));
+            let prev = mod_hover[h];
+            match (prev, cur) {
+                (Some((pk, _)), Some((ck, xy))) if pk == ck => {
+                    if prev.is_some_and(|(_, p)| (p.0 - xy.0).abs() > 0.5 || (p.1 - xy.1).abs() > 0.5) {
+                        modules.push_event(ck.0, Event::Pointer { panel: pid(ck), hand: hand_of(h), x: xy.0, y: xy.1, kind: PointerKind::Move });
+                        mod_hover[h] = cur;
+                    }
+                }
+                _ => {
+                    if let Some((pk, p)) = prev {
+                        modules.push_event(pk.0, Event::Pointer { panel: pid(pk), hand: hand_of(h), x: p.0, y: p.1, kind: PointerKind::Leave });
+                    }
+                    if let Some((ck, xy)) = cur {
+                        modules.push_event(ck.0, Event::Pointer { panel: pid(ck), hand: hand_of(h), x: xy.0, y: xy.1, kind: PointerKind::Enter });
+                    }
+                    mod_hover[h] = cur;
+                }
+            }
+        }
+
+        let resizable = |w: &str| resize::limits_in_layout(&layout_json, w).is_some();
+        for h in 0..2 {
+            let Some((origin, dir)) = rays[h] else { continue };
+            if resizer.dragging_hand() == Some(h) {
+                continue;
+            }
+            // On a button: its window keeps its glow (sticky hover, 4.2) and shows its buttons.
+            if let Some(b) = bhit[h] {
+                let p = &shown_panels[b.index];
+                buttons.hover(&p.key, h, b.kind);
+                if resizable(&p.window) {
+                    borders.glow(&p.key, h, b.local, Vec2::new(p.size.0, p.size.1));
+                }
+                continue;
+            }
+            if mhit[h].is_some() || orb_hit[h].is_some() {
+                continue;
+            }
+            // A window that cannot be resized has no glow: its buttons come up with the laser in
+            // its top band or just above it.
+            if let Some((i, _)) = buttons::zone_panel(shown_panels, resizable, |k| buttons.level(k) > 0.0, origin, dir) {
+                if raw[h].is_none_or(|(_, ri)| ri == i) {
+                    buttons.want(&shown_panels[i].key);
+                    ember_hit[h] = true;
+                }
+            }
+            if raw[h].is_some() {
+                continue;
+            }
+            // Only windows that can be resized (layout limits not null) glow (4.4); the glow and the
+            // window's buttons fade together.
+            if let Some(t) = resize::edge_target(shown_panels, &layout_json, origin, dir, |k| borders.glow_showing(k, h)) {
+                let key = &shown_panels[t.index].key;
+                borders.glow(key, h, t.local, t.size);
+                buttons.want(key);
+                ember_hit[h] = true;
+            }
+        }
+        // The resize preview (or the requested size until the layout reports it) replaces the border.
+        if let Some(sh) = resizer.shown() {
+            borders.show_rect(&sh.key, BorderStyle::Normal, 1.0, sh.preview.center, sh.preview.size_m);
+        }
+        borders.update(dt as f32);
+        buttons.update(dt as f32, resizer.is_dragging() || win_grab.holding(0) || win_grab.holding(1));
+
+        // ---- game input blocking: engaged = overlay over a game and a hand on Ember (laser on a
+        // surface, glow, button, orb) or holding something that began there (press, drag, grip,
+        // window carry, resize, keyboard, orb, dictation).
+        {
+            let overlay = visible && over_game && focused;
+            let holding = pressed_by.is_some()
+                || right_down_by.is_some()
+                || resizer.is_dragging()
+                || win_grab.holding(0)
+                || win_grab.holding(1)
+                || grip_panel.iter().any(|g| g.is_some())
+                || orb.as_ref().is_some_and(|o| o.grabbing().is_some())
+                || dragging_keyboard.contains(&true)
+                || voice.as_ref().is_some_and(|v| v.active());
+            let engaged = overlay && (holding || ember_hit.contains(&true));
+            let want = block_machine.update(crate::input::block::Frame { now, enabled: settings.effective().block_game_input && block_worker.is_some(), engaged, down: btn_down });
+            if let Some(w) = block_worker.as_mut() {
+                w.set(want);
+            }
+        }
+
+        // ---- rings: the owner's shows the hold (amber); module panels get a white ring
+        if visible {
+            if windows_shown {
+                for h in 0..2 {
+                    let ring = if h == owner { hold.ring(live.map(|l| l.world)).map(|(p, a)| (p, a, owner_rot)) } else { raw[h].map(|(hit, i)| (hit.world, false, win_panels[i].tangent_at_px(hit.px))) };
+                    if let Some((p, amber, rot)) = ring {
+                        let col = if h == 1 && rec_hand_red {
+                            RING_RED
+                        } else if amber {
+                            RING_AMBER
+                        } else {
+                            Vec4::new(1.0, 1.0, 1.0, RING_RADIUS_MM)
+                        };
+                        let s = RING_RADIUS_MM / 1000.0;
+                        scene.rings.push((Mat4::from_scale_rotation_translation(Vec3::new(s, s, 1.0), rot, p + rot * Vec3::Z * RING_LIFT), col));
+                    }
+                }
+            }
+            for (h, m) in mhit.iter().enumerate() {
+                let Some(m) = m else { continue };
+                let s = RING_RADIUS_MM / 1000.0;
+                let col = if h == 1 && rec_hand_red { RING_RED } else { Vec4::new(1.0, 1.0, 1.0, RING_RADIUS_MM) };
+                scene.rings.push((Mat4::from_scale_rotation_translation(Vec3::new(s, s, 1.0), m.3, m.2 + m.3 * Vec3::Z * RING_LIFT), col));
+            }
+        }
+
+        // ---- B / Y gestures -> actions (PLAN 4)
+        let capture_press = |hand: usize| -> (Target, Option<String>, String) {
+            let hand_live = if hand == owner { live } else { raw[hand].map(|r| r.0) };
+            let t = match (mhit[hand], hand_live) {
+                (Some((k, xy, _, _)), _) => Target::Panel { module: k.0.0, panel: k.1.0, x: xy.0, y: xy.1 },
+                (None, Some(at)) => Target::Window { x: at.px.0, y: at.px.1 },
+                _ => Target::Nothing,
+            };
+            let (wid, label) = describe_target(t, link.as_ref(), &layout_json, shown_panels, &win_panels, &module_names, &|k, xy| {
+                retained.object_at(k.0, k.1, xy.0, xy.1).map(|o| o.object.label.clone())
+            });
+            (t, wid, label)
+        };
+        // Dictation types into whatever the right-hand laser points at when B is released, so
+        // its target follows the laser up to (and including) this frame's release.
+        if let Some(v) = voice.as_mut().filter(|v| v.dictating()) {
+            let (t, wid, label) = capture_press(1);
+            v.aim(t, wid, label);
+        }
+        let mut actions: Vec<(usize, Action)> = Vec::new();
+        for (hand, a) in dev_actions.drain(..) {
+            if matches!(a, Action::DictateStart | Action::AgentStart) {
+                let (t, wid, label) = capture_press(hand);
+                press_target[hand] = t;
+                press_info[hand] = (wid, label, ctx.snapshot("emberctl voice"));
+            }
+            actions.push((hand, a));
+        }
+        for ev in &input_events {
+            let InputEvent::Back { hand, pressed } = *ev else { continue };
+            let mut out = Vec::new();
+            if pressed {
+                if keyboard_input_blocked[hand] {
+                    continue;
+                }
+                let (t, wid, label) = capture_press(hand);
+                press_target[hand] = t;
+                let on_window = visible && pressed_by.is_none() && !matches!(press_target[hand], Target::Nothing);
+                if hand == 1 {
+                    // The voice gesture may follow: freeze what the user is looking/pointing at.
+                    let id = ctx.snapshot("B press");
+                    log::debug!("[context] snapshot {id} at the B press");
+                    press_info[hand] = (wid, label, id);
+                }
+                gestures[hand].press(now_i, on_window, &mut out);
+            } else {
+                gestures[hand].release(now_i, &mut out);
+            }
+            actions.extend(out.into_iter().map(|a| (hand, a)));
+        }
+        for (h, g) in gestures.iter_mut().enumerate() {
+            let mut out = Vec::new();
+            // The agent voice shortcut (double-tap and hold B) only works with the dashboard open.
+            g.set_agent_enabled(visible);
+            if !focused || dragging_keyboard[h] {
+                g.cancel(&mut out);
+            } else {
+                g.update(now_i, &mut out);
+            }
+            actions.extend(out.into_iter().map(|a| (h, a)));
+        }
+        for (hand, a) in actions {
+            let target = press_target[hand];
+            log::info!("[gesture] {} {a:?} at {target:?}", HANDS[hand]);
+            ctx.interaction(now, "gesture", serde_json::json!({ "hand": HANDS[hand], "action": format!("{a:?}"), "target": format!("{target:?}") }));
+            match a {
+                Action::RightDown | Action::RightUp | Action::RightClick => {
+                    let down = a != Action::RightUp;
+                    match target {
+                        Target::Window { x, y } if pointer_tx.is_some() => {
+                            if down {
+                                let win = placement::panel_at_px(shown_panels, (x, y)).map(|i| win_panels[i].popup_of.clone().unwrap_or_else(|| win_panels[i].window.clone()));
+                                if let Some(id) = win.filter(|id| id.starts_with("win:") && layout_json["focused_id"].as_str() != Some(id.as_str())) {
+                                    send(InputCmd::Focus(id));
+                                }
+                                let at = if a == Action::RightDown { hold.press(now, Some(Hit { px: (x, y), world: Vec3::ZERO })).map(|h| h.px).unwrap_or((x, y)) } else { (x, y) };
+                                send(InputCmd::Motion(at.0, at.1));
+                                last_motion = Some(at);
+                                send(InputCmd::Button(3, true));
+                                right_down_by = Some(hand);
+                            }
+                            if a != Action::RightDown {
+                                send(InputCmd::Button(3, false));
+                                right_down_by = None;
+                                if a == Action::RightUp {
+                                    hold.release(now, last_sent);
+                                }
+                            }
+                        }
+                        Target::Panel { module, panel, x, y } => {
+                            let (m, p) = (ember_proto::ModuleId(module), ember_proto::PanelId(panel));
+                            if down {
+                                modules.push_event(m, Event::Pointer { panel: p, hand: hand_of(hand), x, y, kind: PointerKind::Down(PButton::Secondary) });
+                            }
+                            if a != Action::RightDown {
+                                modules.push_event(m, Event::Pointer { panel: p, hand: hand_of(hand), x, y, kind: PointerKind::Up(PButton::Secondary) });
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                Action::DictateStart | Action::AgentStart => {
+                    let mode = if a == Action::AgentStart { Mode::Agent } else { Mode::Dictate };
+                    match voice.as_mut() {
+                        Some(v) if mode == Mode::Agent && agent.is_none() => {
+                            let _ = v;
+                            log::warn!("[voice] the agent is off (--no-agent)");
+                        }
+                        Some(v) => {
+                            model_flow.on_press(true, Instant::now());
+                            let (wid, label, snap) = press_info[hand].clone();
+                            let label = if mode == Mode::Agent { "Agent".to_string() } else { label };
+                            v.begin(Job::new(mode, target, wid, snap, label));
+                            haptics.pulse(hand, Haptic::Click);
+                        }
+                        None => {
+                            log::warn!("[voice] no speech model loaded (--no-voice, or the model file is missing): nothing to record");
+                            if args.voice {
+                                model_flow.on_press(false, Instant::now());
+                                if !model_flow.something_missing() {
+                                    let model = args.voice_model.clone().unwrap_or_else(|| ember_voice::models::resolve_main_model(&ember_voice::models_dir(), model_flow.size()));
+                                    notices.set_for(crate::input::voice::NO_MODEL_KEY, crate::input::voice::no_model_notice(&model), Instant::now() + NOTICE_SECS);
+                                }
+                                haptics.pulse(hand, Haptic::Hover);
+                            }
+                        }
+                    }
+                }
+                Action::DictateStop | Action::AgentStop => {
+                    if let Some(v) = voice.as_mut() {
+                        v.end();
+                    }
+                }
+                Action::GrabStart => match (playspace.as_mut(), hands[hand].aim) {
+                    (Some(p), Some(aim)) => match p.begin_grab([aim.position.x, aim.position.y, aim.position.z]) {
+                        Ok(()) => grab_hand = Some(hand),
+                        Err(e) => log::error!("[playspace] grab failed: {e:#}"),
+                    },
+                    (None, _) => log::error!("[playspace] grab gesture but libmonado is unavailable"),
+                    (_, None) => log::warn!("[playspace] grab gesture but {} has no aim pose", HANDS[hand]),
+                },
+                Action::GrabEnd => {
+                    grab_hand = None;
+                    if let Some(p) = playspace.as_mut() {
+                        if let Some(t) = p.end_grab() {
+                            log::info!("[playspace] release: final offset {t:?}");
+                            p.save(t);
+                        }
+                    }
+                }
+            }
+        }
+        if let (Some(h), Some(p)) = (grab_hand, playspace.as_mut()) {
+            if let Some(aim) = hands[h].aim {
+                match p.update_grab([aim.position.x, aim.position.y, aim.position.z]) {
+                    Ok(t) => {
+                        if grab_log.elapsed() > Duration::from_millis(500) {
+                            grab_log = Instant::now();
+                            log::info!("[playspace] offset now {t:?}");
+                        }
+                    }
+                    Err(e) => {
+                        log::error!("[playspace] update failed, ending the grab: {e:#}");
+                        grab_hand = None;
+                        p.end_grab();
+                    }
+                }
+            }
+        }
+
+        // ---- voice results -> typed / sent; the agent's stream -> orb pulses and bubbles
+        let deliveries = voice.as_mut().map(|v| v.poll(now_i)).unwrap_or_default();
+        for d in deliveries {
+            let Delivery { job, text } = d;
+            let note: String = match (job.mode, job.target) {
+                (Mode::Agent, _) => match agent.as_mut() {
+                    Some(a) => {
+                        a.acknowledge_error();
+                        a.send(&text, &ctx.compact_snapshot(job.snapshot).unwrap_or_default());
+                        "Sent to the agent".into()
+                    }
+                    None => "The agent is off (--no-agent)".into(),
+                },
+                (Mode::Dictate, Target::Window { .. }) => match (&job.window_id, &pointer_tx) {
+                    (Some(id), Some(tx)) => {
+                        if layout_json["focused_id"].as_str() != Some(id.as_str()) {
+                            let _ = tx.send(InputCmd::Focus(id.clone()));
+                        }
+                        let _ = tx.send(InputCmd::Text(text.clone()));
+                        format!("Typed into {}", job.label)
+                    }
+                    (None, _) => "Not typed: the laser was not on a window".into(),
+                    (_, None) => "Not typed: no GNOME bridge in this mode".into(),
+                },
+                (Mode::Dictate, Target::Panel { module, panel, x, y }) => {
+                    let body = serde_json::json!({ "panel": panel, "x": x, "y": y, "text": text }).to_string();
+                    modules.push_event(ember_proto::ModuleId(module), Event::BusSignal { name: "DictationText".into(), body });
+                    format!("Sent to {}", job.label)
+                }
+                (Mode::Dictate, Target::Nothing) => "Not typed: the laser pointed at nothing".into(),
+            };
+            log::info!("[voice] {:?}: {text:?} -> {note}", job.mode);
+            ctx.interaction(now, "voice", serde_json::json!({ "mode": format!("{:?}", job.mode), "text": text, "result": note }));
+            if let Some(v) = voice.as_mut() {
+                v.note(&note);
+            }
+        }
+        if let Some(n) = voice.as_mut().and_then(|v| v.take_notice()) {
+            notices.set_for(crate::input::voice::NOTICE_KEY, n, Instant::now() + NOTICE_SECS);
+            haptics.pulse(1, Haptic::Hover);
+        }
+        if let Some(a) = agent.as_mut() {
+            let p = a.poll(now_i);
+            if let Some(n) = a.take_notice() {
+                notices.set_for(crate::agent::NOTICE_KEY, n, Instant::now() + NOTICE_SECS);
+            }
+            agent_pulses += p.pulses;
+            if p.new_approval {
+                haptics.pulse(1, Haptic::Attention);
+            }
+        }
+        if let Some(j) = keymap_rx.try_iter().last() {
+            last_keymap_json = j.clone();
+            modules.broadcast(Topic::Bridge, Event::BusSignal { name: "Keymap".into(), body: j });
+        }
+        if let Some(j) = games.as_mut().and_then(|g| g.poll_json()) {
+            modules.broadcast(Topic::Bridge, Event::BusSignal { name: "Games".into(), body: j });
+        }
+        if let Some(j) = voice.as_mut().and_then(|v| v.widget_json()) {
+            last_voice_json = j.clone();
+            modules.broadcast(Topic::Bridge, Event::BusSignal { name: "Voice".into(), body: j });
+        }
+        if let Some(a) = agent.as_ref().filter(|a| a.rev != last_agent_rev) {
+            last_agent_rev = a.rev;
+            last_agent_json = a.to_json().to_string();
+            modules.broadcast(Topic::Bridge, Event::BusSignal { name: "Agent".into(), body: last_agent_json.clone() });
+        }
+        if let Some(o) = orb.as_ref().filter(|o| last_orb_sent.is_none_or(|l| (l - o.offset).length() > 0.0005)) {
+            last_orb_sent = Some(o.offset);
+            last_orb_json = serde_json::json!({ "x": o.offset.x, "y": o.offset.y, "z": o.offset.z }).to_string();
+            modules.broadcast(Topic::Bridge, Event::BusSignal { name: "OrbPose".into(), body: last_orb_json.clone() });
+        }
+
+        // ---- modules: events in, outputs into the retained tree
+        let poses = Poses {
+            head: head.map(|(p, r)| proto_pose(p, r)).unwrap_or_default(),
+            hands: [0, 1].map(|h| hands[h].aim.map(|a| proto_pose(to_vec3(a.position), to_quat(a.orientation)))),
+            anchor: anchor.map(|(p, r)| proto_pose(p, r)),
+        };
+        // The volume panel's device state (polled while it is shown).
+        if let Some(j) = volume.tick(Instant::now(), visible && settings.effective().volume_panel) {
+            modules.broadcast(Topic::Bridge, Event::BusSignal { name: crate::panels::volume::SIGNAL.into(), body: j });
+        }
+        if let Some(j) = audio.tick() {
+            modules.broadcast(Topic::Bridge, Event::BusSignal { name: crate::panels::audio::SIGNAL.into(), body: j });
+        }
+        // Extension state -> modules (BusSignal), the clock once a second.
+        if let Some(l) = &link {
+            let st = l.state();
+            if args.keyboard_auto && let Some(ev) = st.text_focus_update(&mut text_focus_sent) {
+                modules.broadcast(Topic::Bridge, ev);
+            }
+            let ig = st.items_gen.load(Ordering::SeqCst);
+            if ig != items_sent {
+                items_sent = ig;
+                modules.broadcast(Topic::Bridge, Event::BusSignal { name: "ItemsChanged".into(), body: st.items_text() });
+            }
+            let lg = st.layout_gen.load(Ordering::SeqCst);
+            if lg != layout_sent {
+                layout_sent = lg;
+                modules.broadcast(Topic::Bridge, Event::BusSignal { name: "LayoutChanged".into(), body: st.layout_text.lock().unwrap().clone() });
+            }
+        }
+        let (unix_s, utc_offset_s) = wall_clock();
+        if unix_s != last_clock {
+            last_clock = unix_s;
+            modules.broadcast(Topic::Clock, Event::Clock { unix_s, utc_offset_s });
+        }
+        if let Some(rx) = &cmd_rx {
+            while let Ok(d) = rx.try_recv() {
+                let result = match d.result {
+                    Ok(v) => CommandResult::Ok(v),
+                    Err(e) => {
+                        log::warn!("[modules] {}: {} failed: {e}", modules.name(d.module), d.method);
+                        CommandResult::Err(e)
+                    }
+                };
+                modules.push_event(d.module, Event::CommandResult { id: d.id, result });
+            }
+        }
+        modules.send_updates(frame_no, time.as_nanos().max(0) as u64, poses);
+        for msg in modules.drain() {
+            match msg {
+                ToHost::Output { module, generation, fresh, out } => {
+                    stats.w.module_outputs += 1;
+                    if fresh {
+                        log::info!("[modules] {} generation {generation}: fresh output, replacing its retained data", modules.name(module));
+                        // A (re)loaded module gets the current state again.
+                        if modules.name(module) == "dashboard" {
+                            match crate::panels::dashboard_settings::load_window_scale() {
+                                Ok(Some(ev)) => modules.push_event(module, ev),
+                                Ok(None) => {}
+                                Err(e) => log::warn!("[settings] window scale: {e:#}"),
+                            }
+                        }
+                        modules.push_subscribed(module, Topic::Theme, Event::Theme(theme_text.clone()));
+                        modules.push_subscribed(module, Topic::Overlay, Event::OverlayVisible(visible));
+                        modules.push_subscribed(module, Topic::Overlay, Event::OverGame(over_game));
+                        modules.push_subscribed(module, Topic::Clock, Event::Clock { unix_s, utc_offset_s });
+                        modules.push_subscribed(module, Topic::Bridge, Event::BusSignal { name: crate::panels::settings::SIGNAL.into(), body: settings.to_json() });
+                        if let Some(j) = volume.last_json() {
+                            modules.push_subscribed(module, Topic::Bridge, Event::BusSignal { name: crate::panels::volume::SIGNAL.into(), body: j });
+                        }
+                        if let Some(j) = audio.last_json() {
+                            modules.push_subscribed(module, Topic::Bridge, Event::BusSignal { name: crate::panels::audio::SIGNAL.into(), body: j });
+                        }
+                        if let Some(g) = &games {
+                            modules.push_subscribed(module, Topic::Bridge, Event::BusSignal { name: "Games".into(), body: g.last_json().to_string() });
+                        }
+                        for (name, body) in [("Voice", &last_voice_json), ("Agent", &last_agent_json), ("OrbPose", &last_orb_json), ("Keymap", &last_keymap_json)] {
+                            if !body.is_empty() {
+                                modules.push_subscribed(module, Topic::Bridge, Event::BusSignal { name: name.into(), body: body.clone() });
+                            }
+                        }
+                        if let Some(l) = &link {
+                            let st = l.state();
+                            if args.keyboard_auto && let Some(ev) = st.text_focus_update(&mut None) {
+                                modules.push_subscribed(module, Topic::Bridge, ev);
+                            }
+                            modules.push_subscribed(module, Topic::Bridge, Event::BusSignal { name: "ItemsChanged".into(), body: st.items_text() });
+                            let lt = st.layout_text.lock().unwrap().clone();
+                            if !lt.is_empty() {
+                                modules.push_subscribed(module, Topic::Bridge, Event::BusSignal { name: "LayoutChanged".into(), body: lt });
+                            }
+                        }
+                    }
+                    if out.windows.is_some() && !modules.granted(module, &Capability::Windows) {
+                        log::warn!("[modules] {}: window placement ignored (no Windows capability)", modules.name(module));
+                    }
+                    let (cmds, problems) = retained.apply(module, fresh, out);
+                    for p in problems {
+                        log::warn!("[modules] {}: {p}", modules.name(module));
+                    }
+                    for c in cmds {
+                        let result = match &c.kind {
+                            CommandKind::Notify { text } => {
+                                log::info!("[modules] {} says: {text}", modules.name(module));
+                                CommandResult::Ok(String::new())
+                            }
+                            CommandKind::Bridge { .. } if !modules.granted(module, &Capability::Bridge) => CommandResult::Denied(Capability::Bridge),
+                            CommandKind::Bridge { method, args_json } => match &cmd_tx {
+                                Some(tx) => {
+                                    log::info!("[modules] {}: {method}({args_json})", modules.name(module));
+                                    ctx.interaction(now, "command", serde_json::json!({ "module": modules.name(module), "method": method, "args": args_json }));
+                                    stage.note_command(now, method, args_json);
+                                    let _ = tx.send(CommandReq { module, id: c.id, method: method.clone(), args_json: args_json.clone() });
+                                    continue; // the result arrives from the command worker
+                                }
+                                None => CommandResult::Err("no GNOME extension in this mode (--direct / --no-stream / --headless)".into()),
+                            },
+                            CommandKind::Haptic { hand, strength, duration_ms } => {
+                                haptics.custom(matches!(hand, Hand::Right) as usize, *strength, *duration_ms);
+                                if c.id.0 == 0 {
+                                    continue;
+                                }
+                                CommandResult::Ok(String::new())
+                            }
+                            CommandKind::Sound { hand, cue } => {
+                                haptics.sound(matches!(hand, Hand::Right) as usize, *cue);
+                                if c.id.0 == 0 {
+                                    continue;
+                                }
+                                CommandResult::Ok(String::new())
+                            }
+                            // A host call needs the capability named before its dot (`agent.stop`: "agent").
+                            CommandKind::Host { name, .. } if !modules.granted(module, &host_capability(name)) => CommandResult::Denied(host_capability(name)),
+                            CommandKind::Host { name, args_json } => {
+                                let r = if name == "audio.watch_devices" {
+                                    audio.call(name, args_json)
+                                } else if name.starts_with("audio.") {
+                                    volume.call(name, args_json)
+                                } else if name == "games.quit" {
+                                    games.as_ref().ok_or_else(|| "no games watcher in this mode".to_string()).and_then(|g| g.quit(args_json))
+                                } else {
+                                    host_call(name, args_json, agent.as_mut())
+                                };
+                                log::info!("[modules] {}: {name}({args_json}) -> {r:?}", modules.name(module));
+                                if c.id.0 == 0 {
+                                    continue;
+                                }
+                                match r {
+                                    Ok(v) => CommandResult::Ok(v),
+                                    Err(e) => CommandResult::Err(e),
+                                }
+                            }
+                            CommandKind::SetSetting { .. } if !modules.granted(module, &Capability::Settings) => CommandResult::Denied(Capability::Settings),
+                            CommandKind::SetSetting { key, value_json } if modules.name(module) == "dashboard" && key == crate::panels::dashboard_settings::WINDOW_SCALE_KEY => {
+                                match crate::panels::dashboard_settings::save_window_scale(value_json) {
+                                    Ok(()) => CommandResult::Ok(String::new()),
+                                    Err(e) => CommandResult::Err(format!("{e:#}")),
+                                }
+                            }
+                            CommandKind::SetSetting { key, value_json } if modules.name(module) == "dashboard" && crate::panels::audio::is_key(key) => {
+                                // A device choice: saved to settings.toml, applied by the audio worker.
+                                let r = if let Some(kind) = crate::panels::audio::Kind::from_key(key) {
+                                    serde_json::from_str::<Option<String>>(value_json).map_err(|e| format!("bad device: {e}")).and_then(|dev| {
+                                        audio.choose(kind, dev.clone());
+                                        settings.set_audio(kind as usize, dev).map_err(|e| format!("{e:#}"))
+                                    })
+                                } else {
+                                    audio.use_defaults();
+                                    settings.clear_audio().map_err(|e| format!("{e:#}"))
+                                };
+                                if let Err(e) = &r {
+                                    log::warn!("[audio] {e}");
+                                }
+                                match r {
+                                    Ok(()) => CommandResult::Ok(String::new()),
+                                    Err(e) => CommandResult::Err(e),
+                                }
+                            }
+                            CommandKind::SetSetting { key, value_json } if modules.name(module) == "dashboard" && key == crate::panels::settings::SET_KEY => {
+                                let was_afterglow = settings.effective().afterglow;
+                                let r = settings.set(value_json);
+                                if let Err(e) = &r {
+                                    log::warn!("[settings] {e:#}");
+                                }
+                                // A failed save still changed the session (retried at shutdown).
+                                let new = settings.effective();
+                                if new.afterglow != was_afterglow {
+                                    ui.select_sky(&mut env, new.afterglow);
+                                    mpanels.mark_all_dirty();
+                                }
+                                crate::panels::settings::apply_feedback(&new, &args.sound, &mut haptics);
+                                if new.agent != agent.is_some() {
+                                    if new.agent {
+                                        agent = Some(make_agent(args));
+                                        log::info!("[agent] turned on in settings (starts on the first request)");
+                                    } else {
+                                        if let Some(o) = orb.as_mut() {
+                                            o.end_grab();
+                                        }
+                                        drop(agent.take()); // kills the child process
+                                        last_agent_rev = 0;
+                                        last_agent_json = AGENT_OFF_JSON.into();
+                                        modules.broadcast(Topic::Bridge, Event::BusSignal { name: "Agent".into(), body: last_agent_json.clone() });
+                                        log::info!("[agent] turned off in settings");
+                                    }
+                                }
+                                if new.volume_panel {
+                                    volume.poll_soon();
+                                }
+                                modules.broadcast(Topic::Bridge, Event::BusSignal { name: crate::panels::settings::SIGNAL.into(), body: settings.to_json() });
+                                match r {
+                                    Ok(_) => CommandResult::Ok(String::new()),
+                                    Err(e) => CommandResult::Err(format!("{e:#}")),
+                                }
+                            }
+                            other => CommandResult::Err(format!("not implemented in phase 1: {other:?}")),
+                        };
+                        modules.push_event(module, Event::CommandResult { id: c.id, result });
+                    }
+                }
+                ToHost::Error { module, message } => log::error!("[modules] {}: {message}", modules.name(module)),
+            }
+        }
+
+        // ---- --fake-bridge: the test texture is the stream (re-made when the tiles change)
+        let mut fake_upload = false;
+        if let Some(f) = &fake {
+            let (tiles, stream, flogical, generation) = f.tiles.lock().unwrap().clone();
+            if fake_stream.as_ref().is_none_or(|fs| fs.generation != generation) && stream.0 > 0 && stream.1 > 0 {
+                let ext = vk::Extent2D { width: stream.0, height: stream.1 };
+                if fake_stream.as_ref().is_none_or(|fs| fs.img.extent != ext) {
+                    if let Some(old) = fake_stream.take() {
+                        unsafe {
+                            old.img.destroy(&device);
+                            old.staging.destroy(&device);
+                        }
+                    }
+                    let img = GpuImage::new(&vkc, vk::Format::R8G8B8A8_UNORM, ext, vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::SAMPLED)?;
+                    let staging = HostBuffer::new(&vkc, ext.width as u64 * ext.height as u64 * 4, vk::BufferUsageFlags::TRANSFER_SRC)?;
+                    downsampler.set_source(img.view, ext);
+                    fake_stream = Some(FakeStream { img, staging, generation });
+                }
+                let fs = fake_stream.as_mut().unwrap();
+                fs.generation = generation;
+                let px = test_texture(&tiles, stream, flogical);
+                unsafe { std::ptr::copy_nonoverlapping(px.as_ptr(), fs.staging.ptr, px.len()) };
+                fake_upload = true;
+                log::info!("[fake-bridge] test texture {}x{} with {} tile(s)", stream.0, stream.1, tiles.len());
+            }
+        }
+
+        // ---- show app (extension path)
+        if let (Some(b), Some(app), true) = (&bridge, args.show.as_deref(), has_content) {
+            if frame_no % 60 == 0 {
+                show.step(b, app);
+            }
+        }
+
+        // ---- stream frame? (copied into our own image so a footprint change can refilter)
+        let mut copy: Option<(InFlightCopy, import::Prepared)> = None;
+        if let Some(s) = stream_ctx.as_mut() {
+            if let Some(frame) = s.capture.take_frame() {
+                notices.clear(crate::panels::failures::CAPTURE_KEY);
+                if !s.logged_first {
+                    s.logged_first = true;
+                    log::info!("[stream] first frame: {}x{} {:?}", frame.neg.width, frame.neg.height, frame.neg.fmt);
+                }
+                match import::prepare_frame(&s.importer, &s.capture, &mut s.cache, &frame, &mut s.stats, &mut s.implicit_warned) {
+                    Ok(Some(prep)) => {
+                        let fmt = frame.neg.fmt;
+                        let ext = vk::Extent2D { width: frame.neg.width, height: frame.neg.height };
+                        if s.copy.as_ref().is_none_or(|c| c.fmt != fmt || c.img.extent != ext) {
+                            if let Some(old) = s.copy.take() {
+                                unsafe { old.img.destroy(&device) };
+                            }
+                            let img = GpuImage::new(
+                                &vkc,
+                                fmt.vk(),
+                                ext,
+                                vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_SRC,
+                            )?;
+                            downsampler.set_source(img.view, ext);
+                            s.copy = Some(StreamCopy { img, fmt });
+                        }
+                        let temp_sem = prep.2;
+                        copy = Some((InFlightCopy { frame, temp_sem }, prep));
+                    }
+                    Ok(None) => s.capture.release(&frame),
+                    Err(e) => {
+                        log::error!("[stream] frame: {e:#}");
+                        s.capture.release(&frame);
+                    }
+                }
+            }
+        }
+
+        // ---- what to draw. Home: env + lasers always, windows/panels while shown.
+        // OverGame: nothing at all while hidden.
+        let render = (visible || !over_game) && should_render && anchor.is_some();
+        // A screenshot waits for its shaders (compiled on a thread), then renders in this frame.
+        if let Some(j) = shot_job.as_mut()
+            && j.set.is_none()
+            && let Ok(r) = j.shaders.try_recv()
+        {
+            match r {
+                Ok(set) => j.set = Some(set),
+                Err(e) => {
+                    let j = shot_job.take().unwrap();
+                    finish_shot_failed(j, &e, &mut notices);
+                }
+            }
+        }
+        if shot_job.as_ref().is_some_and(|j| j.set.is_some()) && !render {
+            let j = shot_job.take().unwrap();
+            finish_shot_failed(j, "Ember is not showing anything right now", &mut notices);
+        }
+        let shot_now = render && shot_job.as_ref().is_some_and(|j| j.set.is_some());
+        let eyes_now = render && capture_req.is_some();
+        let capture_now = eyes_now || shot_now;
+        if capture_now {
+            windows.mark_all_dirty();
+            mpanels.mark_all_dirty();
+        }
+
+        // ---- footprint (swapchain scale follows the head distance, with hysteresis)
+        let stream_ext = stream_ctx.as_ref().and_then(|s| s.copy.as_ref()).map(|c| c.img.extent).or(fake_stream.as_ref().map(|f| f.img.extent));
+        let mut rescaled = false;
+        if let (Some(main), Some(ext)) = (win_panels.iter().find(|p| p.popup_of.is_none()), stream_ext) {
+            let ppt = *px_per_tan.get_or_insert_with(|| filter::px_per_tan(eye_extent.width, views[0].fov));
+            let headc = (to_vec3(views[0].pose.position) + to_vec3(views[1].pose.position)) * 0.5;
+            let dist = (headc - main.pos).dot(main.normal());
+            if main.mpp() > 0.0 {
+                rescaled = windows.footprint.update(ppt, dist, ext.width as f32 / logical.0 as f32 / main.mpp());
+            }
+        }
+        let new_pixels = copy.is_some() || fake_upload;
+        let (jobs, job_surfaces) = match stream_ext {
+            Some(ext) => windows.sync(&fact(&xrc), &vkc, &win_panels, logical, ext, new_pixels || rescaled, visible && (has_content || new_pixels))?,
+            None => (Vec::new(), Vec::new()),
+        };
+        if !jobs.is_empty() {
+            downsampler.prepare(&vkc, &jobs)?;
+        }
+
+        // ---- module panels (the ember-ui renderer submits and waits on its own)
+        let t_ui = Instant::now();
+        let redraws_before = mpanels.redraws;
+        mpanels.set_views(eye_extent, views.map(|v| v.fov));
+        mpanels.dashboard_curve = dashboard_module.filter(|_| curve_radius > 0.0).map(|id| (id, curve_radius));
+        mpanels.sync(&fact(&xrc), &vkc, &retained, &frames, &mut ui, over_game, capture_now, render && visible, now_i)?;
+        {
+            let wanted: Vec<String> = windows.icon_slots.iter().map(|s| s.icon.clone()).collect();
+            let format = windows.format;
+            windows.icons.sync(&fact(&xrc), &vkc, &mut ui, format, &wanted, capture_now)?;
+        }
+        if mpanels.redraws != redraws_before {
+            stats.w.ui_ms.push(t_ui.elapsed().as_secs_f32() * 1e3);
+        }
+
+        // ---- haptic pulses requested this frame
+        {
+            let mut due = haptics.take();
+            due.retain(|(hand, _, _)| !keyboard_input_blocked[*hand]);
+            if let Some(x) = &xrc {
+                for (h, strength, ms) in due {
+                    x.input.pulse(&x.session, h, strength, ms);
+                }
+            } else if !due.is_empty() {
+                log::debug!("[haptic] (headless) {due:?}");
+            }
+        }
+
+        // ---- record
+        let mut gpu_ms = None;
+        unsafe {
+            device.begin_command_buffer(cmd, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT))?;
+            device.cmd_reset_query_pool(cmd, query_pool, 0, TS_COUNT);
+            device.cmd_write_timestamp2(cmd, vk::PipelineStageFlags2::TOP_OF_PIPE, query_pool, 0);
+            if let (Some((c, _)), Some(s)) = (&copy, stream_ctx.as_ref()) {
+                let sc = s.copy.as_ref().unwrap();
+                s.importer.record_copy(cmd, &s.cache[&c.frame.serial].img, sc.img.image);
+                filter::copy_to_sampled(&device, cmd, sc.img.image);
+            }
+            if let (true, Some(fs)) = (fake_upload, fake_stream.as_ref()) {
+                record_upload(&device, cmd, fs);
+            }
+            if !jobs.is_empty() {
+                downsampler.record(cmd, &jobs);
+            }
+            device.cmd_write_timestamp2(cmd, vk::PipelineStageFlags2::BOTTOM_OF_PIPE, query_pool, 1);
+            if render {
+                env_color.acquire()?;
+                env_depth.acquire()?;
+                laser_color.acquire()?;
+                laser_depth.acquire()?;
+                let vps = [view_proj(&views[0]), view_proj(&views[1])];
+                let depth_barrier = |img| {
+                    image_barrier(
+                        img,
+                        vk::ImageAspectFlags::DEPTH,
+                        vk::ImageLayout::UNDEFINED,
+                        vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                        vk::PipelineStageFlags2::EARLY_FRAGMENT_TESTS | vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS,
+                        vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE,
+                    )
+                };
+                let color_barrier = |img| {
+                    image_barrier(
+                        img,
+                        vk::ImageAspectFlags::COLOR,
+                        vk::ImageLayout::UNDEFINED,
+                        vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                        vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+                        vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+                    )
+                };
+                let b = [color_barrier(env_color.image()), depth_barrier(env_depth.image()), color_barrier(laser_color.image()), depth_barrier(laser_depth.image())];
+                device.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().image_memory_barriers(&b));
+                let use_depth = xrc.as_ref().is_some_and(|x| x.use_depth);
+                let pass = |color: &Chain, depth: &Chain, store_depth: bool, f: &dyn Fn()| {
+                    let ca = [vk::RenderingAttachmentInfo::default()
+                        .image_view(color.view())
+                        .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                        .load_op(vk::AttachmentLoadOp::CLEAR)
+                        .store_op(vk::AttachmentStoreOp::STORE)
+                        .clear_value(vk::ClearValue { color: vk::ClearColorValue { float32: [0.0; 4] } })];
+                    let da = vk::RenderingAttachmentInfo::default()
+                        .image_view(depth.view())
+                        .image_layout(vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
+                        .load_op(vk::AttachmentLoadOp::CLEAR)
+                        .store_op(if store_depth { vk::AttachmentStoreOp::STORE } else { vk::AttachmentStoreOp::DONT_CARE })
+                        .clear_value(vk::ClearValue { depth_stencil: vk::ClearDepthStencilValue { depth: 1.0, stencil: 0 } });
+                    let ri = vk::RenderingInfo::default()
+                        .render_area(vk::Rect2D { offset: vk::Offset2D::default(), extent: eye_extent })
+                        .layer_count(1)
+                        .view_mask(0b11)
+                        .color_attachments(&ca)
+                        .depth_attachment(&da);
+                    device.cmd_begin_rendering(cmd, &ri);
+                    f();
+                    device.cmd_end_rendering(cmd);
+                };
+                // Projection layer 1: sky + floor (Home only; still cleared otherwise).
+                pass(&env_color, &env_depth, use_depth, &|| {
+                    if !over_game {
+                        let ev: Vec<ember_env::View> =
+                            views.iter().zip(vps).map(|(v, vp)| ember_env::View { view_proj: vp, eye: to_vec3(v.pose.position) }).collect();
+                        env.record_draw(cmd, eye_extent, &ev);
+                    }
+                });
+                device.cmd_write_timestamp2(cmd, vk::PipelineStageFlags2::BOTTOM_OF_PIPE, query_pool, 2);
+                // Projection layer 2: lasers + rings, depth-tested against window rects.
+                let mut u = FrameUniforms::default();
+                for (i, v) in views.iter().enumerate() {
+                    u.view_proj[i] = vps[i];
+                    u.cam_pos[i] = to_vec3(v.pose.position).extend(1.0);
+                }
+                lasers.update_uniforms(&u);
+                if visible {
+                    windows.occluders(shown_panels, &mut scene.occluders);
+                    borders.draw(shown_panels, &mut scene.borders);
+                    buttons.draw(shown_panels, &mut scene.buttons);
+                    mpanels.occluders(&mut scene.occluders, OCCLUDER_BEHIND);
+                }
+                let eyes = [to_vec3(views[0].pose.position), to_vec3(views[1].pose.position)];
+                pass(&laser_color, &laser_depth, false, &|| {
+                    lasers.record_occluders(cmd, eye_extent, &scene);
+                    if let (true, true, Some(o)) = (visible, anchor.is_some() && agent.is_some(), orb.as_ref()) {
+                        o.draw(cmd, eye_extent, &vps, eyes);
+                    }
+                    lasers.record_pointers(cmd, &scene);
+                });
+                device.cmd_write_timestamp2(cmd, vk::PipelineStageFlags2::BOTTOM_OF_PIPE, query_pool, 3);
+                if eyes_now {
+                    let ls = build_layers(over_game, &env_color, xrc.as_ref().filter(|x| x.use_depth).map(|_| &env_depth), &laser_color, &windows, shown_panels, &mpanels, visible, layers::eye_midpoint(&views));
+                    compositor.record(cmd, vps, &layers::for_composite(&ls))?;
+                }
+            } else {
+                device.cmd_write_timestamp2(cmd, vk::PipelineStageFlags2::BOTTOM_OF_PIPE, query_pool, 2);
+                device.cmd_write_timestamp2(cmd, vk::PipelineStageFlags2::BOTTOM_OF_PIPE, query_pool, 3);
+            }
+            device.end_command_buffer(cmd)?;
+            let cmds = [vk::CommandBufferSubmitInfo::default().command_buffer(cmd)];
+            let (waits, signals): (&[vk::SemaphoreSubmitInfo], &[vk::SemaphoreSubmitInfo]) = match &copy {
+                Some((_, p)) => (&p.0, &p.1),
+                None => (&[], &[]),
+            };
+            let submit = vk::SubmitInfo2::default().wait_semaphore_infos(waits).command_buffer_infos(&cmds).signal_semaphore_infos(signals);
+            device.queue_submit2(vkc.queue, &[submit], fence)?;
+            device.wait_for_fences(&[fence], true, u64::MAX)?;
+            device.reset_fences(&[fence])?;
+            let mut ts = [0u64; TS_COUNT as usize];
+            if device.get_query_pool_results(query_pool, 0, &mut ts, vk::QueryResultFlags::TYPE_64).is_ok() {
+                let ms = |a: usize, b: usize| ts[b].wrapping_sub(ts[a]) as f32 * vkc.timestamp_period / 1e6;
+                gpu_ms = Some(ms(0, 3));
+                stats.w.filter_ms.push(ms(0, 1));
+                if render {
+                    stats.w.env_ms.push(ms(1, 2));
+                    stats.w.lasers_ms.push(ms(2, 3));
+                }
+            }
+        }
+        // ---- screenshot: one more small submission after the frame's own, the PNG off-thread
+        if shot_now {
+            let job = shot_job.take().unwrap();
+            let set = job.set.as_ref().unwrap();
+            let (pos, rot) = (layers::eye_midpoint(&views), head.map(|h| h.1).unwrap_or_else(|| to_quat(views[0].pose.orientation)));
+            let vp = crate::screenshot::view_proj(pos, rot);
+            let go = || -> Result<Vec<u8>> {
+                let mut rig = crate::screenshot::Rig::new(&vkc, set, color_format, depth_format)?;
+                let ext = rig.extent;
+                let res = (|| -> Result<Vec<u8>> {
+                    unsafe {
+                        device.begin_command_buffer(cmd, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT))?;
+                        let mut u = FrameUniforms::default();
+                        for i in 0..2 {
+                            u.view_proj[i] = vp;
+                            u.cam_pos[i] = pos.extend(1.0);
+                        }
+                        lasers.update_uniforms(&u);
+                        rig.record_passes(
+                            &device,
+                            cmd,
+                            &|| {
+                                if !over_game {
+                                    env.record_draw(cmd, ext, &[ember_env::View { view_proj: vp, eye: pos }; 2]);
+                                }
+                            },
+                            &|| {
+                                lasers.record_occluders(cmd, ext, &scene);
+                                if let (true, true, Some(o)) = (visible, anchor.is_some() && agent.is_some(), orb.as_ref()) {
+                                    o.draw(cmd, ext, &[vp, vp], [pos, pos]);
+                                }
+                                lasers.record_pointers(cmd, &scene);
+                            },
+                        );
+                        let ls = build_layers(over_game, &rig.env_color, xrc.as_ref().filter(|x| x.use_depth).map(|_| &rig.env_depth), &rig.laser_color, &windows, shown_panels, &mpanels, visible, pos);
+                        rig.compositor.record(cmd, [vp, vp], &layers::for_composite(&ls))?;
+                        device.end_command_buffer(cmd)?;
+                        let cmds = [vk::CommandBufferSubmitInfo::default().command_buffer(cmd)];
+                        device.queue_submit2(vkc.queue, &[vk::SubmitInfo2::default().command_buffer_infos(&cmds)], fence)?;
+                        device.wait_for_fences(&[fence], true, u64::MAX)?;
+                        device.reset_fences(&[fence])?;
+                    }
+                    Ok(rig.pixels())
+                })();
+                rig.destroy(&device);
+                res
+            };
+            match go() {
+                Ok(rgba) => match crate::screenshot::pictures_dir(&|k| std::env::var(k).ok()) {
+                    Ok(pics) => {
+                        crate::screenshot::save_async(rgba, crate::screenshot::WIDTH, crate::screenshot::HEIGHT, pics, shot_tx.clone());
+                        shot_saving = Some((job.hand, job.reply));
+                    }
+                    Err(e) => finish_shot_failed(job, &e, &mut notices),
+                },
+                Err(e) => finish_shot_failed(job, &format!("{e:#}"), &mut notices),
+            }
+        }
+        while let Ok(saved) = shot_rx.try_recv() {
+            let (hand, reply) = shot_saving.take().unwrap_or((1, None));
+            let until = Instant::now() + crate::screenshot::NOTICE_FOR;
+            match saved.result {
+                Ok(path) => {
+                    log::info!("[screenshot] saved {}", path.display());
+                    notices.set_for(crate::screenshot::NOTICE_KEY, crate::screenshot::saved_notice(&saved.shown), until);
+                    let click = haptics.cfg.click;
+                    haptics.custom(hand, click.strength, click.duration_ms);
+                    haptics.sound(hand, crate::sound::Cue::Shutter);
+                    if let Some(r) = reply {
+                        r.send(Ok(path.display().to_string()));
+                    }
+                }
+                Err(e) => {
+                    log::warn!("[screenshot] failed: {e}");
+                    notices.set_for(crate::screenshot::NOTICE_KEY, crate::screenshot::failed_notice(&e), until);
+                    if let Some(r) = reply {
+                        r.send(Err(e));
+                    }
+                }
+            }
+        }
+        let cpu_ms = t_cpu.elapsed().as_secs_f32() * 1e3;
+
+        // ---- release
+        stats.w.filtered += jobs.len() as u32;
+        windows.release(&job_surfaces)?;
+        mpanels.release()?;
+        if let (Some((c, _)), Some(s)) = (copy.take(), stream_ctx.as_mut()) {
+            s.capture.release(&c.frame);
+            if let Some(sem) = c.temp_sem {
+                s.importer.destroy_semaphore(sem);
+            }
+            stats.w.copies += 1;
+            if !has_content {
+                has_content = true;
+                log::info!("first stream frame copied");
+            }
+        }
+        if fake_upload && !has_content {
+            has_content = true;
+            log::info!("[fake-bridge] test texture in place of the stream");
+        }
+        if render {
+            env_color.release()?;
+            env_depth.release()?;
+            laser_color.release()?;
+            laser_depth.release()?;
+        }
+
+        // ---- eye capture: PNGs off the frame thread
+        if eyes_now {
+            let (dir, reply) = capture_req.take().unwrap();
+            let data = compositor.readback.bytes()[..(eye_extent.width * eye_extent.height * 8) as usize].to_vec();
+            let (w, h) = (eye_extent.width, eye_extent.height);
+            std::thread::spawn(move || {
+                let half = data.len() / 2;
+                let l = dir.join("eye_left.png");
+                let r = dir.join("eye_right.png");
+                let res = std::fs::create_dir_all(&dir)
+                    .map_err(anyhow::Error::from)
+                    .and_then(|_| write_png(&l, w, h, false, &data[..half]))
+                    .and_then(|_| write_png(&r, w, h, false, &data[half..]));
+                match res {
+                    Ok(()) => {
+                        log::info!("[dev] CaptureEyes: {} and {}", l.display(), r.display());
+                        reply.send(Ok(vec![l.display().to_string(), r.display().to_string()]));
+                    }
+                    Err(e) => reply.send(Err(format!("{e:#}"))),
+                }
+            });
+        }
+
+        // ---- layers
+        if let Some(x) = &xrc {
+            if render {
+                let ls = build_layers(over_game, &env_color, x.use_depth.then_some(&env_depth), &laser_color, &windows, shown_panels, &mpanels, visible, layers::eye_midpoint(&views));
+                last_layers = ls.len();
+                layers::submit(&x.session, &x.space, time, &views, &ls)?;
+                let q = layers::quad_count(&ls);
+                if q > 0 && frame_no % 900 == 1 {
+                    log::info!("layers: {} (quads {q})", ls.len());
+                }
+            } else {
+                last_layers = 0;
+                layers::submit(&x.session, &x.space, time, &views, &[])?;
+                stats.w.hidden += 1;
+            }
+        } else {
+            last_layers = if render {
+                build_layers(over_game, &env_color, None, &laser_color, &windows, shown_panels, &mpanels, visible, layers::eye_midpoint(&views)).len()
+            } else {
+                stats.w.hidden += 1;
+                0
+            };
+        }
+
+        stats.w.frames += 1;
+        stats.w.wait_ms.push(wait_ms);
+        stats.w.cpu_ms.push(cpu_ms);
+        if let Some(g) = gpu_ms {
+            stats.w.gpu_ms.push(g);
+        }
+
+        // ---- once a second
+        if stats.due() {
+            let (received, superseded, imports_total) = stream_ctx
+                .as_ref()
+                .map(|s| (s.capture.shared.frames_received.load(Ordering::Relaxed), s.capture.shared.superseded.load(Ordering::Relaxed), s.stats.imports_total))
+                .unwrap_or_default();
+            stats.roll(Snapshot {
+                mode: if xrc.is_none() {
+                    "headless".into()
+                } else if args.no_stream {
+                    "xr-no-stream".into()
+                } else if args.fake_bridge {
+                    "fake-bridge".into()
+                } else if args.direct {
+                    "direct".into()
+                } else {
+                    "extension".into()
+                },
+                stream_received: received,
+                stream_superseded: superseded,
+                imports_total,
+                windows: win_count,
+                module_panels: retained.panels.len(),
+                dashboard_visible: visible,
+                env_mode: format!("{:?}", env.mode()),
+                layers: last_layers,
+                ui_redraws: mpanels.redraws,
+                shaders: shaders_label.clone(),
+                ..Default::default()
+            });
+            let stats_now = stats.shared.lock().unwrap().clone();
+            let mods = modules.list();
+            let panels: Vec<serde_json::Value> = retained
+                .panels
+                .iter()
+                .map(|(k, p)| serde_json::json!({ "module": k.0.0, "panel": k.1.0, "width_m": p.desc.width_m, "interactive": p.desc.interactive, "revision": p.revision }))
+                .collect();
+            let env_params = format!("{:?}", env.params());
+            let dock_items = link.as_ref().map(|l| serde_json::Value::Array(l.state().items.lock().unwrap().clone())).unwrap_or_default();
+            let title_of = |id: &str| {
+                layout_json["tiles"].as_array().into_iter().flatten().chain(layout_json["pinned"].as_array().into_iter().flatten()).find(|t| t["id"] == id).and_then(|t| t["title"].as_str().map(String::from))
+            };
+            let wins: Vec<serde_json::Value> = win_panels
+                .iter()
+                .map(|p| {
+                    serde_json::json!({ "id": p.window, "title": title_of(&p.window), "focused": layout_json["focused_id"].as_str() == Some(p.window.as_str()),
+                        "popup_of": p.popup_of, "size_m": [p.size.0, p.size.1], "source": p.source, "curved": win_curved, "shown": windows_shown })
+                })
+                .collect();
+            let env_mode = format!("{:?}", env.mode());
+            ctx.update(|c| {
+                c.t_s = now;
+                c.dashboard_visible = visible;
+                c.env_mode = env_mode;
+                c.env_params = env_params;
+                c.layout = layout_json.clone();
+                c.modules = mods;
+                c.panels = panels;
+                c.dock_items = dock_items;
+                c.windows = wins;
+                c.stats = stats_now;
+            });
+            if let (Some(b), false, true) = (&bridge, layout_checked, has_content) {
+                match b.monitor_logical_size() {
+                    Ok(Some((w, h))) => {
+                        layout_checked = true;
+                        logical = (w, h);
+                        log::info!("GetLayout: dashboard monitor logical {w}x{h}");
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        layout_checked = true;
+                        log::warn!("GetLayout failed ({e:#}); mapping with stream size / scale");
+                    }
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ teardown
+    log::info!("main loop left after {:.1} s", start.elapsed().as_secs_f32());
+    if let (Some(_), Some(tx)) = (pressed_by.take(), &pointer_tx) {
+        let _ = tx.send(InputCmd::Button(1, false));
+    }
+    if let (Some(_), Some(tx)) = (right_down_by.take(), &pointer_tx) {
+        let _ = tx.send(InputCmd::Button(3, false));
+    }
+    let mut acts = Vec::new();
+    for g in &mut gestures {
+        g.cancel(&mut acts);
+    }
+    if !acts.is_empty() {
+        if let Some(v) = voice.as_mut() {
+            v.cancel();
+        }
+    }
+    if let Some(o) = orb.as_mut() {
+        o.end_grab();
+    }
+    drop(agent.take()); // kills the child process
+    drop(voice.take());
+    if let Err(e) = settings.save() {
+        log::warn!("[settings] {e:#}");
+    }
+    audio.shutdown(); // the desktop's audio defaults come back (also on Drop for early exits)
+    if let Some(p) = playspace.as_mut() {
+        if let Some(t) = p.end_grab() {
+            p.save(t);
+        }
+    }
+    if let Some(w) = block_worker.as_mut() {
+        w.shutdown(); // unblocks the game
+    }
+    drop(playspace);
+    drop(pointer_tx);
+    drop(cmd_tx);
+    if let Some((_, reply)) = capture_req.take() {
+        reply.send(Err("shutting down".into()));
+    }
+    // Close the dashboard first: the extension restores windows to the desktop while the
+    // virtual monitor still exists, then stops the stream; only then stop our consumer.
+    drop(dash);
+    if let Some(s) = stream_ctx.as_mut() {
+        s.capture.stop();
+    }
+    unsafe {
+        device.device_wait_idle()?;
+        if let Some(mut s) = stream_ctx.take() {
+            for (_, c) in s.cache.drain() {
+                import::drop_cached(&s.importer, c);
+            }
+            if let Some(c) = s.copy.take() {
+                c.img.destroy(&device);
+            }
+        }
+        drop(orb.take());
+        drop(env);
+        drop(lasers);
+        drop(downsampler);
+        drop(ui);
+        if let Some(fs) = fake_stream.take() {
+            fs.img.destroy(&device);
+            fs.staging.destroy(&device);
+        }
+        drop(compositor);
+        windows.destroy(&device);
+        mpanels.destroy(&device);
+        for c in [env_color, env_depth, laser_color, laser_depth] {
+            c.destroy(&device);
+        }
+        device.destroy_query_pool(query_pool, None);
+        device.destroy_fence(fence, None);
+        device.destroy_command_pool(cmd_pool, None);
+    }
+    if let Some(x) = xrc.take() {
+        drop(x);
+        log::info!("XR session destroyed");
+    }
+    unsafe { vkc.destroy() };
+    Ok(())
+}
+
+fn fact(x: &Option<XrCtx>) -> Factory<'_> {
+    match x {
+        Some(x) => Factory::Xr(&x.session),
+        None => Factory::Local,
+    }
+}
+
+/// Starts a screenshot: compiles the (few) shaders of its offscreen compositor on a thread, so the
+/// frame thread does not stall; the render follows in the first frame after they are ready. Refused
+/// (and `reply` answered) while another one is pending.
+fn start_screenshot(
+    job: &mut Option<crate::screenshot::Job>,
+    saving: bool,
+    hand: usize,
+    reply: Option<dev::ReplyTx<Result<String, String>>>,
+    shader_dir: Option<PathBuf>,
+) -> Result<(), String> {
+    if job.is_some() || saving {
+        let e = "a screenshot is already in progress".to_string();
+        if let Some(r) = reply {
+            r.send(Err(e.clone()));
+        }
+        return Err(e);
+    }
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(Ok(shaders::compile_startup(shader_dir.as_deref()).0));
+    });
+    *job = Some(crate::screenshot::Job { hand, reply, shaders: rx, set: None });
+    Ok(())
+}
+
+fn finish_shot_failed(job: crate::screenshot::Job, reason: &str, notices: &mut crate::panels::notice::Notices) {
+    log::warn!("[screenshot] failed: {reason}");
+    notices.set_for(crate::screenshot::NOTICE_KEY, crate::screenshot::failed_notice(reason), Instant::now() + crate::screenshot::NOTICE_FOR);
+    if let Some(r) = job.reply {
+        r.send(Err(reason.to_string()));
+    }
+}
+
+/// Back to front: env (Home), window quads, module panels, lasers.
+#[allow(clippy::too_many_arguments)]
+fn build_layers<'a>(
+    over_game: bool,
+    env_color: &'a Chain,
+    env_depth: Option<&'a Chain>,
+    laser_color: &'a Chain,
+    windows: &'a Windows,
+    win_panels: &'a [WinPanel],
+    mpanels: &'a ModulePanels,
+    visible: bool,
+    head: Vec3,
+) -> Vec<Layer<'a>> {
+    let mut ls = Vec::new();
+    if !over_game {
+        ls.push(Layer::Projection { color: env_color, depth: env_depth, blend: false });
+    }
+    if visible {
+        windows.layers(win_panels, &mut ls);
+        mpanels.layers(&mut ls);
+        layers::sort_back_to_front(&mut ls, head);
+    }
+    ls.push(Layer::Projection { color: laser_color, depth: None, blend: true });
+    ls
+}
+
+/// `--headless`: a fixed head at 1.6 m looking down -z, 64 mm IPD, 90 deg FOV.
+fn headless_views() -> [xr::View; 2] {
+    let a = std::f32::consts::FRAC_PI_4;
+    let fov = xr::Fovf { angle_left: -a, angle_right: a, angle_up: a, angle_down: -a };
+    [-0.032f32, 0.032].map(|x| xr::View { pose: crate::xr::math::to_posef(Vec3::new(x, 1.6, 0.0), Quat::IDENTITY), fov })
+}
+
+/// Instance + system + actions (before the Vulkan device exists).
+pub struct PartialXr {
+    instance: xr::Instance,
+    input: Input,
+    use_depth: bool,
+    use_cylinder: bool,
+}
+
+/// The dmabuf importer and the modifiers it accepts per pixel format.
+fn stream_importer(vkc: &VkContext, args: &Args) -> (Importer, HashMap<PixFmt, Vec<ModifierInfo>>) {
+    if !vkc.dmabuf_ok {
+        log::warn!("[stream] the device lacks the dmabuf import extensions; the stream will fail");
+    }
+    let importer = Importer::new(vkc);
+    let mut mods = HashMap::new();
+    for f in PixFmt::ALL {
+        mods.insert(f, importer.importable_modifiers(f.vk(), args.size));
+    }
+    (importer, mods)
+}
+
+fn start_stream(args: &Args, importer: Importer, mods: HashMap<PixFmt, Vec<ModifierInfo>>, node_id: u32) -> Result<StreamCtx> {
+    let capture = Capture::start(node_id, args.size, mods, importer.opaque_fd_timeline_ok)?;
+    Ok(StreamCtx { importer, capture, cache: Cache::new(), copy: None, stats: ImportStats::default(), implicit_warned: false, logged_first: false })
+}
+
+fn create_xr_parts(args: &Args) -> Result<(PartialXr, xr::SystemId)> {
+    let entry = unsafe { xr::Entry::load()? };
+    let ext_list = info::runtime_extensions(&entry)?;
+    let has_ext = |n: &str| ext_list.iter().any(|(e, _)| e == n);
+    let available = entry.enumerate_extensions()?;
+    if !available.khr_vulkan_enable2 || !available.extx_overlay {
+        bail!("runtime lacks XR_KHR_vulkan_enable2 or XR_EXTX_overlay");
+    }
+    let mut required = xr::ExtensionSet::default();
+    required.khr_vulkan_enable2 = true;
+    required.extx_overlay = true;
+    required.khr_composition_layer_depth = available.khr_composition_layer_depth;
+    required.khr_composition_layer_cylinder = available.khr_composition_layer_cylinder;
+    required.khr_generic_controller = available.khr_generic_controller;
+    let system_buttons = args.system_buttons_ext && has_ext("XR_MNDX_system_buttons");
+    if system_buttons {
+        required.other.push(b"XR_MNDX_system_buttons\0".to_vec());
+    }
+    log::info!(
+        "extensions: depth={} cylinder={} generic_controller={} XR_MNDX_system_buttons={system_buttons}",
+        required.khr_composition_layer_depth,
+        required.khr_composition_layer_cylinder,
+        required.khr_generic_controller
+    );
+    let instance = instance::create_instance(&entry, &required)?;
+    let system = instance::wait_for_system(&instance)?;
+    info::print_system(&instance, system)?;
+    let input = Input::new(&instance)?;
+    Ok((PartialXr { instance, input, use_depth: required.khr_composition_layer_depth, use_cylinder: required.khr_composition_layer_cylinder }, system))
+}
+
+fn attach_session(p: PartialXr, system: xr::SystemId, vkc: &VkContext) -> Result<XrCtx> {
+    let (session, waiter, stream) = instance::create_overlay_session(&p.instance, system, vkc)?;
+    let mut input = p.input;
+    input.attach(&session)?;
+    let spaces = session.enumerate_reference_spaces()?;
+    let (ty, y) = if spaces.contains(&xr::ReferenceSpaceType::STAGE) {
+        (xr::ReferenceSpaceType::STAGE, 0.0)
+    } else if spaces.contains(&xr::ReferenceSpaceType::LOCAL_FLOOR) {
+        (xr::ReferenceSpaceType::LOCAL_FLOOR, 0.0)
+    } else {
+        (xr::ReferenceSpaceType::LOCAL, -1.6)
+    };
+    log::info!("reference space {ty:?}");
+    let space = session.create_reference_space(ty, crate::xr::math::to_posef(Vec3::new(0.0, y, 0.0), Quat::IDENTITY))?;
+    let view_space = session.create_reference_space(xr::ReferenceSpaceType::VIEW, xr::Posef::IDENTITY)?;
+    Ok(XrCtx { instance: p.instance, session, waiter, stream, space, view_space, input, use_depth: p.use_depth, use_cylinder: p.use_cylinder })
+}
+
+/// The `--fake-bridge` stream: the test texture and its upload buffer.
+struct FakeStream {
+    img: GpuImage,
+    staging: HostBuffer,
+    generation: u64,
+}
+
+/// Staging buffer -> image, left in SHADER_READ_ONLY for the window filter.
+unsafe fn record_upload(d: &ash::Device, cmd: vk::CommandBuffer, fs: &FakeStream) {
+    let r = range(vk::ImageAspectFlags::COLOR, 1);
+    let to_dst = [vk::ImageMemoryBarrier2::default()
+        .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
+        .src_access_mask(vk::AccessFlags2::MEMORY_READ)
+        .dst_stage_mask(vk::PipelineStageFlags2::COPY)
+        .dst_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+        .old_layout(vk::ImageLayout::UNDEFINED)
+        .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+        .image(fs.img.image)
+        .subresource_range(r)];
+    let to_read = [vk::ImageMemoryBarrier2::default()
+        .src_stage_mask(vk::PipelineStageFlags2::COPY)
+        .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+        .dst_stage_mask(vk::PipelineStageFlags2::FRAGMENT_SHADER)
+        .dst_access_mask(vk::AccessFlags2::SHADER_SAMPLED_READ)
+        .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+        .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+        .image(fs.img.image)
+        .subresource_range(r)];
+    unsafe {
+        d.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().image_memory_barriers(&to_dst));
+        d.cmd_copy_buffer_to_image(
+            cmd,
+            fs.staging.buffer,
+            fs.img.image,
+            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+            &[vk::BufferImageCopy {
+                image_subresource: vk::ImageSubresourceLayers { aspect_mask: vk::ImageAspectFlags::COLOR, mip_level: 0, base_array_layer: 0, layer_count: 1 },
+                image_extent: vk::Extent3D { width: fs.img.extent.width, height: fs.img.extent.height, depth: 1 },
+                ..Default::default()
+            }],
+        );
+        d.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().image_memory_barriers(&to_read));
+    }
+}
+
+/// The window placement used while no module provides one: ember-layout on the extension's
+/// layout, or the whole monitor in `--direct`.
+fn built_in_layout(link: Option<&Link>, args: &Args, logical: (f64, f64)) -> WindowLayout {
+    match link {
+        Some(l) => {
+            let v = l.state().layout.lock().unwrap().clone();
+            match serde_json::from_value::<ember_layout::ExtLayout>(v) {
+                Ok(ext) => placement::default_layout(&ext, args.distance, true),
+                Err(_) => WindowLayout::default(),
+            }
+        }
+        None if args.direct => placement::whole_monitor(logical, args.corner_radius),
+        None => WindowLayout::default(),
+    }
+}
+
+/// The theme TOML (empty = ember-ui's built-in theme).
+fn read_theme(path: &std::path::Path) -> String {
+    std::fs::read_to_string(path).unwrap_or_else(|e| {
+        log::warn!("[ui] theme {}: {e}; using the built-in theme", path.display());
+        String::new()
+    })
+}
+
+fn dashboard_curve_radius(theme_text: &str, supported: bool) -> f32 {
+    if !supported {
+        return 0.0;
+    }
+    let theme = ember_ui::Theme::default().parse_over(theme_text).unwrap_or_default();
+    let radius = theme.dim("dashboard.curve_radius_m");
+    if radius > 0.0 { radius.clamp(2.0, 100.0) } else { 0.0 }
+}
+
+/// How long a one-shot failure notice stays up.
+const NOTICE_SECS: Duration = Duration::from_secs(10);
+
+/// Voice settings from the command line; `None` when voice is off or the model is missing.
+fn make_voice(args: &Args, size: ember_voice::models::ModelSize) -> Option<VoiceCtl> {
+    if args.fake_voice {
+        log::info!("[voice] --fake-voice: scripted recogniser");
+        return Some(VoiceCtl::fake("make the sky a bit dimmer please"));
+    }
+    if !args.voice {
+        return None;
+    }
+    voice_config(args, size).map(VoiceCtl::new)
+}
+
+/// The speech models to load now: `--voice-model`, else the file for `size` (or another known
+/// size that is installed). With no main model at all, the English live-text model alone
+/// serves as the main one, so dictation can start while the main model downloads. `None`: no
+/// model file to load.
+fn voice_config(args: &Args, size: ember_voice::models::ModelSize) -> Option<ember_voice::VoiceConfig> {
+    let dir = ember_voice::models_dir();
+    let mut cfg = ember_voice::VoiceConfig::default();
+    cfg.model_path = args.voice_model.clone().unwrap_or_else(|| ember_voice::models::resolve_main_model(&dir, size));
+    match &args.voice_partial_model {
+        Some(p) => cfg.partial_model = p.clone(),
+        None => {
+            if cfg.partial_model.as_ref().is_some_and(|p| !p.is_file()) {
+                log::warn!("[voice] partial model missing; partials use the main model");
+                cfg.partial_model = None;
+            }
+        }
+    }
+    if let Some(s) = &args.voice_source {
+        cfg.source = Some(s.clone());
+    }
+    if args.voice_cpu {
+        cfg.device = ember_voice::Device::Cpu;
+    }
+    cfg.language = args.voice_lang.clone();
+    if !cfg.model_path.is_file() {
+        match cfg.partial_model.take().filter(|p| p.is_file() && args.voice_model.is_none()) {
+            Some(p) => {
+                log::warn!("[voice] no main model in {}: dictation runs on {} (English only) for now", dir.display(), p.display());
+                cfg.model_path = p;
+            }
+            None => {
+                log::error!("[voice] model {} not found: voice is OFF (Ember offers to download it, see the README)", cfg.model_path.display());
+                return None;
+            }
+        }
+    }
+    Some(cfg)
+}
+
+/// Where a voice gesture's text will go: the window id to focus (a popup's parent) and the
+/// widget label ("Files — ~/Documents", "Calculator", a Ember element, ...).
+fn describe_target(
+    t: Target,
+    link: Option<&Link>,
+    layout: &serde_json::Value,
+    panels: &[WinPanel],
+    all: &[WinPanel],
+    modules: &HashMap<u32, String>,
+    element: &dyn Fn(Key, (f32, f32)) -> Option<String>,
+) -> (Option<String>, String) {
+    match t {
+        Target::Window { x, y } => {
+            let Some(i) = placement::panel_at_px(panels, (x, y)) else { return (None, "Nothing under the laser".into()) };
+            let id = all[i].popup_of.clone().unwrap_or_else(|| all[i].window.clone());
+            let item = link.and_then(|l| l.state().items.lock().unwrap().iter().find(|it| it["id"].as_str() == Some(id.as_str())).cloned());
+            let name = item.as_ref().and_then(|it| it["name"].as_str()).unwrap_or("");
+            let title = layout["tiles"].as_array().into_iter().flatten().chain(layout["pinned"].as_array().into_iter().flatten()).find(|w| w["id"].as_str() == Some(id.as_str())).and_then(|w| w["title"].as_str()).or_else(|| item.as_ref().and_then(|it| it["title"].as_str())).unwrap_or("");
+            let label = match (name.is_empty(), title.is_empty()) {
+                (false, false) if title.starts_with(name) || name == title => title.to_string(),
+                (false, false) => format!("{name} — {title}"),
+                (false, true) => name.to_string(),
+                (true, false) => title.to_string(),
+                _ => id.clone(),
+            };
+            (Some(id), label)
+        }
+        Target::Panel { module, panel, x, y } => {
+            let name = modules.get(&module).cloned().unwrap_or_default();
+            let label = element((ember_proto::ModuleId(module), ember_proto::PanelId(panel)), (x, y)).unwrap_or(name);
+            (None, label)
+        }
+        Target::Nothing => (None, "Nothing under the laser".into()),
+    }
+}
+
+/// The agent module's view of an agent that is turned off (no bubbles, idle).
+const AGENT_OFF_JSON: &str = r#"{"state":"idle","busy":false,"pending_approval":false,"bubbles":[]}"#;
+
+/// The agent (its process starts on the first request).
+fn make_agent(args: &Args) -> Agent {
+    let a = Agent::new(AgentCfg {
+        fake: args.fake_agent.then(|| args.agent_script.clone()),
+        backend: args.agent_backend,
+        effort: args.agent_effort.clone(),
+        binary: match args.agent_backend { crate::agent::Backend::Codex => args.codex.clone(), crate::agent::Backend::Claude => args.claude.clone() },
+        cwd: args.agent_cwd.clone(),
+        allowed_tools: args.agent_allow.clone(),
+        model: args.agent_model.clone(),
+    });
+    log::info!("[agent] {}", if args.fake_agent { format!("fake: replaying {}", args.agent_script.display()) } else { format!("{:?} headless on the first voice request", args.agent_backend) });
+    a
+}
+
+/// The capability a `CommandKind::Host` call needs: its namespace (`audio.set_volume` -> "audio").
+fn host_capability(name: &str) -> Capability {
+    Capability::Other(name.split('.').next().unwrap_or_default().into())
+}
+
+/// `CommandKind::Host` calls from modules.
+fn host_call(name: &str, args_json: &str, agent: Option<&mut Agent>) -> Result<String, String> {
+    let a = agent.ok_or("the agent is off")?;
+    match name {
+        "agent.stop" => {
+            a.stop();
+            Ok(String::new())
+        }
+        "agent.approve" => {
+            let v: serde_json::Value = serde_json::from_str(args_json).map_err(|e| e.to_string())?;
+            let id = v["id"].as_str().ok_or("missing id")?;
+            a.answer(id, v["allow"].as_bool().unwrap_or(false));
+            Ok(String::new())
+        }
+        _ => Err(format!("unknown host call {name}")),
+    }
+}
+
+/// `emberctl voice ...` (see dev/mod.rs).
+#[allow(clippy::too_many_arguments)]
+fn dev_voice(
+    action: &str,
+    arg: &str,
+    actions: &mut Vec<(usize, Action)>,
+    voice: &mut Option<VoiceCtl>,
+    agent: &mut Option<Agent>,
+    ctx: &Recorder,
+    haptics: &Haptics,
+    orb: Option<&OrbHost>,
+) -> Result<String, String> {
+    match action {
+        "dictate-start" => actions.push((1, Action::DictateStart)),
+        "dictate-stop" => actions.push((1, Action::DictateStop)),
+        "agent-start" => actions.push((1, Action::AgentStart)),
+        "agent-stop" => actions.push((1, Action::AgentStop)),
+        "cancel" => voice.as_mut().ok_or("voice is off")?.cancel(),
+        "stop" => agent.as_mut().ok_or("the agent is off")?.stop(),
+        "phrase" => voice.as_mut().ok_or("voice is off")?.set_fake_phrase(arg),
+        "say" => {
+            let snap = ctx.snapshot("emberctl say");
+            agent.as_mut().ok_or("the agent is off")?.send(arg, &ctx.compact_snapshot(snap).unwrap_or_default());
+        }
+        "approve" | "deny" => {
+            let a = agent.as_mut().ok_or("the agent is off")?;
+            let id = if arg.is_empty() || arg == "any" {
+                a.bubbles.iter().find(|b| b.kind == crate::agent::BubbleKind::Approval && b.resolved.is_none()).and_then(|b| b.request_id.clone()).ok_or("no pending approval")?
+            } else {
+                arg.to_string()
+            };
+            a.answer(&id, action == "approve");
+        }
+        "state" => {}
+        other => return Err(format!("unknown voice action {other:?}")),
+    }
+    Ok(serde_json::json!({
+        "voice": voice.as_ref().map(|v| serde_json::json!({ "phase": v.phase_name(), "ready": v.ready, "recording": v.active(), "fake": v.is_fake() })),
+        "agent": agent.as_ref().map(|a| a.to_json()),
+        "orb": orb.map(|o| serde_json::json!({ "offset": [o.offset.x, o.offset.y, o.offset.z], "state": o.last_state })),
+        "haptics_requested": haptics.requested,
+        "sounds_requested": haptics.sound.requested,
+    })
+    .to_string())
+}
+
+/// Unix seconds and the local UTC offset.
+fn wall_clock() -> (i64, i32) {
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    let tt = t as libc::time_t;
+    let off = if unsafe { libc::localtime_r(&tt, &mut tm) }.is_null() { 0 } else { tm.tm_gmtoff as i32 };
+    (t, off)
+}
+
+/// `--aim-at` / `emberctl aim` targets.
+#[derive(Debug, PartialEq)]
+enum Aim {
+    Dock(f32, f32),
+    /// Panel P of the dock's module (the keyboard button is 2, the keyboard 3).
+    Panel(u32, f32, f32),
+    Win(usize, f64, f64),
+}
+
+fn parse_aim(t: &str) -> Result<Aim, String> {
+    let bad = || format!("bad aim target {t:?} (dock:X,Y | panel:P,X,Y | win:N,X,Y | default)");
+    let (kind, rest) = t.split_once(':').ok_or_else(bad)?;
+    let n: Vec<f64> = rest.split(',').map(|v| v.trim().parse::<f64>()).collect::<Result<_, _>>().map_err(|_| bad())?;
+    match (kind, n.as_slice()) {
+        ("dock", [x, y]) => Ok(Aim::Dock(*x as f32, *y as f32)),
+        ("panel", [p, x, y]) if *p >= 0.0 => Ok(Aim::Panel(*p as u32, *x as f32, *y as f32)),
+        ("win", [i, x, y]) if *i >= 0.0 => Ok(Aim::Win(*i as usize, *x, *y)),
+        _ => Err(bad()),
+    }
+}
+
+/// `ResizeWindow(id, w, h)` on the command worker, fire and forget.
+fn send_resize(cmd_tx: Option<&mpsc::Sender<CommandReq>>, window: &str, w: i32, h: i32) {
+    let Some(tx) = cmd_tx else {
+        log::warn!("[resize] no GNOME extension: cannot resize {window}");
+        return;
+    };
+    let args_json = serde_json::json!([window, w, h]).to_string();
+    log::info!("[resize] ResizeWindow({args_json})");
+    let _ = tx.send(CommandReq { module: ember_proto::ModuleId(u32::MAX), id: ember_proto::CommandId(0), method: "ResizeWindow".into(), args_json });
+}
+
+/// A bridge command from the host itself (window buttons): predicts its layout change, then
+/// sends it on the command worker (fire and forget, in order).
+fn send_bridge(cmd_tx: Option<&mpsc::Sender<CommandReq>>, stage: &mut Stage, now: f64, method: &'static str, args_json: &str) {
+    let Some(tx) = cmd_tx else {
+        log::warn!("[buttons] no GNOME extension: cannot send {method}");
+        return;
+    };
+    log::info!("[buttons] {method}({args_json})");
+    stage.note_command(now, method, args_json);
+    let _ = tx.send(CommandReq { module: ember_proto::ModuleId(u32::MAX), id: ember_proto::CommandId(0), method: method.into(), args_json: args_json.to_owned() });
+}
+
+/// Carries out what the window grip gestures ask for: `SetPin` on the extension (in order, on
+/// the command worker; the result goes nowhere) and haptic cues.
+fn window_grab_actions(acts: Vec<window_grab::Action>, cmd_tx: Option<&mpsc::Sender<CommandReq>>, haptics: &mut Haptics, stage: &mut Stage, now: f64) {
+    for a in acts {
+        match a {
+            window_grab::Action::SetPin { window, mode } => match cmd_tx {
+                Some(tx) => {
+                    let args_json = serde_json::json!([window, mode]).to_string();
+                    log::info!("[window-grab] SetPin({args_json})");
+                    stage.note_command(now, "SetPin", &args_json);
+                    let _ = tx.send(CommandReq { module: ember_proto::ModuleId(u32::MAX), id: ember_proto::CommandId(0), method: "SetPin".into(), args_json });
+                }
+                None => log::warn!("[window-grab] no GNOME extension: cannot pin {window} ({mode:?})"),
+            },
+            window_grab::Action::Hover(h) => haptics.pulse(h, Haptic::Hover),
+            window_grab::Action::Click(h) => haptics.pulse(h, Haptic::Click),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn aim_targets() {
+        assert_eq!(parse_aim("dock:120,50"), Ok(Aim::Dock(120.0, 50.0)));
+        assert_eq!(parse_aim("win:1,500.5,300"), Ok(Aim::Win(1, 500.5, 300.0)));
+        assert!(parse_aim("win:1,2").is_err() && parse_aim("x").is_err());
+    }
+
+    #[test]
+    fn clock_is_sane() {
+        let (t, off) = wall_clock();
+        assert!(t > 1_700_000_000 && off.abs() <= 14 * 3600);
+    }
+}

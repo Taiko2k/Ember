@@ -1,0 +1,22 @@
+# Build output (also holds test captures and agent logs: never commit it)
+target/
+# Empty folders some sandboxed tools create
+/.agents/
+/.aws/
+/.codex/
+# Logs and editor leftovers
+*.log
+*.swp
+*~
+# Test captures (may show the desktop): keep them out of the repo
+captures/
+# Local planning notes (design concept, to-do list, test checklist): not shared
+/CONCEPT/
+/TODO.md
+/TEST-NOW.md
+# Frames the pw-dmabuf spike writes when it runs
+/spikes/pw-dmabuf/*.png
+# Generated preview renders (orb-preview, env-preview): regenerate locally
+/crates/ember-orb/preview/
+/crates/ember-env/preview/
+/crates/ember-ui/preview/

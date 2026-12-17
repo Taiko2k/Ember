@@ -1,0 +1,165 @@
+//! The extension's layout report (`LayoutChanged` / `GetLayout`, see CONCEPT/DBUS.md), as serde types.
+//!
+//! Everything here is *input*: the GNOME extension already tiled the windows on the
+//! virtual monitor. This crate never moves a window on the monitor; it only places the
+//! reported rectangles in 3D.
+
+use crate::geom::Rect;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ExtMonitor {
+    #[serde(default)]
+    pub connector: String,
+    #[serde(default)]
+    pub x: i32,
+    #[serde(default)]
+    pub y: i32,
+    pub width: f32,
+    pub height: f32,
+    #[serde(default = "one")]
+    pub scale: f32,
+}
+
+fn one() -> f32 {
+    1.0
+}
+fn three() -> u32 {
+    3
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ExtLimits {
+    pub min: [f32; 2],
+    pub max: [f32; 2],
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ExtTile {
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    #[serde(default)]
+    pub limits: Option<ExtLimits>,
+}
+
+impl ExtTile {
+    pub fn rect(&self) -> Rect {
+        Rect::new(self.x, self.y, self.width, self.height)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ExtPopup {
+    pub id: String,
+    #[serde(default)]
+    pub parent: Option<String>,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl ExtPopup {
+    pub fn rect(&self) -> Rect {
+        Rect::new(self.x, self.y, self.width, self.height)
+    }
+}
+
+/// Where a pinned window lives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PinMode {
+    Left,
+    Right,
+    Detached,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ExtPinned {
+    pub id: String,
+    pub mode: PinMode,
+    /// Also a tile in the row (docked copies stay tiles; detached windows do not).
+    #[serde(default)]
+    pub tile: bool,
+    #[serde(default)]
+    pub title: String,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    #[serde(default)]
+    pub limits: Option<ExtLimits>,
+}
+
+impl ExtPinned {
+    pub fn rect(&self) -> Rect {
+        Rect::new(self.x, self.y, self.width, self.height)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ExtLayout {
+    #[serde(default)]
+    pub open: bool,
+    #[serde(default)]
+    pub view_open: bool,
+    #[serde(default = "three")]
+    pub window_mode: u32,
+    #[serde(default)]
+    pub ready: bool,
+    #[serde(default)]
+    pub node_id: Option<u32>,
+    #[serde(default)]
+    pub monitor: Option<ExtMonitor>,
+    #[serde(default)]
+    pub desired_width_px: Option<u32>,
+    #[serde(default)]
+    pub desired_height_px: Option<u32>,
+    #[serde(default)]
+    pub row_height: f32,
+    #[serde(default)]
+    pub tiles: Vec<ExtTile>,
+    #[serde(default)]
+    pub popups: Vec<ExtPopup>,
+    #[serde(default)]
+    pub pinned: Vec<ExtPinned>,
+}
+
+impl Default for ExtLayout {
+    fn default() -> Self {
+        Self {
+            open: false,
+            view_open: false,
+            window_mode: 3,
+            ready: false,
+            node_id: None,
+            monitor: None,
+            desired_width_px: None,
+            desired_height_px: None,
+            row_height: 0.0,
+            tiles: vec![],
+            popups: vec![],
+            pinned: vec![],
+        }
+    }
+}
+
+impl ExtLayout {
+    /// Limits for any window id (tile or pinned entry).
+    pub fn limits_of(&self, id: &str) -> Option<ExtLimits> {
+        self.tiles
+            .iter()
+            .find(|t| t.id == id)
+            .and_then(|t| t.limits)
+            .or_else(|| self.pinned.iter().find(|p| p.id == id).and_then(|p| p.limits))
+    }
+    /// GNOME scale of the monitor (1 if unknown).
+    pub fn scale(&self) -> f32 {
+        self.monitor.as_ref().map(|m| m.scale).filter(|s| *s > 0.0).unwrap_or(1.0)
+    }
+}
