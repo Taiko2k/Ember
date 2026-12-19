@@ -1460,6 +1460,23 @@ impl Renderer {
                         out.push(i);
                     }
                 }
+                Primitive::InputRegion(_) => {}
+                Primitive::Line { from, to, width, color } => {
+                    if !from.iter().chain(to).all(|v| v.is_finite()) || !width.is_finite() || *width <= 0.0 {
+                        continue;
+                    }
+                    let p = from.map(|v| v * s);
+                    let q = to.map(|v| v * s);
+                    let radius = width * s * 0.5;
+                    let mut i = Inst::new(5.0);
+                    let b = [p[0].min(q[0]), p[1].min(q[1]), (p[0] - q[0]).abs(), (p[1] - q[1]).abs()];
+                    i.quad_around(b, radius + 1.0, clip);
+                    i.set_clip(clip_id);
+                    i.set4(6, [p[0], p[1], q[0], q[1]]);
+                    i.set4(8, lin(*color));
+                    i.set4(13, [radius, 0.0, 0.0, 0.0]);
+                    out.push(i);
+                }
                 Primitive::Glass { rect, params } => {
                     let b = [rect.x * s, rect.y * s, rect.w * s, rect.h * s];
                     if rect.w <= 0.0 || rect.h <= 0.0 {

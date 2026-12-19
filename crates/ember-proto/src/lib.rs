@@ -361,7 +361,8 @@ pub struct PanelDesc {
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
 pub enum Placement {
     /// Relative to the dashboard anchor (PLAN 6.4: 1.2 m in front of the head at open, yaw
-    /// only): x right, y up, z towards the user, metres. Moves with the anchor.
+    /// only): x right, y up, z towards the user, metres. Dashboard module panels use the
+    /// dashboard's curved coordinates when its runtime supports cylinder layers.
     Anchor(Pose),
     /// Fixed in stage space.
     Stage(Pose),
@@ -369,6 +370,8 @@ pub enum Placement {
     Hand(Hand, Pose),
     /// Relative to the head (HUDs); use sparingly.
     Head(Pose),
+    /// A flat panel that moves with the anchor, such as the movable keyboard.
+    AnchorFlat(Pose),
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

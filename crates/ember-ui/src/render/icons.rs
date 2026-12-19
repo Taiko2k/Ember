@@ -87,11 +87,20 @@ fn body(id: &str) -> Option<&'static str> {
         "icon:desktop" => {
             "<rect x='3' y='4' width='18' height='12.5' rx='2' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/><path d='M12 16.5V20M8 20h8' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/>"
         }
+        "icon:hide-all" => {
+            "<path d='M12 3v10M8 9l4 4 4-4M4 17h16v3H4z' fill='none' stroke='#fff' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/>"
+        }
+        "icon:rail-settings" => {
+            "<path d='M11 2h2l1 3 2 1 3-1 1.5 2.5-2 2.5v2l2 2.5L19 17l-3-1-2 1-1 3h-2l-1-3-2-1-3 1-1.5-2.5 2-2.5v-2l-2-2.5L5 5l3 1 2-1z' fill='none' stroke='#fff' stroke-width='1.5' stroke-linejoin='round'/><circle cx='12' cy='11' r='3' fill='none' stroke='#fff' stroke-width='1.5'/>"
+        }
         "icon:windows" => {
             "<rect x='3.5' y='8.5' width='12' height='11' rx='2' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/><path d='M8.5 8.5V6.5a2 2 0 012-2h8a2 2 0 012 2v8a2 2 0 01-2 2h-3' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/>"
         }
         "icon:grid" => {
             "<rect x='4' y='4' width='6.5' height='6.5' rx='1.6' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/><rect x='13.5' y='4' width='6.5' height='6.5' rx='1.6' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/><rect x='4' y='13.5' width='6.5' height='6.5' rx='1.6' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/><rect x='13.5' y='13.5' width='6.5' height='6.5' rx='1.6' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/>"
+        }
+        "icon:stereo-pair" => {
+            "<rect x='5' y='11' width='14' height='10' rx='2' fill='none' stroke='#fff' stroke-width='2'/><path d='M8 11V8a4 4 0 0 1 8 0v3' fill='none' stroke='#fff' stroke-width='2'/>"
         }
         "icon:patchbay" => {
             "<rect x='3' y='4' width='5.5' height='4.5' rx='1' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/><rect x='3' y='15.5' width='5.5' height='4.5' rx='1' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/><rect x='15.5' y='9.75' width='5.5' height='4.5' rx='1' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/><path d='M8.5 6.25h2.5a2 2 0 012 2v3.75h2.5M8.5 17.75h2.5a2 2 0 002-2V12' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/>"

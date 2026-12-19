@@ -161,8 +161,8 @@ pub fn slid_out(start: Vec3, now: Vec3, normal: Vec3) -> bool {
     (d - normal * d.dot(normal)).length() >= SLIDE_OUT
 }
 
-/// Gap between the last tile and the side slot (m, about 16 logical px).
-pub const SIDE_SLOT_GAP: f32 = 0.014;
+/// Gap between neighbouring slots (m), including clearance for the corner grip.
+pub const SIDE_SLOT_GAP: f32 = 0.060;
 
 /// The empty side slot right of the row's rightmost tile (FEATURES 2.12a): same size and
 /// orientation, one tile width plus a gap to the right.

@@ -1,5 +1,4 @@
-//! Persistence for the dashboard's window-scale control. The app routes settings commands
-//! here after checking the module name and Settings capability.
+//! Persistence for the dashboard's VR window size and GNOME UI scale.
 
 use std::io::{ErrorKind, Write};
 use std::path::PathBuf;
@@ -10,13 +9,13 @@ use ember_proto::Event;
 
 pub const WINDOW_SCALE_KEY: &str = "ember_window_scale";
 
-fn path() -> Result<PathBuf> {
+fn path(name: &str) -> Result<PathBuf> {
     let config = std::env::var_os("XDG_CONFIG_HOME")
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
         .context("cannot locate the Ember config directory")?;
-    Ok(config.join("ember").join("dashboard").join("window-scale.json"))
+    Ok(config.join("ember").join("dashboard").join(name))
 }
 
 fn scale(json: &str) -> Result<f32> {
@@ -27,7 +26,7 @@ fn scale(json: &str) -> Result<f32> {
 
 /// Seed a newly loaded dashboard via the same event path as its other retained state.
 pub fn load_window_scale() -> Result<Option<Event>> {
-    let file = path()?;
+    let file = path("window-scale.json")?;
     match std::fs::read_to_string(&file) {
         Ok(json) => Ok(Some(Event::BusSignal {
             name: WINDOW_SCALE_KEY.into(),
@@ -41,7 +40,26 @@ pub fn load_window_scale() -> Result<Option<Event>> {
 /// Save the dashboard's window-scale value after its guest-side debounce.
 pub fn save_window_scale(json: &str) -> Result<()> {
     let value = scale(json)?;
-    let file = path()?;
+    save(path("window-scale.json")?, value)
+}
+
+pub fn load_ui_scale() -> Result<Option<f64>> {
+    match std::fs::read_to_string(path("ui-scale.json")?) {
+        Ok(json) => {
+            let value = serde_json::from_str::<f64>(&json)?;
+            ensure!((1.0..=4.0).contains(&value), "invalid UI scale");
+            Ok(Some(value))
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+pub fn save_ui_scale(value: f64) -> Result<()> {
+    save(path("ui-scale.json")?, value)
+}
+
+fn save(file: PathBuf, value: impl std::fmt::Display) -> Result<()> {
     std::fs::create_dir_all(file.parent().unwrap())?;
     let temporary = file.with_extension(format!("tmp-{}", std::process::id()));
     let saved = (|| {

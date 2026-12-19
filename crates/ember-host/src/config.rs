@@ -54,9 +54,8 @@ ember-host [options]
   --no-hover-sound  --no-click-sound  --no-key-sounds
   --no-keyboard-auto     show the dashboard keyboard only when opened by hand
   --sound-hover G  --sound-click G  --sound-key G   per-sound gain (1, range 0..2)
-  --no-volume-panel      hide the floating speaker volume panel this session
-                         (--no-agent, --no-sounds/--sounds, --no-key-sounds, --no-hover-haptics and
-                         --no-volume-panel override $XDG_CONFIG_HOME/ember/settings.toml for the session)
+                         (--no-agent, --no-sounds/--sounds, --no-key-sounds and --no-hover-haptics
+                         override $XDG_CONFIG_HOME/ember/settings.toml for the session)
   --fake-aim             self-test: fixed right-hand ray towards the dashboard
   --aim-at TARGET        with --fake-aim: aim at `dock:X,Y` (dock panel px) or `win:N,X,Y`
                          (window panel N, monitor px); changeable with emberctl
@@ -209,6 +208,7 @@ pub fn parse() -> Result<Args> {
     };
     let mut sounds: Option<bool> = None;
     let mut no_modules = false;
+    let explicit_scale = raw.iter().any(|arg| arg == "--scale");
     let mut it = raw.into_iter();
     while let Some(arg) = it.next() {
         let mut val = |n: &str| it.next().with_context(|| format!("{arg} needs {n}"));
@@ -293,7 +293,7 @@ pub fn parse() -> Result<Args> {
             "--no-hover-sound" => a.sound.hover_enabled = false,
             "--no-click-sound" => a.sound.click_enabled = false,
             "--no-key-sounds" => a.overrides.key_sounds = Some(false),
-            "--no-volume-panel" => a.overrides.volume_panel = Some(false),
+            "--no-volume-panel" => {} // Accepted for existing launch commands.
             "--no-keyboard-auto" => a.keyboard_auto = false,
             "--sound-hover" => a.sound.hover = crate::sound::parse_gain(&val("G")?).map_err(anyhow::Error::msg)?,
             "--sound-click" => a.sound.click = crate::sound::parse_gain(&val("G")?).map_err(anyhow::Error::msg)?,
@@ -306,6 +306,13 @@ pub fn parse() -> Result<Args> {
         }
     }
     a.runtime = runtime.parse()?;
+    if !a.direct && !a.fake_bridge && !a.headless && !a.no_stream && !explicit_scale {
+        match crate::panels::dashboard_settings::load_ui_scale() {
+            Ok(Some(value)) => a.scale = value,
+            Ok(None) => {}
+            Err(e) => log::warn!("loading dashboard UI scale: {e:#}"),
+        }
+    }
     // Self-tests (no headset, or a fixed aim) stay silent unless asked.
     // The settings file decides unless a flag (or a self-test mode) does.
     a.overrides.sounds = sounds.or((a.headless || a.fake_aim).then_some(false));

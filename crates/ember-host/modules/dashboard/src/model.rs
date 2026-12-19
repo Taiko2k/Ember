@@ -67,12 +67,6 @@ impl Item {
         src.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_else(|| "?".into())
     }
 
-    /// The app's symbolic icon for the app column (`appsym:<desktop-id>`: the host falls back
-    /// to the full-colour icon, which the renderer then draws dimmed instead of tinted).
-    pub fn symbolic_image(&self) -> Option<String> {
-        (self.icon_ok && !self.app_id.is_empty()).then(|| format!("appsym:{}", self.app_id))
-    }
-
     /// Image id for the host's resolver (`app:<desktop-id>`), when the host said it resolves.
     pub fn image(&self) -> Option<String> {
         (self.icon_ok && !self.app_id.is_empty()).then(|| format!("app:{}", self.app_id))
@@ -169,8 +163,7 @@ pub fn window_layout(layout: &ExtLayout, settings: &LayoutSettings, distance: f3
 /// `LayoutSettings::base_logical` is the monitor as opened (metres per pixel stay fixed when the
 /// stream widens): taken from the first ready layout with at most one tile.
 pub fn base_logical(layout: &ExtLayout) -> Option<[f32; 2]> {
-    let m = layout.monitor.as_ref()?;
-    (layout.ready && layout.tiles.len() <= 1 && m.width > 0.0 && m.height > 0.0).then_some([m.width, m.height])
+    layout.initial_size()
 }
 
 // ---------------------------------------------------------------- the main window's frame
@@ -189,8 +182,7 @@ pub struct MainFrame {
 }
 
 impl MainFrame {
-    /// The first tile is the main window (FEATURES 2.12) unless it is locked; a row of only
-    /// locked windows still hangs the controls off its first one.
+    /// The bridge puts the main tile first whenever the centre is occupied.
     pub fn from_layout(wl: &WindowLayout) -> Option<MainFrame> {
         let t = wl.panels.iter().find(|p| p.instance == WindowInstance::Tile && p.popup_of.is_none())?;
         let Placement::Anchor(pose) = &t.placement else { return None };
@@ -236,6 +228,20 @@ impl MainFrame {
         let (p, rot) = self.point(u, v);
         let c = p + rot * glam::Vec3::new(-ax * size.x * 0.5, -ay * size.y * 0.5, 0.004);
         Pose { pos: c.to_array(), rot: rot.to_array() }
+    }
+
+    /// Straighten an arc pose so the host can bend it using the runtime radius.
+    pub fn unbent(self) -> Self {
+        let Some(axis) = self.axis else { return self };
+        let d = self.centre - axis;
+        let radius = ember_layout::spec::ANCHOR_DISTANCE_DEFAULT - ember_layout::spec::MAIN_AREA_OFFSET.z;
+        let x = d.x.atan2(-d.z) * radius;
+        Self {
+            centre: glam::Vec3::new(x, self.centre.y, ember_layout::spec::MAIN_AREA_OFFSET.z),
+            rot: glam::Quat::IDENTITY,
+            axis: None,
+            ..self
+        }
     }
 
     pub fn left(&self) -> f32 {

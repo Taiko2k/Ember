@@ -144,6 +144,22 @@ fn headless_render_blends_in_linear_light_and_intersects_rounded_clips() {
         (1..=25).contains(&diagonal_alpha),
         "diagonal alpha: {diagonal_alpha}"
     );
+
+    // The dock should transmit the background, with neutral reflections even
+    // under a coloured sky. Sample the clear centre and the upper-left rim.
+    let blue = renderer.create_environment(2, 2, &[[0.03, 0.12, 0.9, 1.0]; 4]).unwrap();
+    display.prims = vec![Primitive::Glass {
+        rect,
+        params: Theme::default().glass("dock_disc", 0.0),
+    }];
+    renderer.render(&display, &mut target, blue, GlassView::default()).unwrap();
+    let bubble = renderer.read_target(&mut target).unwrap();
+    let pixel = |x: usize, y: usize| &bubble[(y * 32 + x) * 4..][..4];
+    assert!(pixel(16, 16)[3] < 80);
+    assert!(pixel(8, 2)[0] > pixel(16, 16)[0] + 50);
+    for rgba in bubble.chunks_exact(4) {
+        assert!(rgba[0].abs_diff(rgba[2]) <= 1);
+    }
 }
 
 #[test]

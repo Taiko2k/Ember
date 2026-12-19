@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use ash::vk;
-use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
+use glam::{Mat4, Quat, Vec3, Vec4};
 use openxr as xr;
 use ember_env::{Env, EnvConfig, EnvMode};
 use ember_proto::windows::WindowLayout;
@@ -62,6 +62,7 @@ use crate::panels::placement::{self, WinPanel};
 use crate::panels::resize::{self, Resizer, Source};
 use crate::panels::stage::{FrameCtx, Stage};
 use crate::panels::window_grab::{self, WindowGrab};
+use crate::panels::window_controls::{Target as WindowControl, WindowControls};
 use crate::panels::windows::{OCCLUDER_BEHIND, Windows};
 use crate::stats::{Snapshot, Stats};
 use crate::watch::{self, Change};
@@ -366,7 +367,8 @@ fn run_inner(
     // Device batteries for the dashboard's status row (concept2), read through libmonado.
     let batteries = libmonado.then(crate::input::monado::Batteries::start);
     // Data for the dashboard's pages (apps, patch bay, system monitor, files).
-    let mut pages = crate::pages::Pages::default();
+    let mut pages = crate::pages::Pages::new(args.headless || args.fake_bridge);
+    let mut audio_profile_started = false;
     // Voice models load on voice's worker thread; the agent process starts on the first request.
     // In-headset download of missing speech models (offer on a dictate press, progress, reload).
     let mut model_flow = {
@@ -390,10 +392,13 @@ fn run_inner(
     }
     let mut haptics = Haptics::new(args.haptics.clone()).with_sound(crate::sound::Sound::spawn(crate::panels::settings::sound_cfg(&args.sound, &settings.effective())));
     haptics.cfg.hover_enabled = settings.effective().hover_haptics;
-    let mut volume = crate::panels::volume::Volume::spawn();
     // Preferred audio devices: applied now, the desktop's defaults restored on exit (worker thread).
     let mut audio = {
-        let (o, i) = settings.audio_prefs();
+        let (o, i) = if pages.starts_on_desktop() || args.headless || args.fake_bridge {
+            (None, None)
+        } else {
+            settings.audio_prefs()
+        };
         crate::panels::audio::Audio::spawn(o, i)
     };
     let mut swallow_select = [false; 2];
@@ -439,6 +444,7 @@ fn run_inner(
     let mut stage_gen = u64::MAX;
     let mut last_mpp: Option<f32> = None;
     let mut resizer = Resizer::default();
+    let mut window_controls = WindowControls::default();
     let debug_borders = std::env::var_os(border::DEBUG_ENV).is_some();
     let mut hold = ClickHold::new(HoldCfg { after_press: args.hold_press_ms as f64 / 1e3, after_release: args.hold_release_ms as f64 / 1e3, drag_deg: args.drag_deg });
     let mut euro = OneEuro::new(args.one_euro.0, args.one_euro.1);
@@ -783,10 +789,10 @@ fn run_inner(
             // `emberctl aim`, else 30 % from the left and 40 % from the top of the first window,
             // else the first module panel's centre.
             let named = aim_target.as_deref().and_then(|t| parse_aim(t).ok()).and_then(|a| match a {
-                Aim::Dock(x, y) => mpanels.map.keys().next().and_then(|k| mpanels.px_to_world(k, x, y)),
+                Aim::Dock(x, y) => dashboard_module.and_then(|id| mpanels.px_to_world(&(id, ember_proto::PanelId(1)), x, y)),
                 Aim::Panel(p, x, y) => {
-                    let first = mpanels.map.keys().next().map(|k| k.0);
-                    mpanels.map.keys().find(|k| Some(k.0) == first && k.1.0 == p).and_then(|k| mpanels.px_to_world(k, x, y))
+                    let id = dashboard_module.or_else(|| mpanels.map.keys().next().map(|k| k.0));
+                    id.and_then(|id| mpanels.px_to_world(&(id, ember_proto::PanelId(p)), x, y))
                 }
                 Aim::Win(n, x, y) => win_panels.get(n).map(|p| p.px_to_world((x, y))),
             });
@@ -898,9 +904,6 @@ fn run_inner(
         }
 
         // ---- dashboard geometry: window panels from the module's placement (or the built-in one)
-        if let Some(m) = link.as_ref().and_then(|l| *l.state().monitor.lock().unwrap()) {
-            logical = m;
-        }
         let win_count = link.as_ref().map(|l| l.state().windows.load(Ordering::SeqCst)).unwrap_or(-1);
         let frames = Frames { anchor, head, hands: [0, 1].map(|h| hands[h].aim.map(|a| (to_vec3(a.position), to_quat(a.orientation)))) };
         let module_layout = retained.windows.iter().find(|(m, _)| modules.granted(**m, &Capability::Windows));
@@ -915,15 +918,24 @@ fn run_inner(
             if g != stage_gen {
                 stage_gen = g;
                 if let Ok(ext) = serde_json::from_value::<ember_layout::ExtLayout>(l.state().layout.lock().unwrap().clone()) {
+                    // Use the very same snapshot for monitor scaling and crop
+                    // coordinates, even if another LayoutChanged arrives now.
+                    if let Some(m) = &ext.monitor {
+                        logical = (m.width as f64, m.height as f64);
+                    }
+                    window_controls.set_monitor_scale(ext.scale());
                     stage.set_layout(g, ext, now);
                 }
             }
         }
         stage.tick(now);
+        if let Some(m) = module_layout.and_then(|(_, layout)| placement::tile_mpp(layout)) {
+            last_mpp = Some(m);
+        }
+        let design_distance = if module_layout.is_some() { ember_layout::spec::ANCHOR_DISTANCE_DEFAULT } else { args.distance };
         let staged_layout = stage.effective(now).map(|ext| {
             let settings = placement::settings_for_mpp(stage.base(), last_mpp);
-            let distance = if module_layout.is_some() { ember_layout::spec::ANCHOR_DISTANCE_DEFAULT } else { args.distance };
-            placement::layout_with(ext, distance, &settings, visible)
+            placement::layout_with(ext, design_distance, &settings, visible)
         });
         let win_layout = match (&staged_layout, module_layout) {
             (Some(l), _) => l,
@@ -936,8 +948,13 @@ fn run_inner(
             }
         }
         let window_curve = if module_layout.is_none_or(|(m, _)| Some(*m) == dashboard_module) { curve_radius } else { 0.0 };
-        win_panels = placement::resolve_all(win_layout, &frames, window_curve);
-        // Slide the tiles to their slots; draw only windows that are ready (FEATURES 2.24, 2.25).
+        win_panels = placement::resolve_all(win_layout, &frames, window_curve, design_distance);
+        window_controls.apply_scales(&mut win_panels);
+        // A built-in page covers the row without changing the extension's tiled windows.
+        let page_open = dashboard_module.is_some_and(|module| [6, 20, 21].into_iter().any(|id| {
+            retained.panels.contains_key(&(module, ember_proto::PanelId(id)))
+        }));
+        // Only draw crops confirmed for the current stream.
         let stage_out = {
             let stream_px = stream_ctx
                 .as_ref()
@@ -946,10 +963,14 @@ fn run_inner(
                 .or(fake_stream.as_ref().map(|f| f.img.extent))
                 .map(|e| (e.width, e.height));
             let has_frame = |k: &str| windows.has_frame(k);
-            let out = stage.process(now, dt as f32, anchor, &mut win_panels, &FrameCtx { stream: stream_px, has_frame: &has_frame });
+            let received_us = stream_ctx.as_ref().and_then(|s| s.copy.as_ref()).map_or(0, |c| c.received_us);
+            let out = stage.process(dt as f32, &mut win_panels, &FrameCtx { stream: stream_px, received_us, has_frame: &has_frame });
             windows.alpha.clone_from(&out.alpha);
             out
         };
+        if page_open {
+            win_panels.retain(|p| p.instance != ember_proto::windows::WindowInstance::Tile);
+        }
         if !(visible && focused && has_content && (stream_ctx.is_some() || fake.is_some())) {
             win_grab.cancel();
         }
@@ -963,7 +984,9 @@ fn run_inner(
             head: head.map(|h| h.0),
             rays: frames.hands.map(|a| a.map(|(p, r)| (p, r * Vec3::NEG_Z))),
             aims: frames.hands,
-            anchor,
+            anchor: anchor.filter(|_| !page_open),
+            main: stage.main_window(),
+            curve_radius: window_curve,
             panels: &mut win_panels,
         });
         window_grab_actions(grab_actions, cmd_tx.as_ref(), &mut haptics, &mut stage, now);
@@ -987,7 +1010,7 @@ fn run_inner(
                 p.pos = r.pose.position;
                 p.rot = r.pose.rotation;
                 p.size = (r.half.x * 2.0, r.half.y * 2.0);
-                p.curve_radius = 0.0;
+                p.curve_radius = window_curve;
                 p.interactive = false;
                 Some(p)
             });
@@ -1009,32 +1032,30 @@ fn run_inner(
         let windows_shown = visible && has_content && (stream_ctx.is_some() || fake.is_some());
         let shown_panels: &[WinPanel] = if windows_shown { &win_panels } else { &[] };
 
-        // ---- placeholders (FEATURES 2.24): the slot's border and a symbol while its window isn't ready
+        // ---- placeholder icons while waiting for a safe capture
         windows.icon_slots.clear();
         windows.icon_time = now;
         if windows_shown {
             let items = link.as_ref().map(|l| l.state().items.lock().unwrap().clone()).unwrap_or_default();
             for (key, window) in &stage_out.placeholders {
                 let Some(p) = win_panels.iter().find(|p| &p.key == key) else { continue };
-                borders.show(key, BorderStyle::Normal, 1.0);
                 let app = items.iter().find(|i| i["id"].as_str() == Some(window)).and_then(|i| i["app_id"].as_str()).map(|a| format!("app:{a}"));
                 let icon = app.filter(|a| icons.path(a).is_some()).unwrap_or_else(|| EMBER_ICON.to_owned());
                 windows.icon_slots.push(IconSlot { icon, pos: p.pos, rot: p.rot, curve_radius: p.curve_radius, size: p.size });
             }
             // The incoming slot of a drop preview: insertion (empty slot) or replacement (FEATURES 2.23).
-            if let Some((key, replaces)) = stage.preview() {
-                borders.show(&key, if replaces { BorderStyle::Replacement } else { BorderStyle::Insertion }, 1.0);
+            if let Some((key, _)) = stage.preview() {
+                borders.show(&key, BorderStyle::Insertion, 1.0);
             }
             if side_panel.is_some() {
                 borders.show(SIDE_SLOT_KEY, BorderStyle::Insertion, 0.6);
             }
         }
 
-        // ---- window borders: dev flag shows the normal border on every tile; the resize glow
-        // (FEATURES 4.1) follows a laser pointing just past a tile's edge.
+        // Dev flag: show a border around each window slot.
         if debug_borders {
             for p in shown_panels.iter().filter(|p| p.popup_of.is_none()) {
-                borders.show(&p.key, BorderStyle::Normal, 1.0);
+                borders.show(&p.key, BorderStyle::Insertion, 1.0);
             }
         }
 
@@ -1066,6 +1087,10 @@ fn run_inner(
         let mut mhit: [Option<(Key, (f32, f32), Vec3, Quat)>; 2] = [None, None];
         let mut rays: [Option<(Vec3, Vec3)>; 2] = [None, None];
         let mut bhit: [Option<ButtonHit>; 2] = [None, None];
+        let mut control_hit = [None; 2];
+        let layout_json = link.as_ref().map(|l| l.state().layout.lock().unwrap().clone()).unwrap_or(serde_json::Value::Null);
+        resizer.update(now, shown_panels);
+        let resize_preview = resizer.shown();
         // Which hand's laser is on an Ember surface (set below, after the hits are known).
         let mut ember_hit = [false; 2];
         // Window buttons (FEATURES 4.6) are hidden, and cannot be pointed at, during a resize or grip drag.
@@ -1087,8 +1112,12 @@ fn run_inner(
                 raw[h] = Some((Hit { px, world: p }, i));
             }
             if visible {
-                if let Some((k, t, xy, p, rot)) = mpanels.hit(origin, dir) {
-                    if t < len {
+                let capture = mod_pressed[h].or(grip_panel[h]).filter(|k| {
+                    Some(k.0) == dashboard_module && (k.1.0 == 21 || (k.1.0 == 5 && mod_pressed[h].is_some()))
+                });
+                let captured = capture.and_then(|key| mpanels.captured_hit(key, origin, dir));
+                if let Some((k, t, xy, p, rot)) = captured.or_else(|| mpanels.hit(origin, dir)) {
+                    if t < len || captured.is_some() {
                         len = t;
                         raw[h] = None;
                         mhit[h] = Some((k, xy, p, rot));
@@ -1104,16 +1133,26 @@ fn run_inner(
                     bhit[h] = Some(b);
                 }
             }
+            if focused && windows_shown && !win_grab.holding(h) {
+                if let Some((t, target)) = window_controls.pick(shown_panels, &layout_json, resize_preview.as_ref(), origin, dir).filter(|(t, _)| *t < len) {
+                    len = t;
+                    raw[h] = None;
+                    mhit[h] = None;
+                    bhit[h] = None;
+                    control_hit[h] = Some(target);
+                }
+            }
             if let (true, Some(o)) = (visible && anchor.is_some() && agent.is_some(), orb.as_ref()) {
                 if let Some(hit) = o.hit(origin, dir).filter(|hit| hit.distance < len) {
                     len = hit.distance;
                     raw[h] = None;
                     mhit[h] = None;
                     bhit[h] = None;
+                    control_hit[h] = None;
                     orb_hit[h] = Some(hit);
                 }
             }
-            let hit_any = raw[h].is_some() || mhit[h].is_some() || orb_hit[h].is_some() || bhit[h].is_some();
+            let hit_any = raw[h].is_some() || mhit[h].is_some() || orb_hit[h].is_some() || bhit[h].is_some() || control_hit[h].is_some();
             ember_hit[h] = hit_any && visible;
             let mid = origin + dir * (len * 0.5);
             let rot = Quat::from_rotation_arc(Vec3::NEG_Z, dir);
@@ -1136,7 +1175,6 @@ fn run_inner(
             }
         }
         // ---- context (GetContext): what each laser and the gaze point at
-        let layout_json = link.as_ref().map(|l| l.state().layout.lock().unwrap().clone()).unwrap_or(serde_json::Value::Null);
         let window_target = |px: (f64, f64)| match context::window_at(&layout_json, px) {
             Some((id, title, popup)) => PointTarget::Window { id, title, x: px.0, y: px.1, popup },
             None => PointTarget::Dashboard { x: px.0, y: px.1 },
@@ -1170,11 +1208,18 @@ fn run_inner(
         });
         ctx.set_gaze(gaze);
 
-        // ---- window resize (FEATURES 4.3): trigger or grip on a showing glow starts the drag; its
-        // events never reach the click / grab code below, and the dragging hand's hits are dropped.
+        // Route the corner grip and detached sliders before desktop and module pointer input.
         if !(visible && focused && windows_shown) {
             resizer.cancel();
             buttons.cancel();
+            window_controls.release();
+        }
+        if let Some(h) = window_controls.dragging_hand() {
+            window_controls.update_drag(rays[h]);
+            (raw[h], mhit[h], orb_hit[h], bhit[h]) = (None, None, None, None);
+        }
+        if let Some(h) = resizer.dragging_hand() {
+            resizer.laser(rays[h].and_then(|(origin, dir)| resizer.laser_in_frame(origin, dir)));
         }
         for ev in std::mem::take(&mut input_events) {
             let (hand, src, pressed) = match ev {
@@ -1186,6 +1231,12 @@ fn run_inner(
                     continue;
                 }
             };
+            if window_controls.dragging_hand() == Some(hand) {
+                if src == Some(Source::Trigger) && !pressed {
+                    window_controls.release();
+                }
+                continue;
+            }
             if resizer.consumes(hand) {
                 if let Some(src) = src {
                     if let Some(resize::Action::Apply { window, w, h }) = resizer.button(now, hand, src, pressed) {
@@ -1212,11 +1263,20 @@ fn run_inner(
                     continue;
                 }
             }
-            let free = raw[hand].is_none() && mhit[hand].is_none() && orb_hit[hand].is_none() && bhit[hand].is_none() && !win_grab.holding(hand);
-            let started = match (src, rays[hand]) {
-                (Some(src), Some((origin, dir))) if pressed && free && grip_panel[hand].is_none() && !resizer.is_dragging() => {
-                    resize::edge_target(shown_panels, &layout_json, origin, dir, |k| borders.glow_showing(k, hand))
-                        .is_some_and(|t| resizer.start(now, hand, src, &shown_panels[t.index], &t))
+            let can_start = pressed
+                && grip_panel[hand].is_none()
+                && !win_grab.holding(hand)
+                && pressed_by != Some(hand)
+                && mod_pressed[hand].is_none()
+                && !resizer.is_dragging()
+                && window_controls.dragging_hand().is_none()
+                && !orb.as_ref().is_some_and(|o| o.grabbing() == Some(hand));
+            let started = match (src, control_hit[hand]) {
+                (Some(src), Some(WindowControl::Resize(target))) if can_start => {
+                    resizer.start(now, hand, src, &shown_panels[target.index], &target)
+                }
+                (Some(Source::Trigger), Some(WindowControl::Scale { index, frame, x })) if can_start => {
+                    window_controls.start(hand, &shown_panels[index], frame, x)
                 }
                 _ => false,
             };
@@ -1231,7 +1291,6 @@ fn run_inner(
             resizer.laser(frame_laser);
             (raw[h], mhit[h], orb_hit[h], bhit[h]) = (None, None, None, None);
         }
-        resizer.update(now, shown_panels);
 
         // ---- grip: capture the keyboard's dragging hand until the grip is released.
         let is_keyboard = |k: Key| Some(k) == keyboard_panel;
@@ -1517,59 +1576,37 @@ fn run_inner(
             }
         }
 
-        let resizable = |w: &str| resize::limits_in_layout(&layout_json, w).is_some();
         for h in 0..2 {
             let Some((origin, dir)) = rays[h] else { continue };
-            if resizer.dragging_hand() == Some(h) {
+            if resizer.dragging_hand() == Some(h) || window_controls.dragging_hand() == Some(h) {
                 continue;
             }
-            // On a button: its window keeps its glow (sticky hover, 4.2) and shows its buttons.
-            if let Some(b) = bhit[h] {
-                let p = &shown_panels[b.index];
-                buttons.hover(&p.key, h, b.kind);
-                if resizable(&p.window) {
-                    borders.glow(&p.key, h, b.local, Vec2::new(p.size.0, p.size.1));
-                }
+            if let Some(button) = bhit[h] {
+                buttons.hover(&shown_panels[button.index].key, h, button.kind);
                 continue;
             }
-            if mhit[h].is_some() || orb_hit[h].is_some() {
+            if mhit[h].is_some() || orb_hit[h].is_some() || control_hit[h].is_some() {
                 continue;
             }
-            // A window that cannot be resized has no glow: its buttons come up with the laser in
-            // its top band or just above it.
-            if let Some((i, _)) = buttons::zone_panel(shown_panels, resizable, |k| buttons.level(k) > 0.0, origin, dir) {
+            if let Some((i, _)) = buttons::zone_panel(shown_panels, |k| buttons.level(k) > 0.0, origin, dir) {
                 if raw[h].is_none_or(|(_, ri)| ri == i) {
                     buttons.want(&shown_panels[i].key);
                     ember_hit[h] = true;
                 }
             }
-            if raw[h].is_some() {
-                continue;
-            }
-            // Only windows that can be resized (layout limits not null) glow (4.4); the glow and the
-            // window's buttons fade together.
-            if let Some(t) = resize::edge_target(shown_panels, &layout_json, origin, dir, |k| borders.glow_showing(k, h)) {
-                let key = &shown_panels[t.index].key;
-                borders.glow(key, h, t.local, t.size);
-                buttons.want(key);
-                ember_hit[h] = true;
-            }
-        }
-        // The resize preview (or the requested size until the layout reports it) replaces the border.
-        if let Some(sh) = resizer.shown() {
-            borders.show_rect(&sh.key, BorderStyle::Normal, 1.0, sh.preview.center, sh.preview.size_m);
         }
         borders.update(dt as f32);
         buttons.update(dt as f32, resizer.is_dragging() || win_grab.holding(0) || win_grab.holding(1));
 
         // ---- game input blocking: engaged = overlay over a game and a hand on Ember (laser on a
-        // surface, glow, button, orb) or holding something that began there (press, drag, grip,
+        // surface, window control, orb) or holding something that began there (press, drag, grip,
         // window carry, resize, keyboard, orb, dictation).
         {
             let overlay = visible && over_game && focused;
             let holding = pressed_by.is_some()
                 || right_down_by.is_some()
                 || resizer.is_dragging()
+                || window_controls.dragging_hand().is_some()
                 || win_grab.holding(0)
                 || win_grab.holding(1)
                 || grip_panel.iter().any(|g| g.is_some())
@@ -1863,11 +1900,12 @@ fn run_inner(
             hands: [0, 1].map(|h| hands[h].aim.map(|a| proto_pose(to_vec3(a.position), to_quat(a.orientation)))),
             anchor: anchor.map(|(p, r)| proto_pose(p, r)),
         };
-        // The volume panel's device state (polled while it is shown).
-        if let Some(j) = volume.tick(Instant::now(), visible && settings.effective().volume_panel) {
-            modules.broadcast(Topic::Bridge, Event::BusSignal { name: crate::panels::volume::SIGNAL.into(), body: j });
+        let audio_update = audio.tick();
+        if !audio_profile_started && (audio_update.is_some() || now >= 2.0) {
+            pages.activate_profile();
+            audio_profile_started = true;
         }
-        if let Some(j) = audio.tick() {
+        if let Some(j) = audio_update {
             modules.broadcast(Topic::Bridge, Event::BusSignal { name: crate::panels::audio::SIGNAL.into(), body: j });
         }
         // Extension state -> modules (BusSignal), the clock once a second.
@@ -1924,9 +1962,6 @@ fn run_inner(
                         modules.push_subscribed(module, Topic::Overlay, Event::OverGame(over_game));
                         modules.push_subscribed(module, Topic::Clock, Event::Clock { unix_s, utc_offset_s });
                         modules.push_subscribed(module, Topic::Bridge, Event::BusSignal { name: crate::panels::settings::SIGNAL.into(), body: settings.to_json() });
-                        if let Some(j) = volume.last_json() {
-                            modules.push_subscribed(module, Topic::Bridge, Event::BusSignal { name: crate::panels::volume::SIGNAL.into(), body: j });
-                        }
                         if let Some(j) = audio.last_json() {
                             modules.push_subscribed(module, Topic::Bridge, Event::BusSignal { name: crate::panels::audio::SIGNAL.into(), body: j });
                         }
@@ -1964,6 +1999,11 @@ fn run_inner(
                                 CommandResult::Ok(String::new())
                             }
                             CommandKind::Bridge { .. } if !modules.granted(module, &Capability::Bridge) => CommandResult::Denied(Capability::Bridge),
+                            CommandKind::Bridge { method, .. } if method == "SetDashboardScale"
+                                && (modules.name(module) != "dashboard" || !modules.granted(module, &Capability::Settings)) =>
+                            {
+                                CommandResult::Denied(Capability::Settings)
+                            }
                             CommandKind::Bridge { method, args_json } => match &cmd_tx {
                                 Some(tx) => {
                                     log::info!("[modules] {}: {method}({args_json})", modules.name(module));
@@ -1995,13 +2035,11 @@ fn run_inner(
                                     pages.call(name, args_json)
                                 } else if name == "audio.watch_devices" {
                                     audio.call(name, args_json)
-                                } else if name.starts_with("audio.") {
-                                    volume.call(name, args_json)
                                 } else if name == "anchor.grab" {
                                     let hand = if args_json.contains("left") { 0 } else { 1 };
                                     match (head, hands[hand].aim, anchor) {
-                                        (Some((hp, _)), Some(a), Some((ap, _))) => {
-                                            swing = Some(crate::input::swing::Swing::start(hand, to_quat(a.orientation) * Vec3::NEG_Z, hp, ap));
+                                        (Some((hp, _)), Some(a), Some(anchor)) => {
+                                            swing = Some(crate::input::swing::Swing::start(hand, to_quat(a.orientation) * Vec3::NEG_Z, hp, anchor));
                                             Ok(String::new())
                                         }
                                         _ => Err("no head, aim or anchor".to_string()),
@@ -2026,7 +2064,9 @@ fn run_inner(
                                 } else {
                                     host_call(name, args_json, agent.as_mut())
                                 };
-                                log::info!("[modules] {}: {name}({args_json}) -> {r:?}", modules.name(module));
+                                if name != "audio.graph" {
+                                    log::info!("[modules] {}: {name}({args_json}) -> {r:?}", modules.name(module));
+                                }
                                 if c.id.0 == 0 {
                                     continue;
                                 }
@@ -2088,9 +2128,6 @@ fn run_inner(
                                         modules.broadcast(Topic::Bridge, Event::BusSignal { name: "Agent".into(), body: last_agent_json.clone() });
                                         log::info!("[agent] turned off in settings");
                                     }
-                                }
-                                if new.volume_panel {
-                                    volume.poll_soon();
                                 }
                                 modules.broadcast(Topic::Bridge, Event::BusSignal { name: crate::panels::settings::SIGNAL.into(), body: settings.to_json() });
                                 match r {
@@ -2165,7 +2202,9 @@ fn run_inner(
                                 vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_SRC,
                             )?;
                             downsampler.set_source(img.view, ext);
-                            s.copy = Some(StreamCopy { img, fmt });
+                            s.copy = Some(StreamCopy { img, fmt, received_us: frame.received_us });
+                        } else if let Some(copy) = &mut s.copy {
+                            copy.received_us = frame.received_us;
                         }
                         let temp_sem = prep.2;
                         copy = Some((InFlightCopy { frame, temp_sem }, prep));
@@ -2219,6 +2258,10 @@ fn run_inner(
             }
         }
         let new_pixels = copy.is_some() || fake_upload;
+        // The producer may have renegotiated since hit testing at the start of this frame.
+        if !stage.stream_ok(stream_ext.map(|e| (e.width, e.height))) {
+            windows.alpha.extend(win_panels.iter().map(|p| (p.key.clone(), 0.0)));
+        }
         let (jobs, job_surfaces) = match stream_ext {
             Some(ext) => windows.sync(&fact(&rt), &vkc, &win_panels, logical, ext, new_pixels || rescaled, visible && (has_content || new_pixels))?,
             None => (Vec::new(), Vec::new()),
@@ -2230,8 +2273,12 @@ fn run_inner(
         // ---- module panels (the ember-ui renderer submits and waits on its own)
         let t_ui = Instant::now();
         let redraws_before = mpanels.redraws;
+        mpanels.window_control_families = window_controls.sync(
+            &mut retained, shown_panels, &layout_json, resizer.shown().as_ref(), control_hit,
+            (!projection_layers).then_some(&buttons),
+        );
         mpanels.set_views(eye_extent, views.map(|v| v.fov));
-        mpanels.dashboard_curve = dashboard_module.filter(|_| curve_radius > 0.0).map(|id| (id, curve_radius));
+        mpanels.dashboard_curve = dashboard_module.map(|id| (id, curve_radius));
         mpanels.sync(&fact(&rt), &vkc, &retained, &frames, &mut ui, over_game, capture_now, render && visible, now_i)?;
         {
             let wanted: Vec<String> = windows.icon_slots.iter().map(|s| s.icon.clone()).collect();
@@ -2618,7 +2665,6 @@ fn run_inner(
                 match b.monitor_logical_size() {
                     Ok(Some((w, h))) => {
                         layout_checked = true;
-                        logical = (w, h);
                         log::info!("GetLayout: dashboard monitor logical {w}x{h}");
                     }
                     Ok(None) => {}
@@ -2656,7 +2702,8 @@ fn run_inner(
     if let Err(e) = settings.save() {
         log::warn!("[settings] {e:#}");
     }
-    audio.shutdown(); // the desktop's audio defaults come back (also on Drop for early exits)
+    audio.shutdown();
+    pages.shutdown(); // Restore the patch bay's startup graph and defaults last.
     if let Some(p) = playspace.as_mut() {
         if let Some(t) = p.end_grab() {
             p.save(t);
@@ -2775,7 +2822,8 @@ fn build_layers<'a>(
     }
     if visible {
         windows.layers(win_panels, &mut ls);
-        mpanels.layers(&mut ls);
+        let main_window = win_panels.iter().find(|p| p.instance == ember_proto::windows::WindowInstance::Tile && p.popup_of.is_none());
+        mpanels.layers(&mut ls, main_window);
         layers::sort_back_to_front(&mut ls, head);
     }
     ls.push(Layer::Projection { color: laser_color, depth: None, blend: true });
@@ -2993,7 +3041,7 @@ fn make_agent(args: &Args) -> Agent {
     a
 }
 
-/// The capability a `CommandKind::Host` call needs: its namespace (`audio.set_volume` -> "audio").
+/// The capability a `CommandKind::Host` call needs: its namespace (`audio.node_volume` -> "audio").
 fn host_capability(name: &str) -> Capability {
     Capability::Other(name.split('.').next().unwrap_or_default().into())
 }

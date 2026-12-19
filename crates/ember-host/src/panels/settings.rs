@@ -8,7 +8,6 @@
 //!
 //! [components]
 //! agent = true          # the in-VR agent (orb, bubbles, its voice shortcut)
-//! volume_panel = true   # the floating speaker volume / mute panel next to the launcher
 //!
 //! [feedback]
 //! sounds = true         # UI sounds (hover, click, detent, keys)
@@ -27,7 +26,7 @@
 //! as version 1. A file written by a newer Ember is read (known keys only) but never
 //! overwritten. A broken file is kept as `settings.toml.broken` on the first save.
 //!
-//! Command-line flags (`--no-agent`, `--no-volume-panel`, `--no-sounds` / `--sounds`,
+//! Command-line flags (`--no-agent`, `--no-sounds` / `--sounds`,
 //! `--no-key-sounds`, `--no-hover-haptics`) override the file for the session; changing a value
 //! in VR drops that key's override and saves the new value.
 //!
@@ -56,7 +55,6 @@ pub struct Values {
     #[serde(default)]
     pub afterglow_unavailable: bool,
     pub agent: bool,
-    pub volume_panel: bool,
     pub sounds: bool,
     pub key_sounds: bool,
     pub hover_haptics: bool,
@@ -70,7 +68,7 @@ pub struct Values {
 
 impl Default for Values {
     fn default() -> Self {
-        Self { afterglow: default_afterglow(), afterglow_unavailable: false, agent: true, volume_panel: true, sounds: true, key_sounds: true, hover_haptics: true, block_game_input: true, screenshot_shortcut: true }
+        Self { afterglow: default_afterglow(), afterglow_unavailable: false, agent: true, sounds: true, key_sounds: true, hover_haptics: true, block_game_input: true, screenshot_shortcut: true }
     }
 }
 
@@ -88,7 +86,6 @@ fn default_afterglow() -> bool {
 pub struct Overrides {
     pub afterglow: Option<bool>,
     pub agent: Option<bool>,
-    pub volume_panel: Option<bool>,
     pub sounds: Option<bool>,
     pub key_sounds: Option<bool>,
     pub hover_haptics: Option<bool>,
@@ -127,7 +124,6 @@ struct File {
 #[serde(default)]
 struct Components {
     agent: bool,
-    volume_panel: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -141,7 +137,7 @@ struct Feedback {
 impl Default for Components {
     fn default() -> Self {
         let v = Values::default();
-        Self { agent: v.agent, volume_panel: v.volume_panel }
+        Self { agent: v.agent }
     }
 }
 
@@ -159,7 +155,6 @@ fn parse(text: &str) -> Result<(Values, u32)> {
         afterglow: f.afterglow,
         afterglow_unavailable: false,
         agent: f.components.agent,
-        volume_panel: f.components.volume_panel,
         sounds: f.feedback.sounds,
         key_sounds: f.feedback.key_sounds,
         hover_haptics: f.feedback.hover_haptics,
@@ -191,7 +186,7 @@ fn render(v: &Values, audio: &[Option<String>; 2], voice_size: Option<ember_voic
         ember_block_game_input: v.block_game_input,
         ember_screenshot_shortcut: v.screenshot_shortcut,
         voice_model_size: voice_size.map(|m| m.as_str().to_string()),
-        components: Components { agent: v.agent, volume_panel: v.volume_panel },
+        components: Components { agent: v.agent },
         feedback: Feedback { sounds: v.sounds, key_sounds: v.key_sounds, hover_haptics: v.hover_haptics },
     };
     let body = toml::to_string(&f).unwrap_or_default();
@@ -291,7 +286,6 @@ impl Store {
             afterglow: !self.afterglow_unavailable && o.afterglow.unwrap_or(s.afterglow),
             afterglow_unavailable: self.afterglow_unavailable,
             agent: o.agent.unwrap_or(s.agent),
-            volume_panel: o.volume_panel.unwrap_or(s.volume_panel),
             sounds: o.sounds.unwrap_or(s.sounds),
             key_sounds: o.key_sounds.unwrap_or(s.key_sounds),
             hover_haptics: o.hover_haptics.unwrap_or(s.hover_haptics),
@@ -337,7 +331,6 @@ impl Store {
         let (s, o) = (&mut self.saved, &mut self.overrides);
         set(patch.afterglow, &mut s.afterglow, &mut o.afterglow);
         set(patch.agent, &mut s.agent, &mut o.agent);
-        set(patch.volume_panel, &mut s.volume_panel, &mut o.volume_panel);
         set(patch.sounds, &mut s.sounds, &mut o.sounds);
         set(patch.key_sounds, &mut s.key_sounds, &mut o.key_sounds);
         set(patch.hover_haptics, &mut s.hover_haptics, &mut o.hover_haptics);
@@ -468,7 +461,7 @@ mod tests {
         let p = d.join("ember").join("settings.toml");
         let mut s = Store::load(Some(p.clone()), Overrides::default());
         let c = s.set(r#"{"agent":false,"key_sounds":false}"#).unwrap();
-        assert!(c.old.agent && !c.new.agent && !c.new.key_sounds && c.new.volume_panel);
+        assert!(c.old.agent && !c.new.agent && !c.new.key_sounds);
         let text = std::fs::read_to_string(&p).unwrap();
         assert!(text.contains("version = 1") && text.contains("[components]") && text.contains("agent = false"), "{text}");
         // No temporary files left behind.
@@ -509,11 +502,11 @@ mod tests {
         let p = d.join("settings.toml");
         std::fs::write(&p, "[components]\nvolume_panel = false\n").unwrap();
         let mut s = Store::load(Some(p.clone()), Overrides::default());
-        assert!(!s.effective().volume_panel);
         s.set(r#"{"hover_haptics":false}"#).unwrap();
         let (v, version) = parse(&std::fs::read_to_string(&p).unwrap()).unwrap();
         assert_eq!(version, VERSION);
-        assert!(!v.volume_panel && !v.hover_haptics);
+        assert!(!v.hover_haptics);
+        assert!(!std::fs::read_to_string(&p).unwrap().contains("volume_panel"));
     }
 
     #[test]
@@ -567,7 +560,7 @@ mod tests {
         assert!(s.set(r#"{"nope":true}"#).is_err());
         assert!(s.set("[1]").is_err());
         // No path: values change, nothing is written.
-        assert!(!s.set(r#"{"volume_panel":false}"#).unwrap().new.volume_panel);
+        assert!(!s.set(r#"{"agent":false}"#).unwrap().new.agent);
     }
 
     #[test]

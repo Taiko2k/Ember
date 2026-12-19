@@ -25,6 +25,7 @@ use ember_proto::windows::WindowInstance;
 use glam::{Quat, Vec2, Vec3};
 
 use super::placement::WinPanel;
+use crate::xr::surface;
 
 /// Something for the frame loop to do.
 #[derive(Clone, Debug, PartialEq)]
@@ -74,6 +75,8 @@ pub struct FrameIn<'a> {
     pub aims: [Option<(Vec3, Quat)>; 2],
     /// Dashboard anchor (for the empty row's drop zone).
     pub anchor: Option<(Vec3, Quat)>,
+    pub curve_radius: f32,
+    pub main: Option<&'a str>,
     pub panels: &'a mut [WinPanel],
 }
 
@@ -99,6 +102,21 @@ fn pin_mode(w: Wrist) -> &'static str {
 
 /// Base monitor at scale 1 (FEATURES 2.2): the drop zone while the row has no tiles.
 const EMPTY_ROW_SIZE: Vec2 = Vec2::new(ember_layout::spec::BASE_WIDTH_M, ember_layout::spec::BASE_WIDTH_M * 9.0 / 16.0);
+
+/// Continue on the same cylinder as the dashboard, including for an empty row.
+fn next_slot(last: DropRect, radius: f32) -> DropRect {
+    let arc = last.half.x * 2.0 + grab::SIDE_SLOT_GAP;
+    let centre = last.pose.transform_point(surface::point(arc, 0.0, radius));
+    let tangent = surface::tangent(last.pose.rotation, arc, radius);
+    DropRect { pose: Pose::new(centre, tangent), half: last.half }
+}
+
+fn slot_hit(ray: &Ray, slot: DropRect, radius: f32) -> Option<f32> {
+    let local = slot.pose.inverse_transform_point(ray.origin);
+    let (t, x, y) = surface::ray_hit(local, slot.pose.rotation.inverse() * ray.dir, radius)?;
+    let half = slot.half + Vec2::splat(grab::ROW_DROP_MARGIN);
+    (x.abs() <= half.x && y.abs() <= half.y).then_some(t)
+}
 
 impl WindowGrab {
     pub fn holding(&self, hand: usize) -> bool {
@@ -204,36 +222,29 @@ impl WindowGrab {
             let other = [(wrist_of(1 - hand), wrist_points[1 - hand])];
             let wrists: Vec<(Wrist, Vec3)> = other.iter().filter_map(|(w, p)| p.map(|p| (*w, p))).collect();
             let wrist = grab::wrist_target(origin, dir, point, &wrists);
-            let mut row: Vec<DropRect> = f
-                .panels
-                .iter()
-                .filter(|p| p.instance == WindowInstance::Tile && p.popup_of.is_none() && p.window != g.window)
-                .map(|p| DropRect { pose: Pose::new(p.pos, p.rot), half: Vec2::new(p.size.0, p.size.1) * 0.5 })
-                .collect();
-            if row.is_empty() {
-                if let Some((ap, ar)) = f.anchor {
-                    row.push(grab::main_area_rect(Pose::new(ap, ar), EMPTY_ROW_SIZE));
-                }
-            }
-            // The side slot: right of the rightmost tile (none while the row is empty). It stays
-            // put while it is the target, because its preview slides the row.
-            if g.target != DropTarget::Side || g.side.is_none() {
-                let right_of = |p: &&WinPanel| {
-                    let r = Pose::new(p.pos, p.rot);
-                    (r.rotation * Vec3::X).dot(p.pos)
-                };
-                g.side = f
-                    .panels
-                    .iter()
-                    .filter(|p| p.instance == WindowInstance::Tile && p.popup_of.is_none() && p.window != g.window)
-                    .max_by(|a, b| right_of(a).total_cmp(&right_of(b)))
-                    .map(|p| grab::side_slot_rect(&DropRect { pose: Pose::new(p.pos, p.rot), half: Vec2::new(p.size.0, p.size.1) * 0.5 }));
+            let tile = |p: &&WinPanel| p.instance == WindowInstance::Tile && p.popup_of.is_none() && p.window != g.window;
+            let rect = |p: &WinPanel| DropRect { pose: Pose::new(p.pos, p.rot), half: Vec2::new(p.size.0, p.size.1) * 0.5 };
+            let main = f.panels.iter().filter(tile).find(|p| Some(p.window.as_str()) == f.main)
+                .map(rect)
+                .or_else(|| f.anchor.map(|(ap, ar)| grab::main_area_rect(Pose::new(ap, ar), EMPTY_ROW_SIZE)));
+            // Tile order is the main window followed by the locked windows.
+            // World X is unreliable on a curved or rotated dashboard.
+            if f.anchor.is_none() {
+                g.side = None;
+            } else if !g.drop.over || g.target != DropTarget::Side || g.side.is_none() {
+                let last = f.panels.iter().rev().find(tile).map(rect).or(main);
+                g.side = last.map(|r| next_slot(r, f.curve_radius));
             }
             let ray = Ray::new(origin, dir);
-            let side_t = g.side.as_ref().and_then(|s| grab::row_hit(&ray, std::slice::from_ref(s)));
-            let main_t = grab::row_hit(&ray, &row);
+            let side_t = g.side.and_then(|s| slot_hit(&ray, s, f.curve_radius));
+            let main_t = main.and_then(|m| slot_hit(&ray, m, f.curve_radius));
             let was_over = g.drop.over;
             let was_target = g.target;
+            // Moving directly from the centre to the side crosses no empty
+            // space. Arm that explicit target even if the hand pulled forward.
+            if side_t.is_some() {
+                g.drop.update(None, g.reach);
+            }
             let over = g.drop.update(side_t.or(main_t), g.reach) && wrist.is_none();
             if side_t.is_some() {
                 g.target = DropTarget::Side;
@@ -332,7 +343,7 @@ mod tests {
     fn frame<'a>(panels: &'a mut [WinPanel], hand: usize, origin: Vec3, dir: Vec3, aims: [Option<(Vec3, Quat)>; 2]) -> FrameIn<'a> {
         let mut rays = [None, None];
         rays[hand] = Some((origin, dir.normalize()));
-        FrameIn { head: Some(HEAD), rays, aims, anchor: Some((Vec3::new(0.0, 1.6, -1.2), Quat::IDENTITY)), panels }
+        FrameIn { head: Some(HEAD), rays, aims, main: Some("b"), curve_radius: 0.0, anchor: Some((Vec3::new(0.0, 1.6, -1.2), Quat::IDENTITY)), panels }
     }
 
     /// Two tiles side by side; the right hand grips tile "a" at its centre.
@@ -411,6 +422,27 @@ mod tests {
         assert_eq!(acts, vec![Action::Hover(1)]);
         assert_eq!(g.drop_preview(), Some(("a", DropTarget::Side)));
         assert_eq!(g.release(1)[0], Action::Lock { window: "a".into(), slot: -1 });
+    }
+
+    #[test]
+    fn empty_row_accepts_a_curved_right_drop_without_leaving_the_centre_first() {
+        let origin = HEAD;
+        let start = Vec3::new(0.0, 1.76, -1.55);
+        let mut panels = vec![panel("a", WindowInstance::Detached, start)];
+        let mut grab = WindowGrab::default();
+        grab.begin(0, &panels[0], (500.0, 281.25), start, origin);
+        let radius = 3.0;
+        let arc = EMPTY_ROW_SIZE.x + grab::SIDE_SLOT_GAP;
+        let target = start + surface::point(arc, 0.0, radius);
+        let mut input = frame(&mut panels, 0, origin, target - origin, [None, None]);
+        input.main = None;
+        input.curve_radius = radius;
+        grab.update(input);
+        let side = grab.side_slot().unwrap();
+        assert!(side.pose.position.abs_diff_eq(target, 1e-5));
+        assert!(side.pose.rotation.abs_diff_eq(Quat::from_rotation_y(-arc / radius), 1e-5));
+        assert_eq!(grab.drop_preview(), Some(("a", DropTarget::Side)));
+        assert_eq!(grab.release(0)[0], Action::Lock { window: "a".into(), slot: -1 });
     }
 
     #[test]

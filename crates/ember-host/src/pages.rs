@@ -9,7 +9,7 @@
 //! - `files.list {path}`, `files.open {path}`: a folder's entries and opening a file with the
 //!   desktop's default app (`gio open`); only paths inside the home folder.
 //!
-//! Parsers are pure and tested; nothing here writes files.
+//! The audio worker and its profile state live in `patchbay.rs`.
 
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -75,185 +75,6 @@ pub fn installed_apps() -> Vec<App> {
     }
     apps.sort_by_key(|a| a.name.to_lowercase());
     apps
-}
-
-// ---------------------------------------------------------------- audio graph
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct Port {
-    pub id: u32,
-    pub channel: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct Node {
-    pub id: u32,
-    pub name: String,
-    /// "Audio/Sink", "Stream/Output/Audio", ...
-    pub class: String,
-    #[serde(skip)]
-    pub outs: Vec<Port>,
-    #[serde(skip)]
-    pub ins: Vec<Port>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct Link {
-    pub id: u32,
-    pub out_node: u32,
-    pub out_port: u32,
-    pub in_node: u32,
-    pub in_port: u32,
-}
-
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Graph {
-    pub nodes: Vec<Node>,
-    pub links: Vec<Link>,
-}
-
-/// Audio nodes, their ports and the links between them from `pw-dump` JSON.
-pub fn parse_pw_dump(text: &str) -> Graph {
-    let Ok(Value::Array(objs)) = serde_json::from_str::<Value>(text) else { return Graph::default() };
-    let mut g = Graph::default();
-    let id = |o: &Value| o["id"].as_u64().map(|v| v as u32);
-    for o in &objs {
-        if o["type"] == "PipeWire:Interface:Node" {
-            let p = &o["info"]["props"];
-            let class = p["media.class"].as_str().unwrap_or_default();
-            if !class.contains("Audio") {
-                continue;
-            }
-            let name = p["node.description"].as_str().or(p["node.nick"].as_str()).or(p["application.name"].as_str()).or(p["node.name"].as_str()).unwrap_or("?");
-            if let Some(nid) = id(o) {
-                g.nodes.push(Node { id: nid, name: name.to_string(), class: class.to_string(), outs: Vec::new(), ins: Vec::new() });
-            }
-        }
-    }
-    for o in &objs {
-        if o["type"] == "PipeWire:Interface:Port" {
-            let p = &o["info"]["props"];
-            let (Some(pid), Some(nid)) = (id(o), p["node.id"].as_u64()) else { continue };
-            let Some(n) = g.nodes.iter_mut().find(|n| n.id == nid as u32) else { continue };
-            if p["port.monitor"].as_bool() == Some(true) {
-                continue;
-            }
-            let port = Port { id: pid, channel: p["audio.channel"].as_str().unwrap_or("MONO").to_string() };
-            match p["port.direction"].as_str() {
-                Some("out") => n.outs.push(port),
-                Some("in") => n.ins.push(port),
-                _ => {}
-            }
-        } else if o["type"] == "PipeWire:Interface:Link" {
-            let i = &o["info"];
-            let f = |k: &str| i[k].as_u64().map(|v| v as u32);
-            if let (Some(lid), Some(on), Some(op), Some(inn), Some(ip)) = (id(o), f("output-node-id"), f("output-port-id"), f("input-node-id"), f("input-port-id")) {
-                g.links.push(Link { id: lid, out_node: on, out_port: op, in_node: inn, in_port: ip });
-            }
-        }
-    }
-    g.nodes.retain(|n| !n.outs.is_empty() || !n.ins.is_empty());
-    g.links.retain(|l| g.nodes.iter().any(|n| n.id == l.out_node) && g.nodes.iter().any(|n| n.id == l.in_node));
-    g
-}
-
-/// Port pairs that link node `out` to node `inp`: same channel, else mono to every input,
-/// else in order.
-pub fn port_pairs(out: &Node, inp: &Node) -> Vec<(u32, u32)> {
-    let mut v = Vec::new();
-    for (k, o) in out.outs.iter().enumerate() {
-        let same: Vec<_> = inp.ins.iter().filter(|i| i.channel == o.channel).collect();
-        if !same.is_empty() {
-            v.extend(same.iter().map(|i| (o.id, i.id)));
-        } else if out.outs.len() == 1 {
-            v.extend(inp.ins.iter().map(|i| (o.id, i.id)));
-        } else if let Some(i) = inp.ins.get(k) {
-            v.push((o.id, i.id));
-        }
-    }
-    v
-}
-
-impl Graph {
-    /// For the module: outputs (nodes with output ports), inputs, and node-level links.
-    pub fn to_json(&self) -> String {
-        let kind = |c: &str| match c {
-            "Audio/Sink" => "speaker",
-            "Audio/Source" => "mic",
-            c if c.starts_with("Stream/Output") => "app",
-            c if c.starts_with("Stream/Input") => "recorder",
-            _ => "other",
-        };
-        let side = |out: bool| -> Vec<Value> {
-            self.nodes
-                .iter()
-                .filter(|n| if out { !n.outs.is_empty() } else { !n.ins.is_empty() })
-                .map(|n| json!({"id": n.id, "name": n.name, "kind": kind(&n.class)}))
-                .collect()
-        };
-        let mut pairs: Vec<(u32, u32)> = self.links.iter().map(|l| (l.out_node, l.in_node)).collect();
-        pairs.sort();
-        pairs.dedup();
-        json!({"outputs": side(true), "inputs": side(false), "links": pairs}).to_string()
-    }
-}
-
-#[derive(Default)]
-struct AudioShared {
-    graph: Graph,
-    refreshing: bool,
-}
-
-/// The patch bay's graph, refreshed on a thread by `pw-dump`.
-#[derive(Default, Clone)]
-pub struct Audio(Arc<Mutex<AudioShared>>);
-
-impl Audio {
-    fn refresh(&self) {
-        {
-            let mut s = self.0.lock().unwrap();
-            if s.refreshing {
-                return;
-            }
-            s.refreshing = true;
-        }
-        let me = self.clone();
-        std::thread::spawn(move || {
-            let out = std::process::Command::new("pw-dump").output();
-            let g = out.ok().filter(|o| o.status.success()).map(|o| parse_pw_dump(&String::from_utf8_lossy(&o.stdout)));
-            let mut s = me.0.lock().unwrap();
-            if let Some(g) = g {
-                s.graph = g;
-            }
-            s.refreshing = false;
-        });
-    }
-
-    fn change(&self, args: &str, connect: bool) -> Result<String, String> {
-        let v: Value = serde_json::from_str(args).map_err(|e| e.to_string())?;
-        let (o, i) = (v["out"].as_u64().ok_or("missing out")? as u32, v["in"].as_u64().ok_or("missing in")? as u32);
-        let g = self.0.lock().unwrap().graph.clone();
-        let cmds: Vec<Vec<String>> = if connect {
-            let out = g.nodes.iter().find(|n| n.id == o).ok_or("unknown output")?;
-            let inp = g.nodes.iter().find(|n| n.id == i).ok_or("unknown input")?;
-            port_pairs(out, inp).into_iter().map(|(a, b)| vec![a.to_string(), b.to_string()]).collect()
-        } else {
-            g.links.iter().filter(|l| l.out_node == o && l.in_node == i).map(|l| vec!["-d".into(), l.id.to_string()]).collect()
-        };
-        if cmds.is_empty() {
-            return Err("nothing to change".into());
-        }
-        log::info!("[pages] audio {} {o} -> {i} ({} port link(s))", if connect { "connect" } else { "disconnect" }, cmds.len());
-        let me = self.clone();
-        std::thread::spawn(move || {
-            for c in cmds {
-                let _ = std::process::Command::new("pw-link").args(&c).output();
-            }
-            me.0.lock().unwrap().refreshing = false;
-            me.refresh();
-        });
-        Ok(String::new())
-    }
 }
 
 // ---------------------------------------------------------------- system stats
@@ -364,13 +185,29 @@ pub fn list_dir(p: &Path) -> Result<String, String> {
 pub struct Pages {
     apps: Arc<Mutex<Option<Vec<App>>>>,
     loading_apps: bool,
-    audio: Audio,
+    audio: crate::patchbay::Audio,
     stats: Stats,
 }
 
 impl Pages {
+    pub fn new(simulated: bool) -> Self {
+        Self { audio: crate::patchbay::Audio::start(simulated), ..Self::default() }
+    }
+
+    pub fn starts_on_desktop(&self) -> bool {
+        self.audio.starts_on_desktop
+    }
+
+    pub fn activate_profile(&self) {
+        self.audio.activate_profile();
+    }
+
+    pub fn shutdown(&mut self) {
+        self.audio.shutdown();
+    }
+
     pub fn handles(name: &str) -> bool {
-        matches!(name, "apps.list" | "audio.graph" | "audio.connect" | "audio.disconnect" | "system.stats" | "files.list" | "files.open")
+        crate::patchbay::Audio::handles(name) || matches!(name, "apps.list" | "system.stats" | "files.list" | "files.open")
     }
 
     pub fn call(&mut self, name: &str, args: &str) -> Result<String, String> {
@@ -386,12 +223,7 @@ impl Pages {
                 }
                 Err("loading".into())
             }
-            "audio.graph" => {
-                self.audio.refresh();
-                Ok(self.audio.0.lock().unwrap().graph.to_json())
-            }
-            "audio.connect" => self.audio.change(args, true),
-            "audio.disconnect" => self.audio.change(args, false),
+            name if crate::patchbay::Audio::handles(name) => self.audio.call(name, args),
             "system.stats" => Ok(self.stats.sample()),
             "files.list" | "files.open" => {
                 let v: Value = serde_json::from_str(args).unwrap_or(Value::Null);
@@ -419,34 +251,6 @@ mod tests {
         assert_eq!(a.name, "Calc");
         assert!(parse_desktop("y.desktop", "[Desktop Entry]\nType=Application\nName=Y\nNoDisplay=true\n").is_none());
         assert!(parse_desktop("z.desktop", "[Desktop Entry]\nType=Link\nName=Z\n").is_none());
-    }
-
-    const DUMP: &str = r#"[
-      {"id": 40, "type": "PipeWire:Interface:Node", "info": {"props": {"media.class": "Audio/Sink", "node.description": "Speakers"}}},
-      {"id": 41, "type": "PipeWire:Interface:Node", "info": {"props": {"media.class": "Stream/Output/Audio", "application.name": "Player"}}},
-      {"id": 42, "type": "PipeWire:Interface:Node", "info": {"props": {"media.class": "Video/Source", "node.name": "cam"}}},
-      {"id": 50, "type": "PipeWire:Interface:Port", "info": {"props": {"node.id": 40, "port.direction": "in", "audio.channel": "FL"}}},
-      {"id": 51, "type": "PipeWire:Interface:Port", "info": {"props": {"node.id": 40, "port.direction": "in", "audio.channel": "FR"}}},
-      {"id": 52, "type": "PipeWire:Interface:Port", "info": {"props": {"node.id": 40, "port.direction": "out", "audio.channel": "FL", "port.monitor": true}}},
-      {"id": 53, "type": "PipeWire:Interface:Port", "info": {"props": {"node.id": 41, "port.direction": "out", "audio.channel": "FL"}}},
-      {"id": 54, "type": "PipeWire:Interface:Port", "info": {"props": {"node.id": 41, "port.direction": "out", "audio.channel": "FR"}}},
-      {"id": 60, "type": "PipeWire:Interface:Link", "info": {"output-node-id": 41, "output-port-id": 53, "input-node-id": 40, "input-port-id": 50}}
-    ]"#;
-
-    #[test]
-    fn pipewire_graph() {
-        let g = parse_pw_dump(DUMP);
-        assert_eq!(g.nodes.len(), 2, "video and empty nodes dropped");
-        assert_eq!(g.links.len(), 1);
-        let (sink, player) = (&g.nodes[0], &g.nodes[1]);
-        assert!(sink.outs.is_empty(), "monitor ports ignored");
-        assert_eq!(port_pairs(player, sink), vec![(53, 50), (54, 51)]);
-        let mono = Node { id: 1, name: "mic".into(), class: "Audio/Source".into(), outs: vec![Port { id: 9, channel: "MONO".into() }], ins: vec![] };
-        assert_eq!(port_pairs(&mono, sink), vec![(9, 50), (9, 51)]);
-        let j: Value = serde_json::from_str(&g.to_json()).unwrap();
-        assert_eq!(j["outputs"][0]["kind"], "app");
-        assert_eq!(j["inputs"][0]["name"], "Speakers");
-        assert_eq!(j["links"], json!([[41, 40]]));
     }
 
     #[test]

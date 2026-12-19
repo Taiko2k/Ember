@@ -1,6 +1,6 @@
 //! Moving a free panel with the grip (FEATURES 7.2): the grabbed point stays on the laser at
 //! the distance it was grabbed at, and the panel keeps turning towards the head while it moves.
-//! Shared by the keyboard and the volume panel. All positions are in the anchor's frame.
+//! Positions are in the dashboard anchor's frame.
 //!
 //! Orientation: yaw towards the head, never roll. Pitch is either a fixed lean (the keyboard's
 //! 30° back, so its tilt survives the turn) or, with no lean, the full elevation towards the

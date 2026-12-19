@@ -1,18 +1,16 @@
-//! Edge and corner resize drag (FEATURES 4.3, 4.4, 2.25): the state machine, the laser-to-plane
-//! maths and the "keep showing the requested size until the layout catches up" memory. The
-//! geometry itself (hit, clamp, tap rule) lives in `ember_layout::interact`; this file only
-//! sequences it. Pure: the app feeds it button events, laser rays and the current panels.
+//! Bottom-right corner resize drag (FEATURES 4.3, 4.4, 2.25): the state machine, the laser-to-plane
+//! maths and the preview grip position while the layout catches up. Size limits and tap
+//! thresholds come from `ember_layout::interact`. The app feeds in events and laser rays.
 
-use ember_layout::interact::{is_tap, resize_hit, resize_preview, Edges, ResizePreview};
+use ember_layout::interact::{is_tap, resize_preview, Edges, ResizePreview};
 use ember_layout::ExtLimits;
-use ember_proto::windows::WindowInstance;
 use glam::{Quat, Vec2, Vec3};
 use serde_json::Value;
 
 use super::placement::WinPanel;
 use crate::xr::surface;
 
-/// After release, keep the requested border this long if the layout never reports the size.
+/// After release, keep the requested grip position this long if the layout never reports the size.
 pub const PENDING_TIMEOUT_SECS: f64 = 1.0;
 /// Pixel tolerance when comparing the layout's size with the requested one.
 const SIZE_EPS_PX: f32 = 1.0;
@@ -44,13 +42,11 @@ impl Frame {
     }
 }
 
-/// A window edge a laser can grab right now.
+/// A bottom-right grip a laser can grab right now.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct EdgeTarget {
+pub struct GripTarget {
     pub index: usize,
-    pub edges: Edges,
     pub local: Vec2,
-    pub size: Vec2,
     pub limits: ExtLimits,
 }
 
@@ -63,26 +59,6 @@ pub fn limits_in_layout(layout: &Value, id: &str) -> Option<ExtLimits> {
         .flatten()
         .find(|t| t["id"].as_str() == Some(id))
         .and_then(|t| serde_json::from_value(t.get("limits")?.clone()).ok())
-}
-
-/// The nearest resizable window edge under a laser that is pointing past (not at) a window.
-/// `showing(key)` says whether that window's glow is already up (sticky reach). Windows whose
-/// layout `limits` is null never qualify (4.4).
-pub fn edge_target(panels: &[WinPanel], layout: &Value, origin: Vec3, dir: Vec3, showing: impl Fn(&str) -> bool) -> Option<EdgeTarget> {
-    panels
-        .iter()
-        .enumerate()
-        .filter(|(_, p)| p.popup_of.is_none() && matches!(p.instance, WindowInstance::Tile | WindowInstance::Detached))
-        .filter_map(|(index, p)| {
-            let inv = p.rot.inverse();
-            let (t, x, y) = surface::ray_hit(inv * (origin - p.pos), inv * dir, p.curve_radius)?;
-            let (local, size) = (Vec2::new(x, y), Vec2::new(p.size.0, p.size.1));
-            let edges = resize_hit(local, size, showing(&p.key))?;
-            let limits = limits_in_layout(layout, &p.window)?;
-            Some((t, EdgeTarget { index, edges, local, size, limits }))
-        })
-        .min_by(|a, b| a.0.total_cmp(&b.0))
-        .map(|a| a.1)
 }
 
 /// What the app should do after a button event.
@@ -98,7 +74,6 @@ struct Drag {
     src: Source,
     key: String,
     window: String,
-    edges: Edges,
     start_px: Vec2,
     mpp: f32,
     limits: ExtLimits,
@@ -112,7 +87,10 @@ struct Drag {
 
 impl Drag {
     fn preview(&self) -> Option<ResizePreview> {
-        resize_preview(self.start_px, self.mpp, self.edges, self.laser, Some(self.limits))
+        let half = self.start_px * self.mpp * 0.5;
+        let corner = Vec2::new(half.x, -half.y);
+        let edges = Edges { right: true, bottom: true, ..Default::default() };
+        resize_preview(self.start_px, self.mpp, edges, corner + (self.laser - self.start_laser), Some(self.limits))
     }
 }
 
@@ -126,7 +104,7 @@ struct Pending {
     until: f64,
 }
 
-/// What the border should draw: the panel key and the preview in the panel's own plane.
+/// The preview grip position in the original panel plane.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Shown {
     pub key: String,
@@ -159,8 +137,8 @@ impl Resizer {
         self.drag.is_some()
     }
 
-    /// Begin a drag on `panel`'s `target` edge; `false` if one is already running.
-    pub fn start(&mut self, now: f64, hand: usize, src: Source, panel: &WinPanel, target: &EdgeTarget) -> bool {
+    /// Begin a drag on `panel`'s `target` grip; `false` if one is already running.
+    pub fn start(&mut self, now: f64, hand: usize, src: Source, panel: &WinPanel, target: &GripTarget) -> bool {
         if self.drag.is_some() || panel.mpp() <= 0.0 {
             return false;
         }
@@ -170,7 +148,6 @@ impl Resizer {
             src,
             key: panel.key.clone(),
             window: panel.window.clone(),
-            edges: target.edges,
             start_px: Vec2::new(panel.source[2] as f32, panel.source[3] as f32),
             mpp: panel.mpp(),
             limits: target.limits,
@@ -235,7 +212,7 @@ impl Resizer {
         Some(Action::Apply { window: d.window, w: p.size_px.x as i32, h: p.size_px.y as i32 })
     }
 
-    /// The requested size is shown by the layout itself now (a predicted slot): drop the pending border.
+    /// The requested size is shown by the layout itself now (a predicted slot): drop the pending preview.
     pub fn settle(&mut self) {
         self.pending = None;
     }
@@ -247,7 +224,7 @@ impl Resizer {
         self.swallow = Default::default();
     }
 
-    /// Per frame: drop a drag whose window vanished, and a pending border once the layout
+    /// Per frame: drop a drag whose window vanished, and a pending preview once the layout
     /// reports the requested size (or any other new size) or the timeout passes.
     pub fn update(&mut self, now: f64, panels: &[WinPanel]) {
         if self.drag.as_ref().is_some_and(|d| !panels.iter().any(|p| p.key == d.key)) {
@@ -262,7 +239,7 @@ impl Resizer {
         }
     }
 
-    /// The border to draw instead of the window's own: the live preview, else the requested size.
+    /// The live preview, or the requested size while waiting for the layout.
     pub fn shown(&self) -> Option<Shown> {
         if let Some(d) = &self.drag {
             return Some(Shown { key: d.key.clone(), preview: d.preview()? });
@@ -300,9 +277,9 @@ mod tests {
         ], "pinned": []})
     }
 
-    fn target(_: &WinPanel) -> EdgeTarget {
+    fn target(_: &WinPanel) -> GripTarget {
         let limits = limits_in_layout(&layout(), "win:1").unwrap();
-        EdgeTarget { index: 0, edges: Edges { right: true, ..Default::default() }, local: Vec2::new(0.52, 0.0), size: Vec2::new(1.0, 0.6), limits }
+        GripTarget { index: 0, local: Vec2::new(0.52, -0.32), limits }
     }
 
     #[test]
@@ -310,12 +287,7 @@ mod tests {
         assert!(limits_in_layout(&layout(), "win:1").is_some());
         assert!(limits_in_layout(&layout(), "win:2").is_none());
         assert!(limits_in_layout(&layout(), "win:9").is_none());
-        let mut p = panel();
-        p.window = "win:2".into();
-        // Laser just past the right edge, in the panel plane (z = -1.0), pointing straight at it.
-        let o = Vec3::new(0.55, 1.5, 0.0);
-        assert!(edge_target(&[panel()], &layout(), o, Vec3::NEG_Z, |_| false).is_some());
-        assert!(edge_target(&[p], &layout(), o, Vec3::NEG_Z, |_| false).is_none());
+
     }
 
     #[test]
@@ -324,12 +296,12 @@ mod tests {
         let mut r = Resizer::default();
         assert!(r.start(0.0, 1, Source::Trigger, &p, &target(&p)));
         assert!(r.consumes(1) && !r.consumes(0));
-        r.laser(Some(Vec2::new(0.7, 0.0))); // right edge 0.2 m further: +200 px
-        assert_eq!(r.shown().unwrap().preview.size_px, Vec2::new(1200.0, 600.0));
+        r.laser(Some(Vec2::new(0.72, -0.42))); // 200 px wider and 100 px taller
+        assert_eq!(r.shown().unwrap().preview.size_px, Vec2::new(1200.0, 700.0));
         let a = r.button(2.0, 1, Source::Trigger, false);
-        assert_eq!(a, Some(Action::Apply { window: "win:1".into(), w: 1200, h: 600 }));
+        assert_eq!(a, Some(Action::Apply { window: "win:1".into(), w: 1200, h: 700 }));
         assert!(!r.is_dragging() && !r.consumes(1));
-        // Border stays at the requested size until the layout reports it.
+        // The grip stays at the requested size until the layout reports it.
         assert!(r.shown().is_some());
         r.update(2.5, &[p.clone()]);
         assert!(r.shown().is_some());
@@ -344,7 +316,7 @@ mod tests {
         let p = panel();
         let mut r = Resizer::default();
         r.start(0.0, 0, Source::Grip, &p, &target(&p));
-        r.laser(Some(Vec2::new(0.7, 0.0)));
+        r.laser(Some(Vec2::new(0.72, -0.42)));
         r.button(2.0, 0, Source::Grip, false);
         r.update(2.0 + PENDING_TIMEOUT_SECS + 0.01, &[p]);
         assert!(r.shown().is_none());
@@ -355,7 +327,7 @@ mod tests {
         let p = panel();
         let mut r = Resizer::default();
         r.start(0.0, 0, Source::Trigger, &p, &target(&p));
-        r.laser(Some(Vec2::new(5.0, 0.0)));
+        r.laser(Some(Vec2::new(5.0, -0.32)));
         assert_eq!(r.shown().unwrap().preview.size_px.x, 2000.0);
     }
 
@@ -367,7 +339,7 @@ mod tests {
         // Released quickly without moving: locked, still dragging, no action.
         assert_eq!(r.button(0.1, 0, Source::Trigger, false), None);
         assert!(r.is_dragging());
-        r.laser(Some(Vec2::new(0.6, 0.0)));
+        r.laser(Some(Vec2::new(0.62, -0.32)));
         // Next press applies; its release is swallowed.
         let a = r.button(3.0, 0, Source::Trigger, true);
         assert_eq!(a, Some(Action::Apply { window: "win:1".into(), w: 1100, h: 600 }));
@@ -381,7 +353,7 @@ mod tests {
         let p = panel();
         let mut r = Resizer::default();
         r.start(0.0, 0, Source::Trigger, &p, &target(&p));
-        r.laser(Some(Vec2::new(0.54, 0.0))); // 20 mm moved
+        r.laser(Some(Vec2::new(0.54, -0.32))); // 20 mm moved
         assert!(r.button(0.1, 0, Source::Trigger, false).is_some());
     }
 
@@ -392,8 +364,8 @@ mod tests {
         r.start(0.0, 0, Source::Trigger, &p, &target(&p));
         assert_eq!(r.button(1.0, 0, Source::Grip, false), None);
         assert!(r.is_dragging());
-        r.laser(Some(Vec2::new(0.5, 0.0)));
-        assert_eq!(r.button(1.0, 0, Source::Trigger, false), None); // right edge back at 0.5 m: no change
+        r.laser(Some(Vec2::new(0.52, -0.32)));
+        assert_eq!(r.button(1.0, 0, Source::Trigger, false), None);
         assert!(!r.is_dragging() && r.shown().is_none());
     }
 }

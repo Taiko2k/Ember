@@ -24,11 +24,12 @@ export function parseState(unpacked) {
     const [serial, monitors, logical, props] = unpacked;
     return {
         serial,
+        globalScale: !!props?.['global-scale-required'],
         layoutMode: props?.['layout-mode'] ?? LAYOUT_LOGICAL,
         monitors: monitors.map(([spec, modes]) => ({
             connector: spec[0],
-            modes: modes.map(([id, width, height, refresh, , , mprops]) => ({
-                id, width, height, refresh,
+            modes: modes.map(([id, width, height, refresh, , scales, mprops]) => ({
+                id, width, height, refresh, scales,
                 current: !!mprops?.['is-current'],
                 preferred: !!mprops?.['is-preferred'],
             })),
@@ -43,6 +44,17 @@ export function parseState(unpacked) {
 function currentMode(monitor) {
     return monitor.modes.find(m => m.current) ?? monitor.modes.find(m => m.preferred) ??
         monitor.modes[0] ?? null;
+}
+
+// Use the exact floating-point values advertised by this mode. A fractional
+// scale can be slightly different from the percentage displayed in Settings.
+export function dashboardScales(state, connector) {
+    const monitor = state.monitors.find(m => m.connector === connector);
+    if (!monitor || state.globalScale || state.layoutMode !== LAYOUT_LOGICAL)
+        return [];
+    const scales = currentMode(monitor)?.scales ?? [];
+    return [...new Set(scales.filter(s => Number.isFinite(s) && s >= 1 && s <= 4))]
+        .sort((a, b) => a - b);
 }
 
 // The layout of every monitor except `exclude` (connectors), to put back later.

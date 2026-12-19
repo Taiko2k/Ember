@@ -32,7 +32,7 @@ impl Page {
     fn poll_ns(self) -> Option<u64> {
         match self {
             Page::Monitor => Some(NS),
-            Page::Audio => Some(2 * NS),
+            Page::Audio => Some(NS / 2),
             Page::Apps | Page::Files => None,
         }
     }
@@ -42,26 +42,6 @@ impl Page {
 pub struct App {
     pub id: String,
     pub name: String,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct AudioNode {
-    pub id: u32,
-    pub name: String,
-    pub kind: String,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-pub struct AudioGraph {
-    pub outputs: Vec<AudioNode>,
-    pub inputs: Vec<AudioNode>,
-    pub links: Vec<(u32, u32)>,
-}
-
-impl AudioGraph {
-    pub fn linked(&self, out: u32, inp: u32) -> bool {
-        self.links.contains(&(out, inp))
-    }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -81,8 +61,6 @@ pub struct Folder {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Target {
     App(usize),
-    Output(u32),
-    Input(u32),
     Entry(usize),
     Up,
 }
@@ -100,8 +78,7 @@ pub struct Pages {
     page: Option<Page>,
     targets: Vec<(Id, Target)>,
     apps: Option<Vec<App>>,
-    audio: AudioGraph,
-    selected_out: Option<u32>,
+    patchbay: crate::patchbay::Patchbay,
     stats: Value,
     folder: Option<Folder>,
     pending: Vec<(CommandId, &'static str)>,
@@ -127,8 +104,7 @@ impl Pages {
             page: None,
             targets: Vec::new(),
             apps: None,
-            audio: AudioGraph::default(),
-            selected_out: None,
+            patchbay: crate::patchbay::Patchbay::new(),
             stats: Value::Null,
             folder: None,
             pending: Vec::new(),
@@ -141,6 +117,7 @@ impl Pages {
     }
 
     pub fn set_theme(&mut self, toml: &str) {
+        self.patchbay.set_theme(toml);
         let r = if toml.trim().is_empty() { Ok(self.ui.set_theme(Theme::default())) } else { self.ui.reload_theme(toml) };
         if r.unwrap_or(false) {
             self.rebuild = true;
@@ -208,10 +185,8 @@ impl Pages {
                 true
             }
             "audio.graph" => {
-                let g: AudioGraph = serde_json::from_str(body).unwrap_or_default();
-                let c = g != self.audio;
-                self.audio = g;
-                c
+                self.patchbay.set_graph(body);
+                false
             }
             "system.stats" => {
                 self.stats = serde_json::from_str(body).unwrap_or(Value::Null);
@@ -280,40 +255,7 @@ impl Pages {
                     }
                 }
             },
-            Page::Audio => {
-                ui.label(head, "Pick an output, then the inputs it should play into", "help");
-                let cols = ui.add(sheet, Div::new().row().gap(ui.dim("space.xl")).grow(1.0));
-                let col_w = (inner_w - ui.dim("space.xl")) * 0.5;
-                let icon = |kind: &str| match kind {
-                    "speaker" => "icon:volume",
-                    "mic" => "icon:microphone",
-                    "app" => "icon:apps",
-                    _ => "icon:patchbay",
-                };
-                for (side, nodes) in [(true, &self.audio.outputs), (false, &self.audio.inputs)] {
-                    let col = ui.add(cols, Div::new().col().w(col_w).gap(ui.dim("space.xs")));
-                    ui.label(col, if side { "Outputs" } else { "Inputs" }, "heading");
-                    let (_, list) = ui.scroll_list(col, Div::new().grow(1.0));
-                    for n in nodes.iter() {
-                        let lit = if side { self.selected_out == Some(n.id) } else { self.selected_out.is_some_and(|o| self.audio.linked(o, n.id)) };
-                        let mut row = Div::new().row().w_pct(1.0).h(ui.dim("row.h")).pad_xy(ui.dim("space.md"), 0.0).gap(ui.dim("space.md")).radius(ui.dim("radius.md"));
-                        if lit {
-                            row = row.fill(ui.fill("selected_fill"));
-                        }
-                        let r = ui.button(list, row);
-                        ui.icon(r, icon(&n.kind), 26.0, Some("rail_icon"));
-                        ui.label(r, &ember_ui::shorten(&n.name, ((col_w - 140.0) / 12.0) as usize), if lit { "label_selected" } else { "label" });
-                        ui.add(r, Div::new().grow(1.0));
-                        let links = if side { self.audio.links.iter().filter(|l| l.0 == n.id).count() } else { self.audio.links.iter().filter(|l| l.1 == n.id).count() };
-                        if !side && lit {
-                            ui.icon(r, "icon:check", 22.0, Some("success"));
-                        } else if links > 0 {
-                            ui.label(r, &format!("{links}"), "readout");
-                        }
-                        self.targets.push((r, if side { Target::Output(n.id) } else { Target::Input(n.id) }));
-                    }
-                }
-            }
+            Page::Audio => unreachable!("the patch bay draws its own floating elements"),
             Page::Monitor => {
                 let s = &self.stats;
                 let f = |v: &Value| v.as_f64();
@@ -382,23 +324,6 @@ impl Pages {
                 self.close();
                 return Some(Action::Launch(id));
             }
-            Target::Output(o) => {
-                self.selected_out = if self.selected_out == Some(o) { None } else { Some(o) };
-                self.rebuild = true;
-            }
-            Target::Input(i) => {
-                let o = self.selected_out?;
-                let name = if self.audio.linked(o, i) { "audio.disconnect" } else { "audio.connect" };
-                self.request(next_id, name, json!({"out": o, "in": i}), out);
-                // Show it at once; the next graph poll confirms.
-                if name == "audio.connect" {
-                    self.audio.links.push((o, i));
-                } else {
-                    self.audio.links.retain(|l| *l != (o, i));
-                }
-                self.next_poll = 0;
-                self.rebuild = true;
-            }
             Target::Entry(i) => {
                 let folder = self.folder.as_ref()?;
                 let e = folder.entries.get(i)?;
@@ -419,6 +344,10 @@ impl Pages {
     }
 
     pub fn pointer(&mut self, hand: Hand, x: f32, y: f32, kind: PointerKind, next_id: &mut u64, out: &mut Output) -> Vec<Action> {
+        if self.page == Some(Page::Audio) {
+            self.patchbay.pointer(hand, x, y, kind, next_id, out);
+            return Vec::new();
+        }
         let mut events = Vec::new();
         match kind {
             PointerKind::Enter | PointerKind::Move => {
@@ -462,7 +391,9 @@ impl Pages {
 
     /// The page's panel over the main window (removed when no page is open).
     pub fn output(&mut self, frame: &crate::model::MainFrame, out: &mut Output) {
-        if self.page.is_none() {
+        let audio = self.page == Some(Page::Audio);
+        self.patchbay.output(audio, frame, out);
+        if self.page.is_none() || audio {
             if self.sent.take().is_some() {
                 out.panels.push(PanelUpdate::Remove { id: PANEL });
                 self.ui.clear();
@@ -496,6 +427,7 @@ impl Pages {
     }
 
     pub fn resend(&mut self) {
+        self.patchbay.resend();
         self.sent = None;
         self.rebuild = true;
     }
@@ -549,27 +481,6 @@ mod tests {
         let mut out2 = Output::default();
         p.output(&frame, &mut out2);
         assert!(out2.panels.iter().any(|u| matches!(u, PanelUpdate::Remove { id: PANEL })));
-    }
-
-    #[test]
-    fn patch_bay_links_and_unlinks() {
-        let mut p = Pages::new();
-        let frame = crate::model::MainFrame::fallback(1.0);
-        let (mut out, mut next) = (Output::default(), 1);
-        p.toggle(Page::Audio);
-        p.poll(0, &mut next, &mut out);
-        ok(&mut p, &out, "audio.graph", r#"{"outputs":[{"id":41,"name":"Player","kind":"app"}],"inputs":[{"id":40,"name":"Speakers","kind":"speaker"},{"id":43,"name":"Headset","kind":"speaker"}],"links":[[41,40]]}"#);
-        p.output(&frame, &mut out);
-        click(&mut p, Target::Output(41), &mut next, &mut out);
-        p.output(&frame, &mut out);
-        let mut out = Output::default();
-        click(&mut p, Target::Input(43), &mut next, &mut out);
-        assert!(out.commands.iter().any(|c| matches!(&c.kind, CommandKind::Host { name, args_json } if name == "audio.connect" && args_json.contains("43"))));
-        assert!(p.audio.linked(41, 43));
-        p.output(&frame, &mut out);
-        let mut out = Output::default();
-        click(&mut p, Target::Input(40), &mut next, &mut out);
-        assert!(out.commands.iter().any(|c| matches!(&c.kind, CommandKind::Host { name, .. } if name == "audio.disconnect")));
     }
 
     #[test]

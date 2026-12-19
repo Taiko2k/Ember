@@ -12,7 +12,6 @@ use glam::{Mat4, Vec4};
 use super::device::VkContext;
 use super::image::HostBuffer;
 use super::shaders::{ShaderSet, module};
-use ember_layout::spec::{GLOW_LENGTH, GLOW_STROKE_WIDTH};
 
 const MODE_LASER: u32 = 2;
 const MODE_RING: u32 = 3;
@@ -36,7 +35,6 @@ struct PushConstants {
     mode: u32,
     _pad: [u32; 3],
     extra: Vec4,
-    glow: Vec4,
 }
 
 /// What the lasers layer draws this frame (all in stage space).
@@ -70,7 +68,7 @@ pub struct ButtonDraw {
     pub amber: [f32; 3],
 }
 
-/// One window border (and the resize glows on it). Colours are linear.
+/// One slot outline. Colours are linear.
 pub struct BorderDraw {
     /// Window centre pose with the quad's scale: x/z = quad half width, y = quad half height.
     pub model: Mat4,
@@ -80,8 +78,6 @@ pub struct BorderDraw {
     pub half_angle: f32,
     /// Linear RGB + opacity.
     pub color: Vec4,
-    /// Up to three glows: (centre along the outline in m, strength 0..1).
-    pub glows: Vec<(f32, f32)>,
 }
 
 struct Pipelines {
@@ -205,11 +201,11 @@ impl LaserLayer {
     }
 
     fn push(&self, cmd: vk::CommandBuffer, model: Mat4, color: Vec4, mode: u32) {
-        self.push_ex(cmd, model, color, mode, Vec4::ZERO, Vec4::ZERO);
+        self.push_ex(cmd, model, color, mode, Vec4::ZERO);
     }
 
-    fn push_ex(&self, cmd: vk::CommandBuffer, model: Mat4, color: Vec4, mode: u32, extra: Vec4, glow: Vec4) {
-        let pc = PushConstants { model, color, mode, _pad: [0; 3], extra, glow };
+    fn push_ex(&self, cmd: vk::CommandBuffer, model: Mat4, color: Vec4, mode: u32, extra: Vec4) {
+        let pc = PushConstants { model, color, mode, _pad: [0; 3], extra };
         let bytes = unsafe { std::slice::from_raw_parts(&pc as *const _ as *const u8, size_of::<PushConstants>()) };
         unsafe { self.device.cmd_push_constants(cmd, self.layout, vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT, 0, bytes) };
     }
@@ -240,20 +236,13 @@ impl LaserLayer {
             d.cmd_set_depth_test_enable(cmd, true);
             d.cmd_set_depth_write_enable(cmd, false);
             for b in &scene.borders {
-                // One draw per glow (the border itself is part of the first); a bare border if none.
-                let n = b.glows.len().max(1);
-                for i in 0..n {
-                    let (centre, strength) = b.glows.get(i).copied().unwrap_or((0.0, 0.0));
-                    let base = if i == 0 { b.color.w } else { 0.0 };
-                    let extra = Vec4::new(b.half[0], b.half[1], b.half_angle, strength);
-                    let glow = Vec4::new(centre, GLOW_LENGTH, GLOW_STROKE_WIDTH, base);
-                    self.push_ex(cmd, b.model, b.color.truncate().extend(1.0), MODE_BORDER, extra, glow);
-                    d.cmd_draw(cmd, crate::xr::surface::vertex_count(b.half_angle), 1, 0, 0);
-                }
+                let extra = Vec4::new(b.half[0], b.half[1], b.half_angle, 0.0);
+                self.push_ex(cmd, b.model, b.color, MODE_BORDER, extra);
+                d.cmd_draw(cmd, crate::xr::surface::vertex_count(b.half_angle), 1, 0, 0);
             }
             for b in &scene.buttons {
                 let amber = Vec4::new(b.amber[0], b.amber[1], b.amber[2], b.alpha);
-                self.push_ex(cmd, b.model, amber, MODE_BUTTON, Vec4::new(b.glyph as f32, b.hover, 0.0, b.half), Vec4::ZERO);
+                self.push_ex(cmd, b.model, amber, MODE_BUTTON, Vec4::new(b.glyph as f32, b.hover, 0.0, b.half));
                 d.cmd_draw(cmd, 6, 1, 0, 0);
             }
             for (m, c) in &scene.beams {

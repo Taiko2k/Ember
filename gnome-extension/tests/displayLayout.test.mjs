@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 
-import {logicalSize, parseState, planLayout, planRestore, snapshotLayout} from
+import {dashboardScales, logicalSize, parseState, planLayout, planRestore, snapshotLayout} from
     '../ember@ember.local/displayLayout.js';
 
 const mode = (w, h, hz, current = false) =>
@@ -179,4 +179,22 @@ test('after closing: put the snapshot back only when Mutter did not', () => {
     const unplugged = state([landscape()], [lm(0, 0, 1, 0, true, ['DP-1'])]);
     assert.equal(planRestore(snap, unplugged), null);
     assert.equal(planRestore(null, linear), null);
+});
+
+test('dashboard UI scale uses only the current virtual mode and keeps physical modes', () => {
+    const virtual = virtualMon();
+    virtual[1][0][5] = [3, 2, 1.501, 1, 2, 0.75];
+    const now = state([landscape(), virtual], [
+        lm(0, 0, 1, 0, true, ['DP-1']), lm(2560, 0, 2, 0, false, ['Meta-0']),
+    ]);
+    assert.deepEqual(dashboardScales(now, 'Meta-0'), [1, 1.501, 2, 3]);
+    const snap = snapshotLayout(now, ['Meta-0']);
+    const original = planLayout(snap, now, 'Meta-0', 2);
+    const scaled = planLayout(snap, now, 'Meta-0', 3);
+    assert.deepEqual(scaled.configs[0], original.configs[0]);
+    assert.deepEqual(scaled.configs[1][5], original.configs[1][5]);
+    assert.equal(scaled.virtualRect.width, 1280);
+    assert.equal(scaled.virtualRect.height, 720);
+    assert.deepEqual(dashboardScales({...now, globalScale: true}, 'Meta-0'), []);
+    assert.deepEqual(dashboardScales({...now, layoutMode: 2}, 'Meta-0'), []);
 });

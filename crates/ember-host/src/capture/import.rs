@@ -27,6 +27,7 @@ pub struct ImportStats {
 /// Our copy of the latest stream frame: the filter's source (kept so a footprint change can
 /// refilter without waiting for a new frame).
 pub struct StreamCopy {
+    pub received_us: u64,
     pub img: GpuImage,
     pub fmt: PixFmt,
 }

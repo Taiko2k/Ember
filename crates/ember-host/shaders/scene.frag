@@ -20,21 +20,7 @@ void main() {
         vec2 q = abs(p) - h;
         float d = abs(length(max(q, 0.0)) + min(max(q.x, q.y), 0.0));
         // Soft border: 2.5 mm core, falling off over ~8 mm.
-        float a = (0.8 * (1.0 - smoothstep(0.0012, 0.0045, d)) + 0.35 * (1.0 - smoothstep(0.0, 0.010, d))) * pc.glow.w;
-        if (pc.glow.y > 0.0 && pc.extra.w > 0.0) {
-            // Position along the outline, as border.rs perimeter_param (bottom, right, top, left).
-            vec2 c = clamp(p, -h, h);
-            vec2 e = h - abs(c);
-            float s;
-            if (e.x < e.y) s = c.x > 0.0 ? 2.0 * h.x + (c.y + h.y) : 4.0 * h.x + 2.0 * h.y + (h.y - c.y);
-            else s = c.y > 0.0 ? 2.0 * h.x + 2.0 * h.y + (h.x - c.x) : c.x + h.x;
-            float len = 4.0 * (h.x + h.y);
-            float ds = abs(s - pc.glow.x);
-            ds = min(ds, len - ds);
-            float along = 1.0 - smoothstep(0.0, 0.5 * pc.glow.y, ds);
-            float across = 1.0 - smoothstep(0.35 * pc.glow.z, 0.8 * pc.glow.z, d);
-            a = max(a, pc.extra.w * along * across);
-        }
+        float a = (0.8 * (1.0 - smoothstep(0.0012, 0.0045, d)) + 0.35 * (1.0 - smoothstep(0.0, 0.010, d))) * pc.color.a;
         a = clamp(a, 0.0, 1.0);
         o_color = vec4(pc.color.rgb * a, a);   // premultiplied
     } else if (pc.mode == MODE_BUTTON) {

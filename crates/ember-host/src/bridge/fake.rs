@@ -26,7 +26,7 @@ pub const CANNED_APPS: &str = r#"[
   {"app_id": "ember-test-app.desktop", "name": "Test App", "icon": "", "favorite": false, "windows": ["Running, not shown"]}
 ]"#;
 
-const GAP: f64 = 16.0;
+const UI_SCALES: [f64; 9] = [1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 2.75, 3.0];
 const SPLIT_WIDTH_SCALE: f64 = 1.25;
 const MULTIPLE_WIDTH_SCALE: f64 = 2.0;
 const DASH_MAX_PX: f64 = 8192.0;
@@ -87,11 +87,12 @@ pub fn tile(n: usize, opened: (u32, u32, f64)) -> ((f64, f64), Vec<(f64, f64, f6
     if n == 0 {
         return (logical, vec![], physical);
     }
-    let tw = ((logical.0 - GAP * (n as f64 + 1.0)) / n as f64).floor();
-    let th = (h / s).floor() - 2.0 * GAP;
-    let row_w = n as f64 * tw + (n as f64 + 1.0) * GAP;
+    let gap = (32.0 / s).round();
+    let tw = ((logical.0 - gap * (n as f64 + 1.0)) / n as f64).floor();
+    let th = (h / s).floor() - 2.0 * gap;
+    let row_w = n as f64 * tw + (n as f64 + 1.0) * gap;
     let x0 = ((logical.0 - row_w) / 2.0).max(0.0);
-    let tiles = (0..n).map(|i| (x0 + GAP + i as f64 * (tw + GAP), GAP, tw, th)).collect();
+    let tiles = (0..n).map(|i| (x0 + gap + i as f64 * (tw + gap), gap, tw, th)).collect();
     (logical, tiles, physical)
 }
 
@@ -153,6 +154,8 @@ impl Model {
             .collect();
         let v = json!({
             "open": true, "view_open": self.view_open, "ready": true, "node_id": 0,
+            "ui_scales": UI_SCALES, "tile_gap": (32.0 / self.opened.2).round(),
+            "base_logical": [self.opened.0 as f64 / self.opened.2, self.opened.1 as f64 / self.opened.2],
             "monitor": {"connector": "Fake-0", "x": 0, "y": 0, "width": lw, "height": lh, "scale": self.opened.2},
             "desired_width_px": stream.0, "desired_height_px": stream.1,
             "focused_id": self.focused.map(|f| format!("win:{f}")),
@@ -230,6 +233,13 @@ impl Model {
                     bail!("org.ember.Bridge1.Error.UnknownWindow: {w}");
                 }
                 self.focused = Some(w);
+            }
+            "SetDashboardScale" => {
+                let scale = a.first().and_then(Value::as_f64).context("missing dashboard scale")?;
+                if !UI_SCALES.contains(&scale) {
+                    bail!("unsupported dashboard scale");
+                }
+                self.opened.2 = scale;
             }
             "LockWindow" => {
                 let w = Self::win_id(&s(0)?)?;

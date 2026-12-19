@@ -1,13 +1,8 @@
-//! The settings page (FEATURES 8) and the dashboard's other optional panels (the volume panel).
+//! The dashboard's settings page (FEATURES 8).
 //!
-//! The page opens from the Ember symbol on an empty dashboard and closes again from it, when a
-//! window is shown and when the overlay hides. A flat sheet at the main-area centre (8, 8.1):
-//! the page on the left, tabs Audio / General / Controls / Environment / About on the right. General holds the
-//! **Components** switches (the agent, the volume panel) and the **Feedback** switches (UI
-//! sounds, keyboard key sounds, hover haptics), in the switch style of 8.7. The values live in
-//! the host (`$XDG_CONFIG_HOME/ember/settings.toml`, panels/settings.rs): it sends them as the
-//! `Settings` signal and a switch sends `SetSetting { key: "ember_settings" }` with the one
-//! changed key; the switch flips at once and the host's answer confirms it.
+//! The Settings rail button opens the page. General holds the agent and feedback switches.
+//! The host saves these values in `$XDG_CONFIG_HOME/ember/settings.toml`. It sends the effective
+//! values in the `Settings` signal, and switches send changes through `ember_settings`.
 //!
 //! The Audio tab (8.3-8.6) lists Speakers and Microphone devices from the host's `AudioDevices`
 //! signal (panels/audio.rs): "Desktop default" on top, the preferred row highlighted. A click
@@ -15,15 +10,13 @@
 //! string, `null` = desktop default); "Use desktop defaults" sends `ember_audio_defaults`. While
 //! the tab is shown the module tells the host to poll (`audio.watch_devices`).
 //!
-//! Not built yet: the Audio tab's volume sliders (they live on the volume panel), 8.7's watch / clock / input-blocking
-//! switches, the credits (8.8).
+//! The Patch Bay provides volume controls.
 
 use serde::Deserialize;
-use ember_proto::{Button, Command, CommandId, CommandKind, Event, Hand, Output, PanelDesc, PanelId, PanelUpdate, Placement, PointerKind, Pose, Poses, SoundCue};
+use ember_proto::{Button, Command, CommandId, CommandKind, Event, Hand, Output, PanelDesc, PanelId, PanelUpdate, Placement, PointerKind, Pose, SoundCue};
 use ember_ui::display::{Fill, Rgba, Stop};
 use ember_ui::{AlignItemsReexport as Align, Div, Fonts, Id, PanelSize, Theme, Ui};
 
-use crate::volume::{self, Dock, VolumePanel};
 
 pub const PAGE: PanelId = PanelId(20);
 pub const SIGNAL: &str = "Settings";
@@ -110,7 +103,6 @@ pub struct Values {
     pub afterglow: bool,
     pub afterglow_unavailable: bool,
     pub agent: bool,
-    pub volume_panel: bool,
     pub sounds: bool,
     pub key_sounds: bool,
     pub hover_haptics: bool,
@@ -122,14 +114,13 @@ pub struct Values {
 
 impl Default for Values {
     fn default() -> Self {
-        Values { afterglow: false, afterglow_unavailable: false, agent: true, volume_panel: true, sounds: true, key_sounds: true, hover_haptics: true, block_game_input: true, screenshot_shortcut: true, ui_sound_commands: false }
+        Values { afterglow: false, afterglow_unavailable: false, agent: true, sounds: true, key_sounds: true, hover_haptics: true, block_game_input: true, screenshot_shortcut: true, ui_sound_commands: false }
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {
     Agent,
-    VolumePanel,
     Sounds,
     KeySounds,
     HoverHaptics,
@@ -137,7 +128,7 @@ pub enum Field {
     ScreenshotShortcut,
 }
 
-const COMPONENTS: [Field; 2] = [Field::Agent, Field::VolumePanel];
+const COMPONENTS: [Field; 1] = [Field::Agent];
 const CONTROLS: [Field; 2] = [Field::BlockGameInput, Field::ScreenshotShortcut];
 const FEEDBACK: [Field; 3] = [Field::Sounds, Field::KeySounds, Field::HoverHaptics];
 
@@ -145,7 +136,6 @@ impl Field {
     pub fn key(self) -> &'static str {
         match self {
             Field::Agent => "agent",
-            Field::VolumePanel => "volume_panel",
             Field::Sounds => "sounds",
             Field::KeySounds => "key_sounds",
             Field::HoverHaptics => "hover_haptics",
@@ -157,7 +147,6 @@ impl Field {
     fn title(self) -> &'static str {
         match self {
             Field::Agent => "Agent",
-            Field::VolumePanel => "Volume panel",
             Field::Sounds => "UI sounds",
             Field::KeySounds => "Keyboard key sounds",
             Field::HoverHaptics => "Hover haptics",
@@ -169,7 +158,6 @@ impl Field {
     fn help(self) -> &'static str {
         match self {
             Field::Agent => "The agent orb, its bubbles and its voice shortcut.",
-            Field::VolumePanel => "Speaker volume and mute next to the launcher.",
             Field::Sounds => "Soft ticks for hover, clicks and slider steps.",
             Field::KeySounds => "A click for each key on the VR keyboard.",
             Field::HoverHaptics => "A light pulse when the laser reaches a control.",
@@ -181,7 +169,6 @@ impl Field {
     pub fn get(self, v: &Values) -> bool {
         match self {
             Field::Agent => v.agent,
-            Field::VolumePanel => v.volume_panel,
             Field::Sounds => v.sounds,
             Field::KeySounds => v.key_sounds,
             Field::HoverHaptics => v.hover_haptics,
@@ -193,7 +180,6 @@ impl Field {
     fn set(self, v: &mut Values, on: bool) {
         match self {
             Field::Agent => v.agent = on,
-            Field::VolumePanel => v.volume_panel = on,
             Field::Sounds => v.sounds = on,
             Field::KeySounds => v.key_sounds = on,
             Field::HoverHaptics => v.hover_haptics = on,
@@ -243,7 +229,8 @@ pub struct Page {
     last: Option<Id>,
     watching: bool,
     rebuild: bool,
-    sent: Option<[f32; 2]>,
+    sent: Option<([f32; 2], Pose)>,
+    pub placement: Pose,
     hand: Option<Hand>,
 }
 
@@ -273,6 +260,7 @@ impl Page {
             watching: false,
             rebuild: true,
             sent: None,
+            placement: Pose { pos: PAGE_POS, rot: [0.0, 0.0, 0.0, 1.0] },
             hand: None,
         }
     }
@@ -358,10 +346,9 @@ impl Page {
         out.commands.push(Command { id: CommandId(0), kind: CommandKind::SetSetting { key: command.0.into(), value_json: command.1 } });
     }
 
-    /// Returns the field a switch changed, if any (already sent to the host).
-    pub fn pointer(&mut self, hand: Hand, x: f32, y: f32, kind: PointerKind, out: &mut Output) -> Option<(Field, bool)> {
+    pub fn pointer(&mut self, hand: Hand, x: f32, y: f32, kind: PointerKind, out: &mut Output) {
         if !self.open {
-            return None;
+            return;
         }
         let mut events = Vec::new();
         match kind {
@@ -389,7 +376,6 @@ impl Page {
             }
             _ => {}
         }
-        let mut changed = None;
         for e in events {
             match e {
                 ember_ui::Event::HoverChanged(h) => {
@@ -410,7 +396,6 @@ impl Page {
                         kind: CommandKind::SetSetting { key: KEY.into(), value_json: serde_json::json!({ field.key(): on }).to_string() },
                     });
                     self.feedback(out, hand, true);
-                    changed = Some((field, on));
                 }
                 ember_ui::Event::Click(id) => {
                     if let Some(pick) = self.picks.iter().find(|(i, _)| *i == id).map(|(_, p)| p.clone()) {
@@ -437,7 +422,6 @@ impl Page {
                 _ => {}
             }
         }
-        changed
     }
 
     // ------------------------------------------------------------ drawing
@@ -690,17 +674,26 @@ impl Page {
             }
         }
         let dl = self.ui.update().cloned().or_else(|| self.sent.is_none().then(|| self.ui.current().cloned()).flatten());
-        let Some(dl) = dl else { return };
-        if self.sent != Some(dl.size) {
-            let pose = Pose { pos: PAGE_POS, rot: [0.0, 0.0, 0.0, 1.0] };
-            out.panels.push(PanelUpdate::Set {
-                id: PAGE,
-                desc: PanelDesc { width_m: dl.size[0] * METRES_PER_PX, placement: Placement::Anchor(pose), display: dl.clone(), interactive: true, accepts: Vec::new() },
-            });
-            self.sent = Some(dl.size);
-        } else {
-            out.panels.push(PanelUpdate::Display { id: PAGE, display: dl });
+        let size = dl.as_ref().map(|d| d.size).or(self.sent.map(|(size, _)| size));
+        let Some(size) = size else { return };
+        let placement = Placement::Anchor(self.placement);
+        match dl {
+            Some(dl) if self.sent.is_none_or(|(old, _)| old != size) => {
+                out.panels.push(PanelUpdate::Set {
+                    id: PAGE,
+                    desc: PanelDesc { width_m: size[0] * METRES_PER_PX, placement, display: dl, interactive: true, accepts: Vec::new() },
+                });
+            }
+            dl => {
+                if let Some(display) = dl {
+                    out.panels.push(PanelUpdate::Display { id: PAGE, display });
+                }
+                if self.sent.is_some_and(|(_, old)| old != self.placement) {
+                    out.panels.push(PanelUpdate::Place { id: PAGE, placement });
+                }
+            }
         }
+        self.sent = Some((size, self.placement));
     }
 
     #[cfg(test)]
@@ -722,39 +715,27 @@ impl Page {
 
 // ---------------------------------------------------------------- the dashboard's hook
 
-/// The settings page and the volume panel, driven from the dashboard's update.
+/// The settings page, driven from the dashboard's update.
 #[derive(Default)]
 pub struct Panels {
     pub page: Page,
-    pub volume: VolumePanel,
     theme: Option<String>,
-    over_game: bool,
 }
 
 impl Panels {
     /// Every event of an update (the dashboard handles them too).
-    pub fn event(&mut self, ev: &Event, now: u64, poses: Option<&Poses>, out: &mut Output) {
+    pub fn event(&mut self, ev: &Event, out: &mut Output) {
         match ev {
             Event::Theme(t) => {
                 if self.theme.as_ref() != Some(t) {
                     self.theme = Some(t.clone());
                     self.page.set_theme(t);
-                    self.volume.set_theme(t);
                 }
             }
-            Event::OverGame(g) => {
-                self.over_game = *g;
-                self.volume.set_over_game(*g);
-            }
-            Event::OverlayVisible(false) => {
-                self.page.close();
-                self.volume.release();
-            }
+            Event::OverlayVisible(false) => self.page.close(),
             Event::BusSignal { name, body } if name == SIGNAL => match serde_json::from_str::<Values>(body) {
                 Ok(v) => {
                     self.page.set_values(v);
-                    self.volume.set_enabled(v.volume_panel);
-                    self.volume.hover_haptics = v.hover_haptics;
                     HOVER_HAPTICS.store(v.hover_haptics, std::sync::atomic::Ordering::Relaxed);
                 }
                 Err(e) => ember_proto::guest::log_string(ember_proto::guest::LOG_WARN, format!("dashboard: bad Settings signal: {e}")),
@@ -763,19 +744,7 @@ impl Panels {
                 Ok(d) => self.page.set_devices(d),
                 Err(e) => ember_proto::guest::log_string(ember_proto::guest::LOG_WARN, format!("dashboard: bad AudioDevices signal: {e}")),
             },
-            Event::BusSignal { name, body } if name == volume::SIGNAL => self.volume.set_device(body, now),
-            // 8: the page closes when a window is shown.
-            Event::BusSignal { name, body } if name == "ItemsChanged" => {
-                if crate::model::parse_items(body).is_ok_and(|items| items.iter().any(|i| i.shown)) {
-                    self.page.close();
-                }
-            }
-            Event::Pointer { panel: PAGE, hand, x, y, kind } => {
-                if let Some((Field::VolumePanel, on)) = self.page.pointer(*hand, *x, *y, *kind, out) {
-                    self.volume.set_enabled(on);
-                }
-            }
-            Event::Pointer { panel: volume::PANEL, hand, x, y, kind } => self.volume.pointer(*hand, *x, *y, *kind, poses, now, out),
+            Event::Pointer { panel: PAGE, hand, x, y, kind } => self.page.pointer(*hand, *x, *y, *kind, out),
             _ => {}
         }
     }
@@ -784,24 +753,11 @@ impl Panels {
     pub fn ember_clicked(&mut self) {
         self.page.toggle();
     }
-
-    /// Panel updates: the volume pill at `dock` (concept2: under the main window's left edge,
-    /// level with the window controls) and the settings page.
-    pub fn output_at(&mut self, dock: Option<Dock>, poses: Option<&Poses>, now_ns: u64, out: &mut Output) {
-        self.volume.follow(poses, now_ns);
-        self.volume.output(dock, out);
-        self.page.output(out);
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Where the volume pill's reference sits in these tests.
-    fn dock() -> Dock {
-        Dock { left: -0.45, center_y: -0.47, z: -0.35 }
-    }
 
     fn settings(json: &str) -> Event {
         Event::BusSignal { name: SIGNAL.into(), body: json.into() }
@@ -813,7 +769,7 @@ mod tests {
 
     fn click(p: &mut Panels, panel: PanelId, xy: (f32, f32), out: &mut Output) {
         for k in [PointerKind::Enter, PointerKind::Down(Button::Primary), PointerKind::Up(Button::Primary)] {
-            p.event(&ptr(panel, xy, k), 0, None, out);
+            p.event(&ptr(panel, xy, k), out);
         }
     }
 
@@ -850,8 +806,8 @@ mod tests {
         let mut p = Panels::default();
         let mut out = Output::default();
         p.ember_clicked();
-        p.event(&devices_signal(DEVICES), 0, None, &mut out);
-        p.output_at(Some(dock()), None, 0, &mut out);
+        p.event(&devices_signal(DEVICES), &mut out);
+        p.page.output(&mut out);
         (p, out)
     }
 
@@ -881,11 +837,11 @@ mod tests {
         assert!(ember_ui::shorten(long, NAME_CHARS).chars().count() == 37);
         let xy = row_center(&mut p, &Pick::Device(Dir::Output, Some("usb".into())));
         let mut out = Output::default();
-        p.event(&ptr(PAGE, xy, PointerKind::Enter), 0, None, &mut out);
+        p.event(&ptr(PAGE, xy, PointerKind::Enter), &mut out);
         assert_eq!(p.page.hint, long);
         // Closing the page stops the polling.
-        p.event(&Event::OverlayVisible(false), 0, None, &mut out);
-        p.output_at(Some(dock()), None, 0, &mut out);
+        p.event(&Event::OverlayVisible(false), &mut out);
+        p.page.output(&mut out);
         assert!(out.commands.iter().any(|c| matches!(&c.kind, CommandKind::Host { args_json, .. } if args_json == r#"{"on":false}"#)));
     }
 
@@ -927,8 +883,8 @@ mod tests {
         let mut p = Panels::default();
         let mut out = Output::default();
         p.ember_clicked();
-        p.event(&devices_signal(r#"{"available":false}"#), 0, None, &mut out);
-        p.output_at(Some(dock()), None, 0, &mut out);
+        p.event(&devices_signal(r#"{"available":false}"#), &mut out);
+        p.page.output(&mut out);
         assert!(p.page.picks.is_empty());
         assert_eq!(p.page.hint, NO_PACTL);
     }
@@ -943,11 +899,11 @@ mod tests {
     fn page_opens_closes_and_switches_send_settings() {
         let mut p = Panels::default();
         let mut out = Output::default();
-        p.output_at(Some(dock()), None, 0, &mut out);
+        p.page.output(&mut out);
         assert!(!out.panels.iter().any(|u| matches!(u, PanelUpdate::Set { id: PAGE, .. })), "closed at start");
         p.ember_clicked();
         let mut out = Output::default();
-        p.output_at(Some(dock()), None, 0, &mut out);
+        p.page.output(&mut out);
         let size = out.panels.iter().find_map(|u| match u {
             PanelUpdate::Set { id: PAGE, desc } => Some(desc.display.size),
             _ => None,
@@ -964,18 +920,19 @@ mod tests {
         assert_eq!(set_settings(&out), vec![r#"{"agent":false}"#.to_string()]);
         assert!(!p.page.values.agent);
         // The host's answer keeps it; another value from the host wins.
-        p.event(&settings(r#"{"agent":false,"volume_panel":true,"sounds":true,"key_sounds":true,"hover_haptics":true}"#), 0, None, &mut out);
+        p.event(&settings(r#"{"agent":false,"sounds":true,"key_sounds":true,"hover_haptics":true}"#), &mut out);
         assert!(!p.page.values.agent);
-        // A shown window closes the page.
-        p.event(&Event::BusSignal { name: "ItemsChanged".into(), body: r#"[{"id":"win:1","kind":"window","shown":true}]"#.into() }, 0, None, &mut out);
-        assert!(!p.page.is_open());
+        // Desktop window updates still arrive while Settings is replacing the dashboard row.
+        p.event(&Event::BusSignal { name: "ItemsChanged".into(), body: r#"[{"id":"win:1","kind":"window","shown":true}]"#.into() }, &mut out);
+        assert!(p.page.is_open());
+        p.page.close();
         let mut out = Output::default();
-        p.output_at(Some(dock()), None, 0, &mut out);
+        p.page.output(&mut out);
         assert!(out.panels.iter().any(|u| matches!(u, PanelUpdate::Remove { id: PAGE })));
         // The overlay hiding closes it too.
         p.ember_clicked();
         assert!(p.page.is_open());
-        p.event(&Event::OverlayVisible(false), 0, None, &mut out);
+        p.event(&Event::OverlayVisible(false), &mut out);
         assert!(!p.page.is_open());
     }
 
@@ -986,7 +943,7 @@ mod tests {
         assert!(!v.screenshot_shortcut);
         let mut p = Panels::default();
         p.ember_clicked();
-        p.output_at(Some(dock()), None, 0, &mut Output::default());
+        p.page.output(&mut Output::default());
         let xy = p.page.tab_center(Tab::Controls).unwrap();
         click(&mut p, PAGE, xy, &mut Output::default());
         p.page.output(&mut Output::default());
@@ -1002,7 +959,7 @@ mod tests {
         let mut p = Panels::default();
         p.ember_clicked();
         let mut out = Output::default();
-        p.output_at(Some(dock()), None, 0, &mut out);
+        p.page.output(&mut out);
         assert_eq!(TABS.len(), 5);
         for (tab, _, name) in TABS {
             let xy = p.page.tab_center(tab).unwrap();
@@ -1029,11 +986,11 @@ mod tests {
         let mut p = Panels::default();
         p.ember_clicked();
         let mut out = Output::default();
-        p.output_at(Some(dock()), None, 0, &mut out);
+        p.page.output(&mut out);
         let xy = p.page.tab_center(Tab::About).unwrap();
         click(&mut p, PAGE, xy, &mut out);
         assert_eq!(p.page.tab, Tab::About);
-        p.output_at(Some(dock()), None, 0, &mut out);
+        p.page.output(&mut out);
         assert!(p.page.switch_center(Field::Agent).is_none(), "no switches on About");
         let display = p.page.ui.current().unwrap();
         assert!(display.prims.iter().any(|primitive| matches!(
@@ -1062,109 +1019,12 @@ mod tests {
             assert_eq!(p.page.values.afterglow, afterglow);
         }
         assert_eq!(set_settings(&out), [r#"{"afterglow":true}"#, r#"{"afterglow":false}"#]);
-        p.event(&settings(r#"{"afterglow":true}"#), 0, None, &mut out);
+        p.event(&settings(r#"{"afterglow":true}"#), &mut out);
         assert!(p.page.values.afterglow && p.page.rebuild);
-        p.event(&settings(r#"{"afterglow_unavailable":true}"#), 0, None, &mut out);
+        p.event(&settings(r#"{"afterglow_unavailable":true}"#), &mut out);
         p.page.output(&mut out);
         assert_eq!(p.page.skies.len(), 1);
         assert!(!p.page.skies[0].1);
     }
 
-    #[test]
-    fn volume_panel_follows_the_setting() {
-        let mut p = Panels::default();
-        let mut out = Output::default();
-        p.output_at(Some(dock()), None, 0, &mut out);
-        let (pose, size) = p.volume.sent_pose().expect("shown by default");
-        // Well left of the reference, a little below it.
-        assert!(pose.pos[0] + size[0] * 0.0005 <= -0.45 - 0.1, "{pose:?} {size:?}");
-        assert!((pose.pos[1] - (-0.47 - 0.04)).abs() < 1e-4, "{pose:?}");
-        // Turned towards the head (1.2 m behind the anchor): its normal points right and up.
-        let n = glam::Quat::from_array(pose.rot) * glam::Vec3::Z;
-        assert!(n.x > 0.2 && n.y > 0.0 && n.z > 0.0, "{n:?}");
-        // Turned off in settings: removed. On again: back.
-        p.event(&settings(r#"{"volume_panel":false}"#), 0, None, &mut out);
-        let mut out = Output::default();
-        p.output_at(Some(dock()), None, 0, &mut out);
-        assert!(out.panels.iter().any(|u| matches!(u, PanelUpdate::Remove { id: volume::PANEL })));
-        p.event(&settings(r#"{"volume_panel":true}"#), 0, None, &mut out);
-        let mut out = Output::default();
-        p.output_at(Some(dock()), None, 0, &mut out);
-        assert!(out.panels.iter().any(|u| matches!(u, PanelUpdate::Set { id: volume::PANEL, .. })));
-        // The page's switch hides it right away (before the host answers).
-        p.ember_clicked();
-        p.page.tab = Tab::General;
-        p.output_at(Some(dock()), None, 0, &mut out);
-        let xy = p.page.switch_center(Field::VolumePanel).unwrap();
-        click(&mut p, PAGE, xy, &mut out);
-        assert!(!p.volume.enabled());
-    }
-
-    #[test]
-    fn volume_panel_sends_changes_and_holds_them_against_polls() {
-        let mut p = Panels::default();
-        let mut out = Output::default();
-        p.event(&Event::BusSignal { name: volume::SIGNAL.into(), body: r#"{"available":true,"volume":0.4,"muted":false}"#.into() }, 0, None, &mut out);
-        p.output_at(Some(dock()), None, 0, &mut out);
-        assert!((p.volume.value - 0.4).abs() < 1e-6);
-        // Mute.
-        let xy = p.volume.center_of("button").unwrap();
-        let mut out = Output::default();
-        click(&mut p, volume::PANEL, xy, &mut out);
-        let hosts: Vec<_> = out
-            .commands
-            .iter()
-            .filter_map(|c| match &c.kind {
-                CommandKind::Host { name, args_json } => Some(format!("{name} {args_json}")),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(hosts, vec![r#"audio.set_mute {"muted":true}"#.to_string()]);
-        assert!(p.volume.muted);
-        // A stale poll right after does not undo it; a later one does show the device.
-        p.event(&Event::BusSignal { name: volume::SIGNAL.into(), body: r#"{"available":true,"volume":0.4,"muted":false}"#.into() }, 1_000_000_000, None, &mut out);
-        assert!(p.volume.muted);
-        p.event(&Event::BusSignal { name: volume::SIGNAL.into(), body: r#"{"available":true,"volume":0.7,"muted":false}"#.into() }, 3_000_000_000, None, &mut out);
-        assert!(!p.volume.muted && (p.volume.value - 0.7).abs() < 1e-6);
-        // Drag the slider to about 25%.
-        p.output_at(Some(dock()), None, 0, &mut out);
-        let start = p.volume.slider_x(0.5).unwrap();
-        let end = p.volume.slider_x(0.25).unwrap();
-        let mut out = Output::default();
-        for (xy, k) in [(start, PointerKind::Enter), (start, PointerKind::Down(Button::Primary)), (end, PointerKind::Move), (end, PointerKind::Up(Button::Primary))] {
-            p.event(&ptr(volume::PANEL, xy, k), 4_000_000_000, None, &mut out);
-        }
-        let last = out.commands.iter().rev().find_map(|c| match &c.kind {
-            CommandKind::Host { name, args_json } if name == "audio.set_volume" => Some(args_json.clone()),
-            _ => None,
-        });
-        let v: serde_json::Value = serde_json::from_str(&last.expect("a volume was sent")).unwrap();
-        let v = v["volume"].as_f64().unwrap();
-        assert!(v > 0.1 && v < 0.35, "{v}");
-    }
-
-    #[test]
-    fn volume_panel_moves_with_the_grip() {
-        let mut p = Panels::default();
-        let mut out = Output::default();
-        p.event(&Event::BusSignal { name: volume::SIGNAL.into(), body: r#"{"available":true,"volume":0.4,"muted":false}"#.into() }, 0, None, &mut out);
-        p.output_at(Some(dock()), None, 0, &mut out);
-        let (pose0, size) = p.volume.sent_pose().unwrap();
-        let ident = [0.0, 0.0, 0.0, 1.0];
-        let hand_at = |x: f32| Pose { pos: [x, pose0.pos[1], 0.0], rot: ident };
-        let mut poses = Poses { anchor: Some(Pose { pos: [0.0; 3], rot: ident }), ..Default::default() };
-        // The hand points straight at the panel's centre.
-        poses.hands[1] = Some(hand_at(pose0.pos[0]));
-        let centre = (size[0] * 0.5, size[1] * 0.5);
-        p.event(&ptr(volume::PANEL, centre, PointerKind::Down(Button::Grip)), 0, Some(&poses), &mut out);
-        assert!(p.volume.grabbed());
-        poses.hands[1] = Some(hand_at(pose0.pos[0] + 0.2));
-        let mut out = Output::default();
-        p.output_at(Some(dock()), Some(&poses), 0, &mut out);
-        let (pose1, _) = p.volume.sent_pose().unwrap();
-        assert!((pose1.pos[0] - pose0.pos[0] - 0.2).abs() < 1e-4, "{pose0:?} -> {pose1:?}");
-        assert!(out.panels.iter().any(|u| matches!(u, PanelUpdate::Place { id: volume::PANEL, .. })));
-        p.event(&ptr(volume::PANEL, (-1.0, -1.0), PointerKind::Up(Button::Grip)), 0, Some(&poses), &mut out);
-        assert!(!p.volume.grabbed());
-    }
 }

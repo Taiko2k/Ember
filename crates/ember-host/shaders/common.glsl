@@ -11,8 +11,7 @@ layout(push_constant, std140) uniform Push {
     mat4 model;
     vec4 color;
     uint mode;
-    vec4 extra;    // MODE_BORDER: outline half size (m), cylinder half-angle, glow strength
-    vec4 glow;     // MODE_BORDER: glow centre (m along the outline), glow length, stroke width, border opacity
+    vec4 extra;    // MODE_BORDER: outline half size (m), cylinder half-angle, unused
 } pc;
 
 // MODE_LASER : unit cube (-1..1) scaled into a thin beam / end dot; colour = linear RGB, opaque.
@@ -22,8 +21,8 @@ layout(push_constant, std140) uniform Push {
 //              colour.xy = half size (m), colour.z = corner radius (m).
 const uint MODE_LASER = 2u;
 const uint MODE_RING = 3u;
-// MODE_BORDER: window border (FEATURES 2.23) + resize glow (4.1) in a quad around the outline;
-//              colour = linear RGB; extra / glow as above.
+// MODE_BORDER: window slot outline (FEATURES 2.23) in a quad around the outline;
+//              colour = linear RGB + opacity; extra as above.
 const uint MODE_OCCLUDER = 4u;
 const uint MODE_BORDER = 5u;
 // MODE_BUTTON: window button (FEATURES 4.6): flat quad of half size extra.w (m), disc + glyph SDF;

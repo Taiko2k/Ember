@@ -101,9 +101,14 @@ vec4 glass(uint b, vec2 p, vec4 box, vec4 radii, float d) {
     vec4 g3 = inst.d[b + 15u];         // reflect gain, smoke, pool cy, highlight width
     float smoke = g3.y;
     float depth = max(-d, 0.0);
-    // surface normal from the bevel
+    // A circular bevel that reaches the centre forms a continuous glass dome.
+    vec2 uv = (p - box.xy) / box.zw;
+    float radius = 0.5 * box.z;
+    bool dome = box.z == box.w && g1.z >= radius && all(greaterThanEqual(radii, vec4(radius)));
     vec2 out2 = vec2(0.0);
-    if (depth < max(g1.z, g3.w)) {
+    if (dome) {
+        out2 = (uv - 0.5) * 2.0;
+    } else if (depth < max(g1.z, g3.w)) {
         vec2 e = vec2(0.75, 0.0);
         vec2 grad = vec2(sdRRect(p + e.xy, box, radii) - sdRRect(p - e.xy, box, radii),
                          sdRRect(p + e.yx, box, radii) - sdRRect(p - e.yx, box, radii));
@@ -112,7 +117,9 @@ vec4 glass(uint b, vec2 p, vec4 box, vec4 radii, float d) {
     vec2 outward = vec2(out2.x, -out2.y);          // panel space, y up
     float t = g1.z > 0.0 ? clamp(1.0 - depth / g1.z, 0.0, 1.0) : 0.0;
     float tilt = t * t * 0.95;
-    vec3 N = normalize(vec3(outward * tilt, 1.0));
+    vec3 N = dome
+        ? normalize(vec3(outward, sqrt(max(1.0 - dot(outward, outward), 0.0))))
+        : normalize(vec3(outward * tilt, 1.0));
     vec2 panelPos = (p / pc.panel.zw - 0.5) * pc.panel.xy * vec2(1.0, -1.0);
     vec3 V = normalize(vec3(panelPos, 0.0) - vec3(pc.r0.w, pc.r1.w, pc.r2.w));
     vec3 R = reflect(V, N);
@@ -125,8 +132,7 @@ vec4 glass(uint b, vec2 p, vec4 box, vec4 radii, float d) {
     vec3 lit = behind * envg.xyz * (1.0 - envg.w * smoke);
     vec3 spec = refl * fres * g3.x;
 
-    vec2 uv = (p - box.xy) / box.zw;                 // 0..1 in the glass rect
-    // amber top light: ellipse centred on the top edge, fading out by `fade`
+    // top light: ellipse centred on the top edge, fading out by `fade`
     vec2 tl = (uv - vec2(0.5, 0.0)) / max(g2.xy, vec2(1e-3));
     float topf = 1.0 - smoothstep(0.0, max(g2.z, 0.001), length(tl));
     vec3 top = topc.rgb * topf * (1.0 - 0.35 * smoke);
@@ -140,6 +146,19 @@ vec4 glass(uint b, vec2 p, vec4 box, vec4 radii, float d) {
     vec3 edge = hi.rgb * ring * topness;
 
     float opacity = g1.x;
+    if (dome) {
+        // Grazing light traces the rim. A smaller, inset reflection tracks the
+        // eye along the upper arc, with a softer return on the opposite edge.
+        vec2 light = normalize(vec2(-0.52, 0.85) - 0.35 * V.xy);
+        float facing = dot(outward, light) / max(length(outward), 0.001);
+        float key = smoothstep(0.35, 1.0, facing);
+        float bounce = smoothstep(0.50, 1.0, -facing);
+        float rim = 1.0 - smoothstep(0.0, max(g3.w, 1.25), depth);
+        float glint = 1.0 - smoothstep(0.0, max(0.085 * radius, 1.0), abs(depth - 0.17 * radius));
+        edge = hi.rgb * (rim * (0.22 + 0.68 * key + 0.4 * bounce)
+            + glint * smoothstep(0.85, 1.0, facing) * 0.55);
+        opacity += 0.15 * smoothstep(0.68, 0.98, length(outward));
+    }
     vec3 col = tint.rgb * opacity + lit + spec + top + pool + edge;
     float l = lum(col);
     col = mix(vec3(l), col, g1.y);
@@ -205,6 +224,13 @@ void main() {
         vec4 s = texture(atlas, uv);
         vec4 tint = inst.d[b + 8u];
         o = meta.y > 1.5 ? s * tint.a : (meta.y > 0.5 ? tint * s.a : s);
+    } else if (kind == 5u) {
+        vec4 ends = inst.d[b + 6u];
+        vec2 axis = ends.zw - ends.xy;
+        vec2 v = p - ends.xy;
+        float t = clamp(dot(v, axis) / max(dot(axis, axis), 1e-6), 0.0, 1.0);
+        float d = length(v - t * axis) - inst.d[b + 13u].x;
+        o = inst.d[b + 8u] * cov(d, max(fwidth(d), 1.0));
     } else {
         float d;
         float width = aaRRect(p, box, radii, d);

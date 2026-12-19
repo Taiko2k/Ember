@@ -29,7 +29,7 @@ const PATH: &str = "/org/ember/Bridge";
 const IFACE: &str = "org.ember.Bridge1";
 
 /// GLib uses the same Linux monotonic clock in the Shell process.
-fn monotonic_us() -> u64 {
+pub(crate) fn monotonic_us() -> u64 {
     let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
     if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut time) } == 0 {
         time.tv_sec as u64 * 1_000_000 + time.tv_nsec as u64 / 1_000
@@ -57,8 +57,6 @@ pub struct DashState {
     /// Tiles + pinned windows on the dashboard; -1 until a layout was seen.
     pub windows: AtomicI64,
     pub ready: AtomicBool,
-    /// Logical size of the dashboard monitor, once known.
-    pub monitor: Mutex<Option<(f64, f64)>>,
     /// The last layout JSON as the extension sent it (for GetContext).
     pub layout: Mutex<serde_json::Value>,
     /// ... and as text (forwarded to modules as `LayoutChanged`); bumped generation.
@@ -75,7 +73,6 @@ impl DashState {
         DashState {
             windows: AtomicI64::new(-1),
             ready: AtomicBool::new(false),
-            monitor: Mutex::new(None),
             layout: Mutex::new(serde_json::Value::Null),
             layout_text: Mutex::new(String::new()),
             layout_gen: AtomicU64::new(0),
@@ -165,9 +162,6 @@ pub fn note_layout(state: &DashState, json: &str, origin: &str) {
             *t = json.to_string();
             state.layout_gen.fetch_add(1, Ordering::SeqCst);
         }
-    }
-    if let (Some(w), Some(h)) = (v["monitor"]["width"].as_f64(), v["monitor"]["height"].as_f64()) {
-        *state.monitor.lock().unwrap() = Some((w, h));
     }
     state.windows.store(ids.len() as i64, Ordering::SeqCst);
     state.ready.store(v["ready"].as_bool().unwrap_or(false), Ordering::SeqCst);
@@ -263,6 +257,15 @@ impl Bridge {
             }
             "CloseWindow" | "FocusWindow" | "TypeText" => unit(p.call_method(method, &(s(0)?,))),
             "SetPin" => unit(p.call_method(method, &(s(0)?, s(1)?))),
+            "SetDashboardScale" => {
+                let scale = n(0)?;
+                ensure!((1.0..=4.0).contains(&scale), "invalid dashboard scale");
+                let result = unit(p.call_method(method, &(scale,)));
+                if result.is_ok() && let Err(e) = crate::panels::dashboard_settings::save_ui_scale(scale) {
+                    log::warn!("saving dashboard UI scale: {e:#}");
+                }
+                result
+            }
             "ResizeWindow" => unit(p.call_method(method, &(s(0)?, n(1)? as i32, n(2)? as i32))),
             "LockWindow" => unit(p.call_method(method, &(s(0)?, n(1)? as i32))),
             "HideAll" | "PressEnter" => unit(p.call_method(method, &())),

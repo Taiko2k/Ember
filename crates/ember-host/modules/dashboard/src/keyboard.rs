@@ -632,7 +632,11 @@ impl Keyboard {
         ui.clear();
         self.keys.clear();
         // Light, clear glass (concept2): the keyboard keeps the glass material.
-        let glass = ui.theme().glass("clear", if self.over_game { 1.0 } else { 0.0 });
+        let mut glass = ui.theme().glass("clear", if self.over_game { 1.0 } else { 0.0 });
+        glass.opacity_base *= 0.45;
+        glass.env_gain = glass.env_gain.map(|gain| gain * 0.3);
+        glass.reflect_gain *= 0.35;
+        glass.shadow = None;
         let root = ui.root();
         let outer = ui.add(root, Div::new().col().pad(KB_GUTTER));
         let tray = ui.add(outer, Div::new().col().pad(14.0).glass(glass).radius(22.0));
@@ -764,7 +768,7 @@ impl Keyboard {
             if self.sent_kb.is_none_or(|(_, s)| s != dl.size) {
                 out.panels.push(PanelUpdate::Set {
                     id: KEYBOARD,
-                    desc: PanelDesc { width_m: dl.size[0] * MM * self.scale, placement: Placement::Anchor(pose), display: dl.clone(), interactive: true, accepts: Vec::new() },
+                    desc: PanelDesc { width_m: dl.size[0] * MM * self.scale, placement: Placement::AnchorFlat(pose), display: dl.clone(), interactive: true, accepts: Vec::new() },
                 });
                 self.sent_kb = Some((pose, dl.size));
             } else {
@@ -774,7 +778,7 @@ impl Keyboard {
         if let Some((pose, size)) = self.sent_kb {
             let want = self.keyboard_pose(&l, size);
             if want != pose {
-                out.panels.push(PanelUpdate::Place { id: KEYBOARD, placement: Placement::Anchor(want) });
+                out.panels.push(PanelUpdate::Place { id: KEYBOARD, placement: Placement::AnchorFlat(want) });
                 self.sent_kb = Some((want, size));
             }
         }

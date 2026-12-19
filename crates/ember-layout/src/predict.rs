@@ -65,7 +65,10 @@ fn base_width_px(base: [f32; 2], scale: f32, n: usize) -> f32 {
 
 /// Default tile size (logical px) with `n` tiles.
 pub fn default_tile(base: [f32; 2], scale: f32, n: usize) -> (f32, f32) {
-    let g = TILE_GAP;
+    tile_size(base, scale, n, TILE_GAP)
+}
+
+fn tile_size(base: [f32; 2], scale: f32, n: usize, g: f32) -> (f32, f32) {
     let w = ((base_width_px(base, scale, n) / scale - g * (n as f32 + 1.0)) / n.max(1) as f32).floor();
     (w, base[1].floor() - 2.0 * g)
 }
@@ -74,9 +77,9 @@ pub fn default_tile(base: [f32; 2], scale: f32, n: usize) -> (f32, f32) {
 fn retile(layout: &ExtLayout, base: [f32; 2], slots: &[Slot], pinned: Vec<ExtPinned>) -> Option<ExtLayout> {
     let mon = layout.monitor.as_ref()?;
     let scale = mon.scale.max(1.0);
-    let g = TILE_GAP;
+    let g = layout.gap();
     let n = slots.len();
-    let (dw, dh) = default_tile(base, scale, n);
+    let (dw, dh) = tile_size(base, scale, n, g);
     let sizes: Vec<(f32, f32)> = slots.iter().map(|s| s.custom.unwrap_or((dw, dh))).collect();
     let row_width = sizes.iter().map(|s| s.0 + g).sum::<f32>() + g;
     // The shelf (pinned windows that are not tiles) sits under the row at its own size.
@@ -135,7 +138,7 @@ fn retile(layout: &ExtLayout, base: [f32; 2], slots: &[Slot], pinned: Vec<ExtPin
 /// The tiles of `layout` as slots; sizes that differ from the default are custom.
 fn slots_of(layout: &ExtLayout, base: [f32; 2]) -> Vec<Slot> {
     let scale = layout.monitor.as_ref().map_or(1.0, |m| m.scale.max(1.0));
-    let (dw, dh) = default_tile(base, scale, layout.tiles.len());
+    let (dw, dh) = tile_size(base, scale, layout.tiles.len(), layout.gap());
     layout
         .tiles
         .iter()
@@ -307,7 +310,7 @@ fn hide(layout: &ExtLayout, base: [f32; 2], id: &str, mut slots: Vec<Slot>, mut 
 
 /// Whether two layouts put the same tiles in the same order (the prediction's identity).
 pub fn same_tiles(a: &ExtLayout, b: &ExtLayout) -> bool {
-    a.tiles.len() == b.tiles.len() && a.tiles.iter().zip(&b.tiles).all(|(x, y)| x.id == y.id)
+    a.tiles.len() == b.tiles.len() && a.tiles.iter().zip(&b.tiles).all(|(x, y)| x.id == y.id && x.locked == y.locked)
 }
 
 /// Where a carried window would land in the row (FEATURES 2.12a, 4.17).

@@ -1,7 +1,6 @@
 //! Window buttons (FEATURES 4.6 to 4.8): close and minimize above the top edge of a dashboard
-//! tile or detached window. They are drawn in the lasers layer next to the border and glow,
-//! fade with the window's glow (same `fade_step`, same call site), and take a trigger press
-//! before anything behind them does. Geometry and picking come from `ember_layout::interact`;
+//! tile or detached window. They fade in when the user points at the window's top band
+//! and take a trigger press before anything behind them does. Geometry and picking come from `ember_layout::interact`;
 //! this file adds the surface placement, the per-window fade and the press routing.
 
 use std::collections::HashMap;
@@ -55,7 +54,7 @@ pub fn pick(panels: &[WinPanel], pickable: impl Fn(&str) -> bool, origin: Vec3, 
     panels
         .iter()
         .enumerate()
-        .filter(|(_, p)| eligible(p) && pickable(&p.key))
+        .filter(|(_, p)| eligible(p) && p.interactive && pickable(&p.key))
         .filter_map(|(index, p)| {
             let (t, local) = laser_on(p, origin, dir)?;
             let buttons = top_buttons(Vec2::new(p.size.0, p.size.1));
@@ -67,13 +66,13 @@ pub fn pick(panels: &[WinPanel], pickable: impl Fn(&str) -> bool, origin: Vec3, 
         .map(|a| a.1)
 }
 
-/// For a window that has no resize glow: the panel whose buttons the laser asks for by pointing at
+/// The panel whose buttons the laser asks for by pointing at
 /// its top band or the strip above it (nearest surface first). `showing(key)`: buttons are up.
-pub fn zone_panel(panels: &[WinPanel], resizable: impl Fn(&str) -> bool, showing: impl Fn(&str) -> bool, origin: Vec3, dir: Vec3) -> Option<(usize, Vec2)> {
+pub fn zone_panel(panels: &[WinPanel], showing: impl Fn(&str) -> bool, origin: Vec3, dir: Vec3) -> Option<(usize, Vec2)> {
     panels
         .iter()
         .enumerate()
-        .filter(|(_, p)| eligible(p) && !resizable(&p.window))
+        .filter(|(_, p)| eligible(p) && p.interactive)
         .filter_map(|(index, p)| {
             let (t, local) = laser_on(p, origin, dir)?;
             button_zone(local, Vec2::new(p.size.0, p.size.1), showing(&p.key)).then_some((t, index, local))
@@ -134,7 +133,7 @@ pub struct Buttons {
 }
 
 impl Buttons {
-    /// The window's glow (or its top band, for a window without one) is up this frame.
+    /// The laser is on the window's top band.
     pub fn want(&mut self, key: &str) {
         self.slots.entry(key.to_owned()).or_default().want = true;
     }
@@ -156,7 +155,7 @@ impl Buttons {
         !hidden && self.level(key) > 0.0
     }
 
-    /// Advance the fades (in 0.1 s, out 0.22 s like the glow); what was not asked for since the last
+    /// Advance the fades (in 0.1 s, out 0.22 s); what was not asked for since the last
     /// call fades out. `hidden`: a resize or grip drag is on, nothing is asked for.
     pub fn update(&mut self, dt: f32, hidden: bool) {
         self.slots.retain(|_, s| {
@@ -188,30 +187,37 @@ impl Buttons {
         self.swallow = [false; 2];
     }
 
-    /// Lasers-layer draws for the panels whose buttons are up (in any state of fade).
+    /// Top-right buttons whose fade makes them visible this frame.
+    pub fn visible<'a>(&'a self, panels: &'a [WinPanel]) -> impl Iterator<Item = (&'a WinPanel, ember_layout::interact::Button, f32, bool)> {
+        panels.iter().filter(|p| eligible(p) && p.interactive).filter_map(|p| {
+            Some((p, self.slots.get(&p.key).filter(|s| s.level > 0.0)?))
+        }).flat_map(|(p, state)| {
+            top_buttons(Vec2::new(p.size.0, p.size.1)).into_iter()
+                .map(move |button| (p, button, state.level, state.hover.contains(&Some(button.kind))))
+        })
+    }
+
+    /// Lasers-layer draws for runtimes that support projection layers.
     pub fn draw(&self, panels: &[WinPanel], out: &mut Vec<ButtonDraw>) {
         let amber = GLOW_COLOR.map(srgb_to_linear);
-        for p in panels.iter().filter(|p| eligible(p)) {
-            let Some(s) = self.slots.get(&p.key).filter(|s| s.level > 0.0) else { continue };
-            for b in top_buttons(Vec2::new(p.size.0, p.size.1)) {
-                let (pos, rot) = pose(p, b.center);
-                out.push(ButtonDraw {
-                    model: Mat4::from_scale_rotation_translation(Vec3::splat(QUAD_HALF), rot, pos),
-                    half: QUAD_HALF,
-                    glyph: if b.kind == ButtonKind::Close { 0 } else { 1 },
-                    hover: if s.hover.contains(&Some(b.kind)) { 1.0 } else { 0.0 },
-                    alpha: s.level,
-                    amber,
-                });
-            }
+        for (p, button, alpha, hover) in self.visible(panels) {
+            let (pos, rot) = pose(p, button.center);
+            out.push(ButtonDraw {
+                model: Mat4::from_scale_rotation_translation(Vec3::splat(QUAD_HALF), rot, pos),
+                half: QUAD_HALF,
+                glyph: if button.kind == ButtonKind::Close { 0 } else { 1 },
+                hover: if hover { 1.0 } else { 0.0 },
+                alpha,
+                amber,
+            });
         }
     }
+
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::panels::border::Borders;
     use glam::Quat;
 
     fn panel(key: &str, instance: WindowInstance, pos: Vec3, curve: f32) -> WinPanel {
@@ -310,47 +316,16 @@ mod tests {
     }
 
     #[test]
-    fn non_resizable_windows_show_buttons_from_their_top_band() {
+    fn windows_show_buttons_from_their_top_band() {
         let p = flat();
         let at = |c: Vec2| ray_at(pose(&p, c).0);
         let (o, d) = at(Vec2::new(0.0, 0.25 - 0.03)); // inside the top band
-        assert_eq!(zone_panel(std::slice::from_ref(&p), |_| false, |_| false, o, d).map(|z| z.0), Some(0));
-        assert!(zone_panel(std::slice::from_ref(&p), |_| true, |_| false, o, d).is_none(), "resizable: the glow decides");
+        assert_eq!(zone_panel(std::slice::from_ref(&p), |_| false, o, d).map(|z| z.0), Some(0));
         let (o, d) = at(Vec2::new(0.0, 0.0));
-        assert!(zone_panel(std::slice::from_ref(&p), |_| false, |_| false, o, d).is_none());
+        assert!(zone_panel(std::slice::from_ref(&p), |_| false, o, d).is_none());
         let (o, d) = at(Vec2::new(0.0, 0.25 + 0.1));
-        assert!(zone_panel(std::slice::from_ref(&p), |_| false, |_| false, o, d).is_none());
-        assert!(zone_panel(std::slice::from_ref(&p), |_| false, |_| true, o, d).is_some(), "sticky");
-    }
-
-    #[test]
-    fn buttons_fade_with_the_glow() {
-        let mut b = Buttons::default();
-        let mut borders = Borders::default();
-        let size = Vec2::new(0.8, 0.5);
-        let pattern = [true, true, true, false, false, true, true, false, false, false, false, false, false];
-        for on in pattern {
-            if on {
-                b.want("a");
-                borders.glow("a", 0, Vec2::new(0.0, 0.3), size);
-            }
-            b.update(0.04, false);
-            borders.update(0.04);
-            assert_eq!(b.level("a") > 0.0, borders.glow_showing("a", 0));
-        }
-        // In 0.1 s, out 0.22 s exactly like fade_step.
-        let mut b = Buttons::default();
-        b.want("a");
-        b.update(0.05, false);
-        assert!((b.level("a") - 0.5).abs() < 1e-5);
-        b.want("a");
-        b.update(0.05, false);
-        assert!((b.level("a") - 1.0).abs() < 1e-5);
-        b.update(0.11, false);
-        assert!((b.level("a") - 0.5).abs() < 1e-4);
-        b.update(0.12, false);
-        assert_eq!(b.level("a"), 0.0);
-        assert!(b.slots.is_empty());
+        assert!(zone_panel(std::slice::from_ref(&p), |_| false, o, d).is_none());
+        assert!(zone_panel(std::slice::from_ref(&p), |_| true, o, d).is_some(), "sticky");
     }
 
     #[test]

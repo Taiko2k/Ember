@@ -202,6 +202,7 @@ pub struct ExplicitSync {
 /// A dequeued buffer with fresh content, handed to the frame thread.
 #[derive(Debug)]
 pub struct Frame {
+    pub received_us: u64,
     /// The `pw_buffer` pointer (as usize so it can cross threads).
     pub pwb: usize,
     /// Unique per PipeWire buffer allocation; the import cache key.
@@ -663,7 +664,7 @@ unsafe fn make_frame(st: &mut LoopState, pwb: *mut pw_sys::pw_buffer) -> Option<
         }
         _ => None,
     };
-    Some(Frame { pwb: pwb as usize, serial, neg, planes, sync })
+    Some(Frame { received_us: crate::bridge::monotonic_us(), pwb: pwb as usize, serial, neg, planes, sync })
 }
 
 /// Promise to signal the release point (clears SPA_META_SYNC_TIMELINE_UNSCHEDULED_RELEASE).

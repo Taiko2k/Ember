@@ -5,6 +5,8 @@
 
 use glam::{Quat, Vec3};
 
+use ember_layout::spec::MAIN_AREA_OFFSET;
+
 pub const MAX_PITCH: f32 = 65.0 * std::f32::consts::PI / 180.0;
 
 /// Yaw (about +y, 0 = −z) and pitch (up positive) of a direction.
@@ -24,12 +26,18 @@ pub struct Swing {
     pub hand: usize,
     aim0: Vec3,
     offset0: Vec3,
+    centre: Vec3,
+    rotation_correction: Quat,
 }
 
 impl Swing {
     /// Starts a swing with the hand's aim direction and the anchor's position now.
-    pub fn start(hand: usize, aim_dir: Vec3, head: Vec3, anchor: Vec3) -> Swing {
-        Swing { hand, aim0: aim_dir, offset0: anchor - head }
+    pub fn start(hand: usize, aim_dir: Vec3, head: Vec3, anchor: (Vec3, Quat)) -> Swing {
+        let centre = MAIN_AREA_OFFSET;
+        let offset0 = anchor.0 + anchor.1 * centre - head;
+        let (yaw, pitch) = yaw_pitch(offset0);
+        let facing = Quat::from_rotation_y(yaw) * Quat::from_rotation_x(pitch);
+        Swing { hand, aim0: aim_dir, offset0, centre, rotation_correction: facing.inverse() * anchor.1 }
     }
 
     /// The anchor for the hand's current aim direction.
@@ -39,8 +47,14 @@ impl Swing {
         let (yb, pb) = yaw_pitch(aim_dir);
         let yaw = y0 + wrap(yb - ya);
         let pitch = (p0 + pb - pa).clamp(-MAX_PITCH, MAX_PITCH);
-        let rot = Quat::from_rotation_y(yaw) * Quat::from_rotation_x(pitch);
-        (head + rot * Vec3::NEG_Z * self.offset0.length(), rot)
+        let facing = Quat::from_rotation_y(yaw) * Quat::from_rotation_x(pitch);
+        // Keep the pose at the instant of the grab, then face the dashboard centre toward
+        // the viewer as soon as the hand has moved a few degrees.
+        let motion = wrap(yb - ya).hypot(pb - pa);
+        let correction = self.rotation_correction.slerp(Quat::IDENTITY, (motion / 0.12).clamp(0.0, 1.0));
+        let rot = facing * correction;
+        let centre = head + facing * Vec3::NEG_Z * self.offset0.length();
+        (centre - rot * self.centre, rot)
     }
 }
 
@@ -51,19 +65,22 @@ mod tests {
     #[test]
     fn follows_the_aim_at_the_same_distance_and_faces_the_head() {
         let head = Vec3::new(0.0, 1.6, 0.0);
-        let s = Swing::start(1, Vec3::NEG_Z, head, head + Vec3::new(0.0, 0.0, -1.2));
+        let original = (head + Vec3::new(0.0, 0.0, -1.2), Quat::IDENTITY);
+        let s = Swing::start(1, Vec3::NEG_Z, head, original);
         let (p, r) = s.update(head, Vec3::NEG_Z);
-        assert!((p - (head + Vec3::new(0.0, 0.0, -1.2))).length() < 1e-4, "no motion, no change");
-        // Point 90° left: the dashboard swings to the left.
-        let (p, r2) = s.update(head, Vec3::NEG_X);
-        assert!((p - (head + Vec3::new(-1.2, 0.0, 0.0))).length() < 1e-3, "{p:?}");
-        assert!(((r2 * Vec3::Z) - Vec3::X).length() < 1e-3, "front faces the head");
-        let _ = r;
-        // Up: limited to 65°, no roll.
-        let (p, r3) = s.update(head, Vec3::Y);
-        let up = ((p - head).normalize().y).asin();
+        assert!(p.abs_diff_eq(original.0, 1e-4));
+        assert!(r.abs_diff_eq(original.1, 1e-4));
+        let distance = (original.0 + MAIN_AREA_OFFSET - head).length();
+        for aim in [Vec3::NEG_X, Vec3::Y] {
+            let (p, r) = s.update(head, aim);
+            let centre = p + r * MAIN_AREA_OFFSET;
+            assert!(((centre - head).length() - distance).abs() < 1e-4);
+            assert!((r * Vec3::Z).abs_diff_eq((head - centre).normalize(), 1e-4));
+            assert!((r * Vec3::X).y.abs() < 1e-4);
+        }
+        let (p, r) = s.update(head, Vec3::Y);
+        let centre = p + r * MAIN_AREA_OFFSET;
+        let up = ((centre - head).normalize().y).asin();
         assert!((up - MAX_PITCH).abs() < 1e-3);
-        assert!((r3 * Vec3::X).y.abs() < 1e-4, "no roll");
-        assert!(((p - head).length() - 1.2).abs() < 1e-4);
     }
 }

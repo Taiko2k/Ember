@@ -1,7 +1,7 @@
 //! The symbol in a placeholder slot (FEATURES 2.24): the app's icon, else the Ember flame, drawn
 //! once by the ember-ui renderer into a small swapchain per icon id and shown as a quad layer in
 //! the middle of each slot whose window isn't ready. It breathes by size (quad layers have no
-//! opacity). The slot's border is drawn separately by [`super::border`].
+//! opacity).
 
 use std::collections::HashMap;
 

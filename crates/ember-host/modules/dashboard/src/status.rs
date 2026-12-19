@@ -12,7 +12,7 @@ pub const PANEL: PanelId = PanelId(4);
 /// Metres per panel px.
 const MM: f32 = 0.001;
 /// Gap between the row's bottom and the main window's top, metres.
-pub const GAP_M: f32 = 0.03;
+pub const GAP_M: f32 = 0.062;
 /// How often the batteries are asked for.
 const POLL_NS: u64 = 20_000_000_000;
 pub const LOW_PERCENT: u8 = 20;
@@ -155,11 +155,12 @@ impl Status {
             }
             ui.add(parent, d)
         };
-        let time = floating(ui, row);
+        let time = ui.add(row, Div::new().row().items(Align::BASELINE).gap(18.0));
         self.clock = Some(ui.label(time, &crate::model::clock_text(self.time.0, self.time.1), "status_clock"));
         self.date = Some(ui.label(time, &date_text(self.time.0, self.time.1), "status_date"));
         for b in &self.batteries {
-            let cell = floating(ui, row);
+            let group = ui.add(row, Div::new().pad_ltrb(0.0, 0.0, 0.0, 7.0));
+            let cell = floating(ui, group);
             let colour = if b.low() { "battery_low" } else { "rail_icon" };
             ui.icon(cell, b.icon(), ui.dim("status.icon"), Some(colour));
             if let Some(side) = b.side() {

@@ -27,11 +27,16 @@ use crate::xr::surface;
 use crate::xr::swapchain::{Chain, Factory};
 
 pub type Key = (ModuleId, PanelId);
+type PanelHit = (Key, f32, (f32, f32), Vec3, Quat);
 
 /// Head motion (m, relative to the panel) that re-renders a glass panel.
 const GLASS_REDRAW_M: f32 = 0.005;
 const PANEL_BORDER: u32 = 2;
 const PANEL_OVERSAMPLE: f32 = 1.25;
+// Give small icons and glass highlights a denser raster before compositor filtering.
+const APP_DOCK: PanelId = PanelId(1);
+const DASHBOARD_RAIL: PanelId = PanelId(7);
+const ICON_RASTER_MULTIPLIER: f32 = 1.4;
 const MIN_PANEL_SPAN: u32 = 64;
 const MAX_PANEL_EXTENT: u32 = 4096;
 const RESIZE_INTERVAL: Duration = Duration::from_millis(500);
@@ -88,6 +93,7 @@ pub struct Surface {
     pub size_m: (f32, f32),
     pub logical: [f32; 2],
     pub interactive: bool,
+    input_regions: Vec<ember_proto::display::Rect>,
     ready: bool,
 }
 
@@ -101,6 +107,7 @@ pub struct Frames {
 pub struct ModulePanels {
     pub map: BTreeMap<Key, Surface>,
     pub dashboard_curve: Option<(ModuleId, f32)>,
+    pub window_control_families: Vec<u64>,
     format: vk::Format,
     drawing: Vec<Key>,
     font_hash: u64,
@@ -119,11 +126,25 @@ pub fn resolve(p: &Placement, f: &Frames) -> Option<(Vec3, Quat)> {
         Some((bp + br * p, br * r))
     };
     match p {
-        Placement::Anchor(pose) => rel(f.anchor, pose),
+        Placement::Anchor(pose) | Placement::AnchorFlat(pose) => rel(f.anchor, pose),
         Placement::Stage(pose) => Some(from_proto(pose)),
         Placement::Hand(h, pose) => rel(f.hands[*h as usize], pose),
         Placement::Head(pose) => rel(f.head, pose),
     }
+}
+
+/// Resolve a dashboard-attached panel in the same cylinder as its window tiles.
+fn panel_surface(placement: &Placement, frames: &Frames, radius: f32) -> Option<(Vec3, Quat, f32)> {
+    if let Placement::Anchor(pose) = placement && radius > 0.0 {
+        let (anchor, orientation) = frames.anchor?;
+        let (local, rotation) = from_proto(pose);
+        let offset = local.z - ember_layout::spec::MAIN_AREA_OFFSET.z;
+        if offset < radius {
+            let (bent, tangent, surface_radius) = surface::bend(local, rotation, radius, offset);
+            return Some((anchor + orientation * bent, orientation * tangent, surface_radius));
+        }
+    }
+    resolve(placement, frames).map(|(pos, rot)| (pos, rot, 0.0))
 }
 
 /// The renderer's own checks, done before an image is acquired so a bad list never costs the
@@ -149,6 +170,7 @@ impl ModulePanels {
     pub fn new(format: vk::Format) -> Self {
         Self {
             dashboard_curve: None,
+            window_control_families: Vec::new(),
             map: BTreeMap::new(),
             format,
             drawing: Vec::new(),
@@ -195,27 +217,14 @@ impl ModulePanels {
         let head = frames.head.map(|h| h.0);
         for (k, p) in &retained.panels {
             let dl = &p.desc.display;
-            let Some((mut pos, mut rot)) = resolve(&p.desc.placement, frames) else {
+            let dashboard = self.dashboard_curve.filter(|(module, _)| k.0 == *module);
+            let radius = dashboard.map_or(0.0, |(_, radius)| radius);
+            let Some((pos, rot, curve_radius)) = panel_surface(&p.desc.placement, frames, radius) else {
                 if let Some(s) = self.map.get_mut(k) {
                     s.size_m = (0.0, 0.0);
                 }
                 continue;
             };
-            let mut curve_radius = 0.0;
-            if let Some((module, radius)) = self.dashboard_curve {
-                // The launcher, its keyboard toggle and the settings page (20) share the
-                // window arc. The full keyboard is a separately movable, tilted panel.
-                if k.0 == module && matches!(k.1, PanelId(1 | 2 | 20)) {
-                    if let (Placement::Anchor(pose), Some((anchor, orientation))) = (&p.desc.placement, frames.anchor) {
-                        let (local, rotation) = from_proto(pose);
-                        let offset = local.z - ember_layout::spec::MAIN_AREA_OFFSET.z;
-                        let (bent, tangent, surface_radius) = surface::bend(local, rotation, radius, offset);
-                        pos = anchor + orientation * bent;
-                        rot = orientation * tangent;
-                        curve_radius = surface_radius;
-                    }
-                }
-            }
             let size = (p.desc.width_m, p.height_m());
             let has_size = size.0.is_finite() && size.1.is_finite() && size.0 > 0.0 && size.1 > 0.0;
             if let Some(s) = self.map.get_mut(k) {
@@ -246,13 +255,18 @@ impl ModulePanels {
             }
             let same_size = old.filter(|s| s.logical == dl.size);
             let eye = head.map(|h| rot.inverse() * (h - pos));
+            let detail = if dashboard.is_some() && matches!(k.1, APP_DOCK | DASHBOARD_RAIL) {
+                ICON_RASTER_MULTIPLIER
+            } else {
+                1.0
+            };
             let desired = self.px_per_degree.zip(eye).filter(|(_, eye)| eye.is_finite())
-                .map(|(ppd, eye)| footprint_scale(dl.size, size, curve_radius, eye, ppd));
+                .map(|(ppd, eye)| footprint_scale(dl.size, size, curve_radius, eye, ppd) * detail);
             let since_resize = old.map_or(RESIZE_INTERVAL, |s| now.duration_since(s.allocated_at));
             let mut scale = match (same_size, desired) {
                 (Some(s), Some(desired)) => retain_scale(s.scale, clamp_scale(dl.size, desired), since_resize),
                 (Some(s), None) => s.scale,
-                (None, desired) => clamp_scale(dl.size, desired.unwrap_or(dl.scale)),
+                (None, desired) => clamp_scale(dl.size, desired.unwrap_or(dl.scale * detail)),
             };
             let extent = Renderer::scaled_target_size(dl.size, scale, PANEL_BORDER);
             let recreate = old.is_none_or(|s| s.extent != extent);
@@ -343,6 +357,7 @@ impl ModulePanels {
                     pos,
                     rot,
                     curve_radius,
+                    input_regions: Vec::new(),
                     size_m: size,
                     logical: dl.size,
                     interactive: p.desc.interactive,
@@ -357,6 +372,10 @@ impl ModulePanels {
             s.logical = dl.size;
             s.size_m = size;
             s.drawn_revision = Some(p.revision);
+                s.input_regions = dl.prims.iter().filter_map(|prim| match prim {
+                    Primitive::InputRegion(rect) => Some(*rect),
+                    _ => None,
+                }).collect();
             s.drawn_eye = eye;
             s.drawn_over_game = over_game;
             s.bad_revision = None;
@@ -379,8 +398,15 @@ impl ModulePanels {
         self.map.iter().filter(|(_, s)| (s.ready || s.chain.acquired.is_some()) && s.size_m.0 > 0.0)
     }
 
-    pub fn layers<'a>(&'a self, out: &mut Vec<Layer<'a>>) {
-        for (_, s) in self.visible() {
+    pub fn layers<'a>(&'a self, out: &mut Vec<Layer<'a>>, main_window: Option<&super::placement::WinPanel>) {
+        for (key, s) in self.visible() {
+            let family = if key.0 == super::window_controls::MODULE {
+                self.window_control_families.get(key.1.0 as usize).copied().unwrap_or(0)
+            } else if key.1 == PanelId(5) && self.dashboard_curve.is_some_and(|(module, _)| key.0 == module) {
+                main_window.map_or(0, super::windows::family_of)
+            } else {
+                0
+            };
             let pad = 2 * PANEL_BORDER;
             let size = (
                 s.size_m.0 * s.extent.0 as f32 / (s.extent.0 - pad) as f32,
@@ -393,14 +419,14 @@ impl ModulePanels {
                 rot: s.rot,
                 size,
                 radius: s.curve_radius,
-                family: 0,
-                popup: false,
+                family,
+                popup: family != 0,
             });
         }
     }
 
     pub fn occluders(&self, out: &mut Vec<(Mat4, Vec4)>, behind: f32) {
-        for (_, s) in self.visible().filter(|(_, s)| s.interactive) {
+        for (_, s) in self.visible().filter(|(_, s)| s.interactive && s.input_regions.is_empty()) {
             let half = (s.size_m.0 / 2.0, s.size_m.1 / 2.0);
             out.push((
                 Mat4::from_scale_rotation_translation(Vec3::new(half.0, half.1, half.0), s.rot, s.pos - s.rot * Vec3::Z * behind),
@@ -409,21 +435,34 @@ impl ModulePanels {
         }
     }
 
-    /// Closest interactive panel hit: (key, distance, logical px x/y, world point, rotation).
-    pub fn hit(&self, origin: Vec3, dir: Vec3) -> Option<(Key, f32, (f32, f32), Vec3, Quat)> {
-        let mut best: Option<(Key, f32, (f32, f32), Vec3, Quat)> = None;
-        for (k, s) in self.visible().filter(|(_, s)| s.interactive) {
-            let inv = s.rot.inverse();
-            let Some((t, x, y)) = surface::ray_hit(inv * (origin - s.pos), inv * dir, s.curve_radius) else { continue };
-            if best.is_some_and(|b| b.1 <= t) {
-                continue;
-            }
-            let (u, v) = (x / s.size_m.0 + 0.5, 0.5 - y / s.size_m.1);
-            if (0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v) {
-                best = Some((*k, t, (u * s.logical[0], v * s.logical[1]), origin + dir * t, surface::tangent(s.rot, x, s.curve_radius)));
-            }
+    /// Closest interactive panel hit. A captured pointer can cross gaps within its panel.
+    pub fn hit(&self, origin: Vec3, dir: Vec3) -> Option<PanelHit> {
+        self.visible().filter(|(_, s)| s.interactive)
+            .filter_map(|(key, s)| Self::panel_hit(*key, s, origin, dir, false))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+    }
+
+    pub fn captured_hit(&self, key: Key, origin: Vec3, dir: Vec3) -> Option<PanelHit> {
+        let s = self.map.get(&key)?;
+        (s.interactive && s.size_m.0 > 0.0).then(|| Self::panel_hit(key, s, origin, dir, true)).flatten()
+    }
+
+    fn panel_hit(key: Key, s: &Surface, origin: Vec3, dir: Vec3, captured: bool) -> Option<PanelHit> {
+        let inv = s.rot.inverse();
+        let (t, x, y) = surface::ray_hit(inv * (origin - s.pos), inv * dir, s.curve_radius)?;
+        let u = x / s.size_m.0 + 0.5;
+        let v = 0.5 - y / s.size_m.1;
+        // Scaling past unity moves the controls down with the window's lower
+        // edge. Keep the horizontal slider captured across that vertical move.
+        let v = if captured && key.1 == PanelId(5) { v.clamp(0.0, 1.0) } else { v };
+        if !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) {
+            return None;
         }
-        best
+        let xy = (u * s.logical[0], v * s.logical[1]);
+        if !captured && !s.input_regions.is_empty() && !s.input_regions.iter().any(|r| r.contains(xy.0, xy.1)) {
+            return None;
+        }
+        Some((key, t, xy, origin + dir * t, surface::tangent(s.rot, x, s.curve_radius)))
     }
 
     /// World position of a logical px point on a panel (the `--fake-aim` / `--aim-at` self-test).
@@ -454,6 +493,25 @@ impl ModulePanels {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dashboard_anchor_is_curved_by_default_and_movable_panels_can_stay_flat() {
+        let pose = crate::xr::math::proto_pose(
+            Vec3::new(0.7, 0.12, ember_layout::spec::MAIN_AREA_OFFSET.z),
+            Quat::IDENTITY,
+        );
+        let frames = Frames { anchor: Some((Vec3::ZERO, Quat::IDENTITY)), head: None, hands: [None, None] };
+        let (curved, tangent, radius) = panel_surface(&Placement::Anchor(pose), &frames, 3.0).unwrap();
+        let (flat, flat_rot, flat_radius) = panel_surface(&Placement::AnchorFlat(pose), &frames, 3.0).unwrap();
+        assert_eq!(radius, 3.0);
+        assert_eq!(flat_radius, 0.0);
+        assert_eq!(flat_rot, Quat::IDENTITY);
+        assert!(curved.z > flat.z);
+        assert!(tangent.abs_diff_eq(Quat::from_rotation_y(-0.7 / 3.0), 1e-6));
+        let cylinder_centre = Vec3::new(0.0, curved.y, flat.z + radius);
+        assert!((curved.distance(cylinder_centre) - radius).abs() < 1e-6);
+        assert_eq!(panel_surface(&Placement::Anchor(pose), &frames, 0.0), Some((flat, flat_rot, 0.0)));
+    }
 
     fn test_fov() -> openxr::Fovf {
         let half = std::f32::consts::FRAC_PI_4;

@@ -5,29 +5,20 @@
 //!   window, resize, pin, close) goes through [`Stage::note_command`], which asks
 //!   `ember_layout::predict` for the layout the extension will report. Until the extension's layout
 //!   matches (or corrects it), the host places the windows from the predicted layout.
-//! * **Slide.** A slot whose layout rect changed glides to its new place in
-//!   [`SLIDE_SECS`], in the anchor's frame so moving the dashboard never lags.
-//! * **Readiness.** A window is drawn only when a frame of the stream holds it at its slot's size
-//!   (within [`SIZE_TOL_PX`]) and its image exists; otherwise the slot shows a placeholder
-//!   (border + symbol) and the window fades in once it is ready, or after [`READY_TIMEOUT_SECS`]
-//!   anyway.
+//! * **Readiness.** Put each panel directly in its destination rectangle. Fade in
+//!   only once a matching, unobstructed capture is available.
 
 use std::collections::HashMap;
 
 use ember_layout::predict::{self, Change, DropPreview, DropTarget};
 use ember_layout::{ExtLayout, PinMode};
 use ember_proto::windows::WindowInstance;
-use glam::{Quat, Vec3};
 use serde_json::Value;
 
 use super::placement::WinPanel;
 
-/// Slide of a slot to its new place.
-pub const SLIDE_SECS: f64 = 0.15;
 /// Fade-in of a window that became ready.
-pub const FADE_SECS: f32 = 0.15;
-/// Show a window anyway after this long not ready.
-pub const READY_TIMEOUT_SECS: f64 = 1.5;
+pub const FADE_SECS: f32 = 0.08;
 /// Largest size difference (logical px) between a window and its slot that still counts as a match.
 pub const SIZE_TOL_PX: f32 = 4.0;
 /// A prediction nobody confirmed is dropped after this long.
@@ -68,100 +59,6 @@ pub fn parse_change(method: &str, args_json: &str) -> Option<Change> {
     }
 }
 
-// ---------------------------------------------------------------- slide
-
-/// A slot's pose in the anchor's frame.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Local {
-    pos: Vec3,
-    rot: Quat,
-    size: (f32, f32),
-}
-
-fn ease_out(t: f64) -> f32 {
-    let t = t.clamp(0.0, 1.0) as f32;
-    1.0 - (1.0 - t) * (1.0 - t)
-}
-
-/// One slot's slide: the displayed pose is the target plus an offset that decays to zero.
-#[derive(Clone, Debug)]
-struct Slide {
-    /// The layout rect the slot was last placed from; a change starts a slide.
-    sig: [f64; 4],
-    target: Local,
-    off_pos: Vec3,
-    off_rot: Quat,
-    off_size: (f32, f32),
-    t0: f64,
-}
-
-impl Slide {
-    fn new(sig: [f64; 4], target: Local) -> Self {
-        Self { sig, target, off_pos: Vec3::ZERO, off_rot: Quat::IDENTITY, off_size: (0.0, 0.0), t0: f64::NEG_INFINITY }
-    }
-
-    fn remaining(&self, now: f64) -> f32 {
-        1.0 - ease_out((now - self.t0) / SLIDE_SECS)
-    }
-
-    fn displayed_at(&self, now: f64, target: &Local) -> Local {
-        let k = self.remaining(now);
-        Local {
-            pos: target.pos + self.off_pos * k,
-            rot: Quat::IDENTITY.slerp(self.off_rot, k) * target.rot,
-            size: (target.size.0 + self.off_size.0 * k, target.size.1 + self.off_size.1 * k),
-        }
-    }
-
-    /// The slot is now placed from `sig` / `target`; slides from where it is shown if the rect changed.
-    fn set(&mut self, now: f64, sig: [f64; 4], target: Local) -> Local {
-        if sig != self.sig {
-            let shown = self.displayed_at(now, &self.target);
-            self.off_pos = shown.pos - target.pos;
-            self.off_rot = shown.rot * target.rot.inverse();
-            self.off_size = (shown.size.0 - target.size.0, shown.size.1 - target.size.1);
-            self.t0 = now;
-            self.sig = sig;
-        }
-        self.target = target;
-        self.displayed_at(now, &target)
-    }
-}
-
-// ---------------------------------------------------------------- visibility
-
-/// Per-window readiness: instant hide, fade in when ready, show anyway after the timeout.
-#[derive(Clone, Debug, Default)]
-pub struct Vis {
-    alpha: f32,
-    not_ready_since: Option<f64>,
-    forced: bool,
-}
-
-impl Vis {
-    /// Returns the window's opacity (0 = not drawn).
-    pub fn step(&mut self, now: f64, dt: f32, ready: bool, may_force: bool) -> f32 {
-        if ready {
-            self.not_ready_since = None;
-            self.forced = false;
-        } else {
-            let since = *self.not_ready_since.get_or_insert(now);
-            if may_force && now - since >= READY_TIMEOUT_SECS {
-                self.forced = true;
-            }
-        }
-        if ready || self.forced {
-            self.alpha = (self.alpha + dt / FADE_SECS).min(1.0);
-        } else {
-            self.alpha = 0.0;
-        }
-        self.alpha
-    }
-
-}
-
-// ---------------------------------------------------------------- stage
-
 struct Pending {
     layout: ExtLayout,
     at: f64,
@@ -179,6 +76,8 @@ pub struct StageOut {
 pub struct FrameCtx<'a> {
     /// Stream size in physical px, when there is a stream.
     pub stream: Option<(u32, u32)>,
+    /// Receipt time of the stream copy, on the same monotonic clock as the bridge.
+    pub received_us: u64,
     /// Whether the window's surface has an image yet.
     pub has_frame: &'a dyn Fn(&str) -> bool,
 }
@@ -191,8 +90,7 @@ pub struct Stage {
     pending: Option<Pending>,
     grace_until: f64,
     preview: Option<DropPreview>,
-    slides: HashMap<String, Slide>,
-    vis: HashMap<String, Vis>,
+    vis: HashMap<String, f32>,
     /// Dev switch (`EMBER_DEBUG_PLACEHOLDERS=1`): no window is ever ready, to look at the placeholders.
     pub debug_hold: bool,
 }
@@ -211,20 +109,39 @@ impl Stage {
         self.base
     }
 
+    pub fn main_window(&self) -> Option<&str> {
+        let layout = self.pending.as_ref().map(|p| &p.layout).or(self.confirmed.as_ref())?;
+        predict::main_window(layout)
+    }
+
     /// The extension's layout changed (call when its generation counter moves).
     pub fn set_layout(&mut self, epoch: u64, layout: ExtLayout, now: f64) {
         if epoch == self.epoch && self.confirmed.is_some() {
             return;
         }
         self.epoch = epoch;
+        // Predictions are in logical pixels and expire with the coordinate system.
+        if self.confirmed.as_ref().is_some_and(|old| old.scale() != layout.scale()) {
+            self.pending = None;
+            self.preview = None;
+            self.grace_until = 0.0;
+        }
         if !layout.open {
             self.base = None;
-        } else if self.base.is_none() && layout.ready && layout.tiles.len() <= 1 {
-            self.base = layout.monitor.as_ref().filter(|m| m.width > 0.0 && m.height > 0.0).map(|m| [m.width, m.height]);
+            self.grace_until = 0.0;
+            self.pending = None;
+            self.preview = None;
+            self.vis.clear();
+        } else if self.base.is_none() || layout.base_logical.is_some() {
+            self.base = layout.initial_size().or(self.base);
         }
         if let Some(p) = &self.pending {
             // Matches, or the extension's final word (it had time to settle): the prediction is done.
-            if sizes_match(&layout, &p.layout) || now - p.at >= CORRECT_AFTER_SECS {
+            // A newly selected app can have a fixed size or client-side
+            // minimum. Once its identity is confirmed the bridge knows its size.
+            let switched = self.confirmed.as_ref().is_some_and(|old| !predict::same_tiles(old, &layout))
+                && predict::same_tiles(&layout, &p.layout);
+            if switched || sizes_match(&layout, &p.layout) || now - p.at >= CORRECT_AFTER_SECS {
                 self.pending = None;
                 self.grace_until = now + GRACE_SECS;
             }
@@ -284,78 +201,72 @@ impl Stage {
     }
 
     /// Whether the stream is at the monitor's size (not mid-renegotiation).
-    fn stream_ok(&self, stream: Option<(u32, u32)>) -> bool {
+    pub fn stream_ok(&self, stream: Option<(u32, u32)>) -> bool {
         let (Some((w, h)), Some(m)) = (stream, self.confirmed.as_ref().and_then(|c| c.monitor.as_ref())) else { return true };
         (w as f32 - m.width * m.scale).abs() <= SIZE_TOL_PX && (h as f32 - m.height * m.scale).abs() <= SIZE_TOL_PX
     }
 
-    /// Per frame, after the panels are resolved: slides tiles to their layout rects, decides which
-    /// windows are ready (cropping them from where the stream really holds them) and fades them.
-    pub fn process(&mut self, now: f64, dt: f32, anchor: Option<(Vec3, Quat)>, panels: &mut [WinPanel], ctx: &FrameCtx) -> StageOut {
+    /// Use the current capture coordinates even while predicting a different slot.
+    /// Never animate through a neighbour or expose a speculative monitor crop.
+    pub fn process(&mut self, dt: f32, panels: &mut [WinPanel], ctx: &FrameCtx) -> StageOut {
         let mut out = StageOut::default();
-        let mut keys: Vec<String> = Vec::new();
-        let (apos, arot) = anchor.unwrap_or((Vec3::ZERO, Quat::IDENTITY));
-        let inv = arot.inverse();
         let stream_ok = self.stream_ok(ctx.stream);
         let held = self.preview.as_ref().map(|p| tile_key(&p.window));
-        for i in 0..panels.len() {
-            if panels[i].instance != WindowInstance::Tile {
-                continue;
-            }
-            // ---- slide (the layout rect is the key: anchor motion never restarts it)
-            let p = &mut panels[i];
-            let target = Local { pos: inv * (p.pos - apos), rot: inv * p.rot, size: p.size };
-            let sig = p.source;
-            let slide = self.slides.entry(p.key.clone()).or_insert_with(|| Slide::new(sig, target));
-            let shown = slide.set(now, sig, target);
-            p.pos = apos + arot * shown.pos;
-            p.rot = arot * shown.rot;
-            p.size = shown.size;
-            keys.push(p.key.clone());
-        }
-        // ---- readiness (tiles only: popups, docks and detached windows keep their own rules)
-        self.slides.retain(|k, _| keys.contains(k));
-        for i in 0..panels.len() {
-            let p = &mut panels[i];
-            if p.instance != WindowInstance::Tile || p.popup_of.is_some() {
-                continue;
-            }
-            let slot = p.source;
-            let actual = self.actual_for(&p.window, p.instance);
-            let is_held = held.as_deref() == Some(p.key.as_str());
-            let matched = match (&self.confirmed, actual) {
-                (None, _) => true,
-                (Some(_), Some(a)) => (a[2] - slot[2]).abs() <= SIZE_TOL_PX as f64 && (a[3] - slot[3]).abs() <= SIZE_TOL_PX as f64,
-                (Some(_), None) => false,
-            };
-            let hold = is_held || self.debug_hold;
-            let ready = !hold && matched && stream_ok && (ctx.has_frame)(&p.key);
-            let v = self.vis.entry(p.key.clone()).or_default();
-            let alpha = v.step(now, dt, ready, !hold);
-            if ready {
-                // Crop the window where the stream holds it; the slot only says where it is shown.
-                if let Some(a) = actual {
-                    p.source = a;
+        for p in panels.iter_mut() {
+            let tile = p.instance == WindowInstance::Tile && p.popup_of.is_none();
+            let preview = held.as_deref() == Some(&p.key);
+            let mut safe = stream_ok && !preview;
+            if let Some(layout) = &self.confirmed {
+                let owner = p.popup_of.as_ref().unwrap_or(&p.window);
+                safe &= !layout.blocked.contains(owner)
+                    && ctx.received_us >= layout.capture_after.get(owner).copied().unwrap_or(0);
+                let actual = if p.popup_of.is_some() {
+                    layout.popups.iter().find(|t| t.id == p.window).map(|t| t.rect())
+                } else {
+                    layout.tiles.iter().find(|t| t.id == p.window).map(|t| t.rect())
+                        .or_else(|| layout.pinned.iter().find(|t| t.id == p.window).map(|t| t.rect()))
+                };
+                if let Some(rect) = actual {
+                    if tile {
+                        let matched = (rect.w - p.source[2] as f32).abs() <= SIZE_TOL_PX
+                            && (rect.h - p.source[3] as f32).abs() <= SIZE_TOL_PX;
+                        if !matched && held.is_some() && !preview {
+                            // Hovering a drop doesn't reconfigure GNOME. Fit each
+                            // neighbour's live image within its proposed slot.
+                            let scale = (p.size.0 / rect.w).min(p.size.1 / rect.h);
+                            p.size = (rect.w * scale, rect.h * scale);
+                        } else {
+                            safe &= matched;
+                        }
+                    }
+                    p.source = [rect.x as f64, rect.y as f64, rect.w as f64, rect.h as f64];
+                } else {
+                    safe = false;
                 }
             }
+            let alpha = if tile {
+                let level = self.vis.entry(p.key.clone()).or_default();
+                *level = if safe && !self.debug_hold && (ctx.has_frame)(&p.key) {
+                    (*level + dt / FADE_SECS).min(1.0)
+                } else {
+                    0.0
+                };
+                *level
+            } else if safe {
+                1.0
+            } else {
+                0.0
+            };
             if alpha <= 0.0 {
                 p.interactive = false;
-                out.placeholders.push((p.key.clone(), p.window.clone()));
+                if tile && !preview {
+                    out.placeholders.push((p.key.clone(), p.window.clone()));
+                }
             }
             out.alpha.insert(p.key.clone(), alpha);
         }
-        let keep: Vec<&str> = panels.iter().map(|p| p.key.as_str()).collect();
-        self.vis.retain(|k, _| keep.contains(&k.as_str()));
+        self.vis.retain(|k, _| out.alpha.contains_key(k));
         out
-    }
-
-    fn actual_for(&self, window: &str, instance: WindowInstance) -> Option<[f64; 4]> {
-        let c = self.confirmed.as_ref()?;
-        let r = match instance {
-            WindowInstance::Tile => c.tiles.iter().find(|t| t.id == window).map(|t| t.rect()).or_else(|| c.pinned.iter().find(|t| t.id == window).map(|t| t.rect())),
-            _ => c.pinned.iter().find(|t| t.id == window).map(|t| t.rect()),
-        }?;
-        Some([r.x as f64, r.y as f64, r.w as f64, r.h as f64])
     }
 }
 
@@ -363,6 +274,7 @@ impl Stage {
 mod tests {
     use super::*;
     use serde_json::json;
+    use glam::{Quat, Vec3};
 
     fn layout(ids: &[&str], mode: u32) -> ExtLayout {
         let n = ids.len();
@@ -442,42 +354,36 @@ mod tests {
     }
 
     #[test]
-    fn slides_follow_the_layout_not_the_anchor() {
-        let mut slide = Slide::new([0.0; 4], Local { pos: Vec3::ZERO, rot: Quat::IDENTITY, size: (1.0, 0.5) });
-        let t = |x: f32| Local { pos: Vec3::new(x, 0.0, 0.0), rot: Quat::IDENTITY, size: (1.0, 0.5) };
-        // Same rect, new target (the anchor moved): follows exactly.
-        assert_eq!(slide.set(0.0, [0.0; 4], t(0.3)).pos.x, 0.3);
-        // A new rect: starts where it was shown and arrives after SLIDE_SECS.
-        let start = slide.set(1.0, [1.0; 4], t(0.5));
-        assert!((start.pos.x - 0.3).abs() < 1e-6);
-        let mid = slide.set(1.0 + SLIDE_SECS / 2.0, [1.0; 4], t(0.5));
-        assert!(mid.pos.x > 0.3 && mid.pos.x < 0.5);
-        let end = slide.set(1.0 + SLIDE_SECS, [1.0; 4], t(0.5));
-        assert!((end.pos.x - 0.5).abs() < 1e-6);
-        // A retarget mid-slide continues from the shown pose (no jump).
-        let a = slide.set(2.0, [2.0; 4], t(1.0));
-        let b = slide.set(2.0 + SLIDE_SECS / 3.0, [3.0; 4], t(0.0));
-        assert!(a.pos.x <= 0.5 + 1e-6 && b.pos.x > 0.4 && b.pos.x < 0.9, "{}", b.pos.x);
+    fn switching_to_a_fixed_size_client_accepts_its_first_confirmed_slot() {
+        let mut stage = Stage::default();
+        stage.set_layout(1, layout(&["win:a"], 3), 0.0);
+        stage.note_command(1.0, "ActivateItem", r#"["win:b"]"#);
+        let mut fixed = layout(&["win:b"], 3);
+        fixed.tiles[0].width = 700.0;
+        fixed.tiles[0].limits = None;
+        stage.set_layout(2, fixed, 1.01);
+        assert_eq!(stage.effective(1.01).unwrap().tiles[0].width, 700.0);
+        assert!(stage.pending.is_none());
     }
 
     #[test]
-    fn vis_hides_fades_and_times_out() {
-        let mut v = Vis::default();
-        assert_eq!(v.step(0.0, 0.016, false, true), 0.0);
-        assert_eq!(v.step(1.0, 0.016, false, true), 0.0);
-        assert!(v.step(1.5, 0.016, false, true) > 0.0, "shown anyway after the timeout");
-        let mut v = Vis::default();
-        let a = v.step(0.0, 0.05, true, true);
-        assert!(a > 0.0 && a < 1.0);
-        for i in 0..4 {
-            v.step(0.1 + i as f64 * 0.05, 0.05, true, true);
+    fn a_stale_or_obstructed_crop_never_becomes_visible_on_a_timer() {
+        let mut stage = Stage::default();
+        let mut l = layout(&["a"], 3);
+        l.capture_after.insert("a".into(), 200);
+        let r = l.tiles[0].rect();
+        let mut ps = vec![panel("a", [16.0, 16.0, r.w as f64, r.h as f64])];
+        let mut ctx = FrameCtx { stream: Some((3840, 2160)), received_us: 199, has_frame: &|_| true };
+        stage.set_layout(1, l.clone(), 0.0);
+        assert_eq!(stage.process(2.0, &mut ps, &ctx).placeholders.len(), 1);
+        ctx.received_us = 201;
+        assert!(stage.process(0.01, &mut ps, &ctx).placeholders.is_empty());
+        l.blocked.push("a".into());
+        stage.set_layout(2, l, 0.1);
+        for _ in 0..3 {
+            assert_eq!(stage.process(2.0, &mut ps, &ctx).alpha[&ps[0].key], 0.0);
         }
-        assert_eq!(v.step(0.5, 0.05, true, true), 1.0);
-        assert_eq!(v.step(0.55, 0.05, false, true), 0.0, "hidden at once when it stops being ready");
-        // A held preview slot is never forced.
-        let mut v = Vis::default();
-        assert_eq!(v.step(0.0, 0.0, false, false), 0.0);
-        assert_eq!(v.step(9.0, 0.0, false, false), 0.0);
+        assert!(!ps[0].interactive);
     }
 
     #[test]
@@ -490,22 +396,22 @@ mod tests {
         let frame = |_: &str| true;
         let mut ps = vec![panel("a", slot)];
         // Stream still at the old size (mid-renegotiation): a placeholder.
-        let out = s.process(0.0, 0.016, None, &mut ps, &FrameCtx { stream: Some((1000, 1000)), has_frame: &frame });
+        let out = s.process(0.016, &mut ps, &FrameCtx { received_us: 0, stream: Some((1000, 1000)), has_frame: &frame });
         assert_eq!(out.placeholders.len(), 1);
         assert!(!ps[0].interactive);
         // Stream at the monitor's size: ready, fading in.
         ps[0].interactive = true;
-        let out = s.process(0.1, 0.016, None, &mut ps, &FrameCtx { stream: Some((3840, 2160)), has_frame: &frame });
+        let out = s.process(0.016, &mut ps, &FrameCtx { received_us: 0, stream: Some((3840, 2160)), has_frame: &frame });
         assert!(out.placeholders.is_empty());
         assert!(out.alpha[&ps[0].key] > 0.0 && out.alpha[&ps[0].key] < 1.0);
         // A slot that no window of the stream matches (predicted size): placeholder.
         let mut ps = vec![panel("a", [0.0, 0.0, slot[2] / 2.0, slot[3]])];
-        let out = s.process(0.2, 0.016, None, &mut ps, &FrameCtx { stream: Some((3840, 2160)), has_frame: &frame });
+        let out = s.process(0.016, &mut ps, &FrameCtx { received_us: 0, stream: Some((3840, 2160)), has_frame: &frame });
         assert_eq!(out.placeholders.len(), 1);
         // No frame yet: placeholder as well.
         let mut ps = vec![panel("a", slot)];
         let none = |_: &str| false;
-        let out = s.process(0.3, 0.016, None, &mut ps, &FrameCtx { stream: Some((3840, 2160)), has_frame: &none });
+        let out = s.process(0.016, &mut ps, &FrameCtx { received_us: 0, stream: Some((3840, 2160)), has_frame: &none });
         assert_eq!(out.placeholders.len(), 1);
     }
 
@@ -518,7 +424,7 @@ mod tests {
         // The slot is somewhere else (predicted), same size: ready, cropped from the real rect.
         let mut ps = vec![panel("a", [500.0, 40.0, r.w as f64, r.h as f64])];
         let frame = |_: &str| true;
-        s.process(0.0, 0.016, None, &mut ps, &FrameCtx { stream: Some((3840, 2160)), has_frame: &frame });
+        s.process(0.016, &mut ps, &FrameCtx { received_us: 0, stream: Some((3840, 2160)), has_frame: &frame });
         assert_eq!(ps[0].source, [r.x as f64, r.y as f64, r.w as f64, r.h as f64]);
     }
 
@@ -532,7 +438,16 @@ mod tests {
         let (key, replaces) = s.preview().unwrap();
         assert_eq!(key, tile_key("d"));
         assert!(!replaces);
-        assert_eq!(s.effective(0.0).unwrap().tiles.len(), 2);
+        let preview = s.effective(0.0).unwrap();
+        assert_eq!(preview.tiles.len(), 2);
+        let main = preview.tiles[0].rect();
+        let mut panels = [panel("a", [main.x as f64, main.y as f64, main.w as f64, main.h as f64])];
+        let slot = panels[0].size;
+        let ctx = FrameCtx { stream: Some((3840, 2160)), received_us: 0, has_frame: &|_| true };
+        let out = s.process(0.1, &mut panels, &ctx);
+        assert!(out.placeholders.is_empty());
+        assert!(panels[0].size.0 <= slot.0 && panels[0].size.1 <= slot.1);
+        assert_eq!(panels[0].source[2], 1888.0);
         s.set_preview(None);
         assert!(s.effective(0.0).is_none());
     }

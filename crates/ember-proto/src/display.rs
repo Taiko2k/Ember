@@ -262,6 +262,10 @@ pub enum Primitive {
         rect: Rect,
         params: GlassParams,
     },
+    /// Antialiased segment with round end caps, in panel pixels.
+    Line { from: [f32; 2], to: [f32; 2], width: f32, color: Rgba },
+    /// An invisible hit area. A panel with any hit areas passes input through other pixels.
+    InputRegion(Rect),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

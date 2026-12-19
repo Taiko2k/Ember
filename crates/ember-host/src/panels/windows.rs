@@ -76,11 +76,13 @@ impl Windows {
     ) -> Result<(Vec<Job>, Vec<String>)> {
         let mut jobs = Vec::new();
         let mut which = Vec::new();
-        let gone: Vec<String> = self.surfaces.keys().filter(|k| !panels.iter().any(|p| &p.key == *k)).cloned().collect();
-        for k in gone {
-            self.surfaces.remove(&k).unwrap().chain.destroy(&vkc.device);
-        }
+        // A switch usually replaces one client with another of the same size.
+        // Reuse its allocation this frame, never its image or readiness.
         let Some(scale) = self.footprint.scale else { return Ok((jobs, which)) };
+        let mut gone: Vec<_> = self.surfaces.keys()
+            .filter(|key| !panels.iter().any(|p| &p.key == *key))
+            .cloned()
+            .collect();
         let (sx, sy) = (stream.width as f64 / logical.0, stream.height as f64 / logical.1);
         let (sw, sh) = (stream.width as f64, stream.height as f64);
         for p in panels {
@@ -90,19 +92,28 @@ impl Windows {
             let x1 = ((x + w) * sx).clamp(0.0, sw);
             let y1 = ((y + h) * sy).clamp(0.0, sh);
             if x1 - x0 < 1.0 || y1 - y0 < 1.0 {
+                if let Some(s) = self.surfaces.get_mut(&p.key) {
+                    s.ready = false;
+                    s.dirty = true;
+                }
                 continue;
             }
             let rect_src = [x0 as f32, y0 as f32, (x1 - x0) as f32, (y1 - y0) as f32];
             let out = (((x1 - x0) * scale as f64).round().max(4.0) as u32, ((y1 - y0) * scale as f64).round().max(4.0) as u32);
             let need = vk::Extent2D { width: out.0 + 2 * WIN_BORDER, height: out.1 + 2 * WIN_BORDER };
-            let recreate = match self.surfaces.get(&p.key) {
-                None => true,
-                Some(s) => {
-                    s.cap.width < need.width || s.cap.height < need.height
-                        // far too big (window shrank or we moved away): give the memory back
-                        || (s.cap.width as u64 * s.cap.height as u64) > 3 * (need.width as u64 * need.height as u64)
-                }
+            let fits = |s: &WinSurface| {
+                s.cap.width >= need.width && s.cap.height >= need.height
+                    && (s.cap.width as u64 * s.cap.height as u64) <= 3 * (need.width as u64 * need.height as u64)
             };
+            if !self.surfaces.contains_key(&p.key)
+                && let Some(index) = gone.iter().position(|key| fits(&self.surfaces[key]))
+            {
+                let mut spare = self.surfaces.remove(&gone.swap_remove(index)).unwrap();
+                spare.ready = false;
+                spare.dirty = true;
+                self.surfaces.insert(p.key.clone(), spare);
+            }
+            let recreate = !self.surfaces.get(&p.key).is_some_and(fits);
             if recreate {
                 // Round up so interactive resizes don't recreate every frame.
                 let cap = vk::Extent2D { width: need.width.next_multiple_of(128), height: need.height.next_multiple_of(128) };
@@ -130,7 +141,7 @@ impl Windows {
             s.alpha = alpha;
             s.out = out;
             s.rect_src = rect_src;
-            if s.dirty && draw {
+            if s.dirty && draw && (alpha > 0.0 || !s.ready) {
                 s.chain.acquire()?;
                 let radius_px = if p.mpp() > 0.0 { p.radius_m / p.mpp() } else { 0.0 } as f64;
                 jobs.push(Job {
@@ -147,6 +158,9 @@ impl Windows {
                 });
                 which.push(p.key.clone());
             }
+        }
+        for key in gone {
+            self.surfaces.remove(&key).unwrap().chain.destroy(&vkc.device);
         }
         Ok((jobs, which))
     }
@@ -219,7 +233,7 @@ impl Windows {
 }
 
 /// Layer-order family of a panel: its window (the parent's, for a popup) and instance, never 0.
-fn family_of(p: &WinPanel) -> u64 {
+pub(super) fn family_of(p: &WinPanel) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (p.popup_of.as_deref().unwrap_or(&p.window), p.instance as u8).hash(&mut h);

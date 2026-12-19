@@ -114,6 +114,20 @@ pub struct ExtLayout {
     pub node_id: Option<u32>,
     #[serde(default)]
     pub monitor: Option<ExtMonitor>,
+    /// Original dimensions, independent of any stream renegotiation.
+    #[serde(default)]
+    pub base_logical: Option<[f32; 2]>,
+    /// Exact per-mode Mutter scale factors, in ascending order.
+    #[serde(default)]
+    pub ui_scales: Vec<f64>,
+    #[serde(default)]
+    pub tile_gap: Option<f32>,
+    /// Slot geometry is known, but the monitor does not yet contain a safe crop.
+    #[serde(default)]
+    pub blocked: Vec<String>,
+    /// Last geometry change per client, in Linux monotonic microseconds.
+    #[serde(default)]
+    pub capture_after: std::collections::BTreeMap<String, u64>,
     #[serde(default)]
     pub desired_width_px: Option<u32>,
     #[serde(default)]
@@ -136,6 +150,11 @@ impl Default for ExtLayout {
             ready: false,
             node_id: None,
             monitor: None,
+            base_logical: None,
+            ui_scales: Vec::new(),
+            tile_gap: None,
+            blocked: Vec::new(),
+            capture_after: Default::default(),
             desired_width_px: None,
             desired_height_px: None,
             row_height: 0.0,
@@ -147,6 +166,20 @@ impl Default for ExtLayout {
 }
 
 impl ExtLayout {
+    pub fn gap(&self) -> f32 {
+        self.tile_gap.unwrap_or(crate::predict::TILE_GAP)
+    }
+
+    pub fn initial_size(&self) -> Option<[f32; 2]> {
+        if !self.ready {
+            return None;
+        }
+        self.base_logical.or_else(|| {
+            let m = self.monitor.as_ref()?;
+            (self.tiles.len() <= 1).then_some([m.width, m.height])
+        }).filter(|[w, h]| *w > 0.0 && *h > 0.0)
+    }
+
     /// Limits for any window id (tile or pinned entry).
     pub fn limits_of(&self, id: &str) -> Option<ExtLimits> {
         self.tiles

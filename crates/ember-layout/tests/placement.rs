@@ -2,6 +2,7 @@ mod common;
 use common::*;
 use glam::{Quat, Vec2, Vec3};
 use ember_layout::*;
+use ember_layout::spec::MAIN_AREA_OFFSET;
 
 const EPS: f32 = 1e-3;
 
@@ -43,12 +44,37 @@ fn one_window_is_flat_and_fills_the_main_area() {
     let t = p.tile("win:100").unwrap();
     let a = anchor().pose();
     let local = a.inverse_transform_point(t.pose.position);
-    approx3(local, Vec3::new(0.0, 0.08, -0.35));
+    approx3(local, MAIN_AREA_OFFSET);
     let mpp = 1.6 / 1920.0;
     approx(t.size.x, 1888.0 * mpp);
     approx(t.size.y, 1048.0 * mpp);
     approx3(t.pose.normal(), a.normal());
     assert!(t.corner_radius > 0.0 && t.corner_radius <= 12.0 * mpp + 1e-6);
+}
+
+#[test]
+fn locked_tiles_reserve_the_centre_and_do_not_overlap_when_the_row_wraps() {
+    let mut l = layout_n(1);
+    l.tiles[0].locked = true;
+    let right = run(&l);
+    let tile = right.tile("win:100").unwrap();
+    let x = anchor().pose().inverse_transform_point(tile.pose.position).x;
+    approx(x - tile.size.x * 0.5, spec::BASE_WIDTH_M * 0.5 + grab::SIDE_SLOT_GAP);
+
+    let mut l = layout_n(5);
+    for t in &mut l.tiles[1..] {
+        t.locked = true;
+    }
+    let settings = LayoutSettings { window_scale: 1.6, ..Default::default() };
+    let row = place(&l, &anchor(), &settings, &PinState::default(), &Wrists::default(), true);
+    let mut edge = f32::NEG_INFINITY;
+    for tile in row.panels {
+        let d = tile.pose.position - anchor().head;
+        let centre = d.x.atan2(-d.z) * row.radius;
+        assert!(centre - tile.size.x * 0.5 > edge);
+        edge = centre + tile.size.x * 0.5;
+    }
+    assert!(edge <= row.radius * settings.curve_max_half_angle + EPS);
 }
 
 #[test]
@@ -132,7 +158,7 @@ fn curve_half_angle_clamp_keeps_order() {
 }
 
 #[test]
-fn window_scale_grows_about_the_bottom_and_away_from_the_launcher() {
+fn window_scale_keeps_the_top_left_corner_fixed() {
     let l = layout_n(1);
     let anc = anchor();
     let at = |s: f32| {
@@ -140,16 +166,33 @@ fn window_scale_grows_about_the_bottom_and_away_from_the_launcher() {
         let p = place(&l, &anc, &st, &PinState::default(), &Wrists::default(), true);
         let t = p.tile("win:100").unwrap().clone();
         let local = anc.pose().inverse_transform_point(t.pose.position);
-        (local.y - t.size.y / 2.0 - 16.0 * st.mpp(), local.y + t.size.y / 2.0, t.size.x)
+        (local.x - t.size.x / 2.0, local.y + t.size.y / 2.0, t.size.x)
     };
-    let (b1, t1, w1) = at(1.0);
-    let (b2, t2, w2) = at(1.6);
-    let (b3, t3, w3) = at(0.5);
-    approx(b1, b2);
-    approx(b1, b3);
-    assert!(t2 > t1 && t3 < t1);
+    let (l1, t1, w1) = at(1.0);
+    let (l2, t2, w2) = at(1.6);
+    let (l3, t3, w3) = at(0.5);
+    approx(l1, l2);
+    approx(l1, l3);
+    approx(t1, t2);
+    approx(t1, t3);
     approx(w2 / w1, 1.6);
     approx(w3 / w1, 0.5);
+}
+
+#[test]
+fn curved_window_scale_keeps_the_first_tiles_corner_fixed() {
+    let l = layout_n(6);
+    let anc = anchor();
+    let corner = |window_scale| {
+        let st = LayoutSettings { window_scale, curve_max_half_angle: 0.6, ..Default::default() };
+        let p = place(&l, &anc, &st, &PinState::default(), &Wrists::default(), true);
+        let t = p.tile("win:100").unwrap();
+        let d = t.pose.position - anc.head;
+        let centre_arc = d.x.atan2(-d.z) * p.radius;
+        Vec2::new(centre_arc - t.size.x / 2.0, d.y + t.size.y / 2.0)
+    };
+    assert!(corner(1.0).abs_diff_eq(corner(0.5), EPS));
+    assert!(corner(1.0).abs_diff_eq(corner(1.6), EPS));
 }
 
 #[test]

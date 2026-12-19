@@ -84,12 +84,7 @@ fn key(p: &WindowPanel) -> String {
 }
 
 /// Resolves every panel's frame (anchor, hands); panels whose frame is untracked are dropped.
-pub fn resolve_all(layout: &WindowLayout, frames: &Frames, curve_radius: f32) -> Vec<WinPanel> {
-    let tiles = layout.panels.iter().filter(|p| p.instance == WindowInstance::Tile && p.popup_of.is_none());
-    let (left, right) = tiles.fold((f32::INFINITY, f32::NEG_INFINITY), |(left, right), p| {
-        (left.min(p.source[0]), right.max(p.source[0] + p.source[2]))
-    });
-    let row_center = (left + right) * 0.5;
+pub fn resolve_all(layout: &WindowLayout, frames: &Frames, curve_radius: f32, design_distance: f32) -> Vec<WinPanel> {
     layout
         .panels
         .iter()
@@ -97,11 +92,15 @@ pub fn resolve_all(layout: &WindowLayout, frames: &Frames, curve_radius: f32) ->
         .filter_map(|p| {
             let (mut pos, mut rot) = resolve(&p.placement, frames)?;
             let mut radius = 0.0;
-            if curve_radius > 0.0 && row_center.is_finite() && p.instance == WindowInstance::Tile {
+            if curve_radius > 0.0 && p.instance == WindowInstance::Tile {
                 if let (Placement::Anchor(pose), Some((anchor, orientation))) = (&p.placement, frames.anchor) {
-                    // Use the original horizontal distance across the stream, even when the
-                    // module sent a row of flat panels already turned towards the head.
-                    let x = (p.source[0] + p.source[2] * 0.5 - row_center) * (p.size_m[0] / p.source[2]);
+                    // Undo the module's design-radius bend before applying the runtime radius.
+                    let x = if layout.curved {
+                        let radius = design_distance - ember_layout::spec::MAIN_AREA_OFFSET.z;
+                        pose.pos[0].atan2(design_distance - pose.pos[2]) * radius
+                    } else {
+                        pose.pos[0]
+                    };
                     let offset = if p.popup_of.is_some() { ember_layout::spec::POPUP_OFFSET } else { 0.0 };
                     let local = Vec3::new(x, pose.pos[1], ember_layout::spec::MAIN_AREA_OFFSET.z + offset);
                     let (bent, tangent, surface_radius) = surface::bend(local, Quat::IDENTITY, curve_radius, offset);
@@ -142,7 +141,7 @@ pub fn hit(panels: &[WinPanel], origin: Vec3, dir: Vec3) -> Option<(usize, f32, 
 
 /// The panel showing a monitor px (popups first: they are on top).
 pub fn panel_at_px(panels: &[WinPanel], px: (f64, f64)) -> Option<usize> {
-    panels.iter().enumerate().rev().find(|(_, p)| p.contains_px(px)).map(|(i, _)| i)
+    panels.iter().enumerate().rev().find(|(_, p)| p.interactive && p.contains_px(px)).map(|(i, _)| i)
 }
 
 // ---------------------------------------------------------------- built-in default
@@ -151,10 +150,8 @@ pub fn panel_at_px(panels: &[WinPanel], px: (f64, f64)) -> Option<usize> {
 /// used until a module sends a placement.
 pub fn default_layout(layout: &ExtLayout, distance: f32, overlay_visible: bool) -> WindowLayout {
     let mut settings = LayoutSettings::default();
-    if let Some(m) = &layout.monitor {
-        if layout.tiles.len() <= 1 && m.width > 0.0 && m.height > 0.0 {
-            settings.base_logical = glam::Vec2::new(m.width, m.height);
-        }
+    if let Some(base) = layout.initial_size() {
+        settings.base_logical = glam::Vec2::from_array(base);
     }
     layout_with(layout, distance, &settings, overlay_visible)
 }
@@ -256,7 +253,7 @@ mod tests {
 
     #[test]
     fn hits_map_back_to_monitor_px() {
-        let panels = resolve_all(&default_layout(&ext(1), 1.2, true), &frames(), 3.0);
+        let panels = resolve_all(&default_layout(&ext(1), 1.2, true), &frames(), 3.0, 1.2);
         assert_eq!(panels.len(), 2, "tile + popup");
         let tile = &panels[0];
         // Aim at the tile's px (500, 600) from the head.
@@ -276,7 +273,7 @@ mod tests {
 
     #[test]
     fn curved_rows_face_the_head() {
-        let panels = resolve_all(&default_layout(&ext(3), 1.2, true), &frames(), 0.0);
+        let panels = resolve_all(&default_layout(&ext(3), 1.2, true), &frames(), 0.0, 1.2);
         let tiles: Vec<&WinPanel> = panels.iter().filter(|p| p.popup_of.is_none()).collect();
         assert_eq!(tiles.len(), 3);
         let head = Vec3::new(0.0, 1.6, 0.0);
@@ -300,7 +297,7 @@ mod tests {
         assert!(matches!(dock.placement, Placement::Hand(ember_proto::Hand::Left, _)));
         let mut f = frames();
         f.hands[0] = Some((Vec3::new(-0.2, 1.1, -0.3), Quat::IDENTITY));
-        let panels = resolve_all(&l, &f, 3.0);
+        let panels = resolve_all(&l, &f, 3.0, 1.2);
         let p = panels.iter().find(|p| p.instance == WindowInstance::DockedLeft && p.popup_of.is_none()).unwrap();
         assert!((p.size.0.max(p.size.1) - 0.16).abs() < 1e-4, "16 cm long side");
         assert!(p.normal().x < -0.99, "faces out of the left wrist");

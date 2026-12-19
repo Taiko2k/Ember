@@ -19,6 +19,7 @@ mod openvr;
 mod orb;
 mod pages;
 mod panels;
+mod patchbay;
 mod runtime;
 mod screenshot;
 mod sound;

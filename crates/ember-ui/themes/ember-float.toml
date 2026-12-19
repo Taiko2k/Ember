@@ -1,6 +1,6 @@
 # Ember Float (concept2). Default theme; every other theme overrides tokens by name.
 # Flat slate surfaces with soft shadows, controls that float without a backing panel, amber
-# accent, blue running dots. No glass material. Colours are final values for linear-light blending.
+# accent, blue running dots and clear glass app bubbles. Colours are final values for linear-light blending.
 name = "Ember Float"
 font_family = "Adwaita Sans"
 scale = 2.0          # supersampling of every panel (FEATURES 3)
@@ -61,6 +61,8 @@ shadow.slider = "transparent"
 # New in Ember Float
 warning = "tertiary"
 running = "#7CC4FF"
+dock_hover = "#FFFFFF17"
+dock_press = "#FFFFFF33"
 rail_icon = "#CFD6E0"
 rail_icon_active = "text"
 battery_low = "primary"
@@ -69,7 +71,7 @@ sheet.popup = "#232833F7"
 sheet.window_bar = "#CFD6E0B3"
 shadow.sheet.panel = "#0000008C"
 shadow.sheet.popup = "#00000080"
-shadow.float = "#000000A6"
+shadow.float = "#00000030"
 
 [dims]
 dashboard.curve_radius_m = 3.0
@@ -160,34 +162,35 @@ window_mode.pane_stroke = 1.2
 window_mode.pane_radius = 1.4
 sheet.panel.radius = 18
 sheet.popup.radius = 14
-# Dashboard rail and app column (concept2), 1 mm per px
-rail.cell = 72
-rail.icon = 34
-rail.gap = 12
-rail.app_icon = 42
-rail.column_gap = 10
-rail.dot = 8
+# Dashboard system rail and app dock, 1 mm per px
+rail.cell = 76
+rail.icon = 47
+rail.gap = 19
 rail.gutter = 260
 rail.halo = 44
 rail.separator_w = 30
+app_dock.disc = 50
+app_dock.icon = 28
+app_dock.gap = 7
+app_dock.dot = 5
 # Status row
-status.gap = 34
+status.gap = 44
 status.pad = 12
-status.icon = 26
-status.battery_w = 38
+status.icon = 32
+status.battery_w = 35
 status.battery_h = 20
 # Window controls under the main window
 controls.h = 56
-controls.grab_w = 190
+controls.grab_w = 204
 controls.grab_h = 9
 controls.grab_hit_w = 260
-controls.gap = 60
+controls.gap = 105
 keyboard.key = 58     # key pitch (FEATURES 7.3), 1 mm per px
 keyboard.scale = 1.0  # keyboard_scale (FEATURES 7.2)
 window_scale.h = 35
 window_scale.gap = 5
 window_scale.pad = 9
-window_scale.track_w = 150
+window_scale.track_w = 300
 window_scale.unity_position = 0.6
 window_scale.value_w = 57
 window_scale.tick_w = 2
@@ -260,6 +263,10 @@ tabular = true
 size = 30
 weight = 600
 color = "text"
+[text.dock_initial]
+size = 20
+weight = 600
+color = "text"
 [text.title]
 size = 36
 weight = 600
@@ -307,7 +314,7 @@ weight = 500
 color = "text"
 
 [text.status_clock]
-size = 64
+size = 58
 weight = 300
 color = "text"
 tabular = true
@@ -320,8 +327,8 @@ size = 18
 weight = 500
 color = "text_dim"
 [text.status_battery]
-size = 22
-weight = 500
+size = 23
+weight = 400
 color = "secondary"
 tabular = true
 [text.status_battery_low]
@@ -386,3 +393,74 @@ shadow_color = "#00000040"
 shadow_dy = 14
 shadow_blur = 22
 shadow_spread = -6
+
+
+[glass.dock_disc]
+radius = 25
+tint = "#242424"
+opacity_base = 0.12
+opacity_smoke = 0.06
+env_gain = [0.035, 0.035, 0.035]
+env_smoke_falloff = 0.0
+top_light = "#FFFFFF17"
+top_light_rx = 0.64
+top_light_ry = 0.46
+top_light_fade = 0.85
+pool = "#FFFFFF13"
+pool_center_x = 0.62
+pool_center_y = 0.93
+pool_rx = 0.42
+pool_ry = 0.24
+highlight = "#FFFFFFAB"
+highlight_px = 1.6
+bevel_px = 25
+fresnel_f0 = 0.04
+reflect_gain = 0.46
+saturation = 0.0
+shadow_color = "#00000018"
+shadow_dy = 2
+shadow_blur = 4
+shadow_spread = -1
+
+[glass.patch_node]
+radius = 10
+tint = "#141820"
+opacity_base = 0.66
+opacity_smoke = 0.0
+env_gain = [0.08, 0.09, 0.11]
+env_smoke_falloff = 0.0
+top_light = "#BDD4EF12"
+top_light_rx = 0.9
+top_light_ry = 0.75
+top_light_fade = 0.7
+pool = "transparent"
+highlight = "#E9EEF52C"
+highlight_px = 1.0
+bevel_px = 2.0
+reflect_gain = 0.14
+saturation = 0.88
+shadow_color = "#00000048"
+shadow_dy = 8
+shadow_blur = 14
+shadow_spread = -1
+
+[text.patch_label]
+size = 13
+weight = 400
+color = "#B7C0CC"
+
+[text.patch_name]
+size = 13
+weight = 500
+color = "#E9EEF5"
+
+[text.patch_detail]
+size = 11
+weight = 400
+color = "#9AA4B2"
+tabular = true
+
+[text.patch_default]
+size = 10
+weight = 500
+color = "#11141A"

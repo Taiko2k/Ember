@@ -14,7 +14,7 @@ pub const ANCHOR_DISTANCE_DEFAULT: f32 = 1.2;
 pub const ANCHOR_DISTANCE_MIN: f32 = 0.60;
 pub const ANCHOR_DISTANCE_MAX: f32 = 1.90;
 /// FEATURES 2.4: centre of the window row relative to the anchor.
-pub const MAIN_AREA_OFFSET: Vec3 = Vec3::new(0.0, 0.08, -0.35);
+pub const MAIN_AREA_OFFSET: Vec3 = Vec3::new(0.0, 0.16, -0.35);
 
 /// FEATURES 2.13: window-scale slider.
 pub const WINDOW_SCALE_MIN: f32 = 0.5;

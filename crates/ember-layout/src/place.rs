@@ -306,6 +306,28 @@ pub fn facing_head_pose(head: Vec3, dir: Vec3, distance: f32) -> Pose {
     Pose::new(pos, Quat::from_rotation_y(yaw) * Quat::from_rotation_x(pitch))
 }
 
+/// Side slots start beyond the main area even when the main window is absent.
+/// Pack by displayed widths, independently of temporary monitor coordinates.
+fn slot_positions(layout: &ExtLayout, settings: &LayoutSettings, radius: f32) -> Vec<(f32, f32)> {
+    let main = layout.tiles.iter().find(|t| !t.locked);
+    let mpp = settings.mpp();
+    let left = main.map_or(-BASE_WIDTH_M * 0.5, |t| -t.width * settings.base_mpp() * 0.5);
+    let mut edge = main.map_or(BASE_WIDTH_M * 0.5, |t| left + t.width * mpp);
+    let gap = crate::grab::SIDE_SLOT_GAP;
+    let span: f32 = layout.tiles.iter().filter(|t| t.locked).map(|t| t.width * mpp + gap).sum();
+    // Scale content and spacing together when the row reaches its wrap limit.
+    let limit = (radius * settings.curve_max_half_angle).max(edge + BASE_WIDTH_M * 0.5);
+    let fit = ((limit - edge) / span).min(1.0);
+    layout.tiles.iter().map(|tile| {
+        if !tile.locked {
+            return (left + tile.width * mpp * 0.5, mpp);
+        }
+        let width = tile.width * mpp * fit;
+        edge += width + gap * fit;
+        (edge - width * 0.5, mpp * fit)
+    }).collect()
+}
+
 /// Compute every panel in stage space.
 ///
 /// * `overlay_visible == false` drops tiles and their popups (docked and detached windows stay, FEATURES 1.7).
@@ -326,6 +348,7 @@ pub fn place(
     let mpp = settings.mpp();
     let apose = anchor.pose();
     let n = layout.tiles.len();
+    let slotted = layout.tiles.iter().any(|t| t.locked);
     out.curved = n >= CURVE_MIN_TILES;
     out.radius = anchor.curve_radius();
 
@@ -333,29 +356,46 @@ pub fn place(
     if overlay_visible && layout.view_open && n > 0 {
         let min_x = layout.tiles.iter().map(|t| t.x).fold(f32::INFINITY, f32::min);
         let max_x = layout.tiles.iter().map(|t| t.x + t.width).fold(f32::NEG_INFINITY, f32::max);
-        let cx = (min_x + max_x) * 0.5;
+        let left = (min_x - max_x) * 0.5 * settings.base_mpp();
+        let min_y = layout.tiles.iter().map(|t| t.y).fold(f32::INFINITY, f32::min);
         let row_h = if layout.row_height > 0.0 { layout.row_height } else { settings.base_logical.y };
-        // The window area's bottom edge is fixed (windows grow away from the launcher, FEATURES 2.13/2.14).
-        let bottom_y = MAIN_AREA_OFFSET.y - settings.base_logical.y * settings.base_mpp() * 0.5;
+        let top = MAIN_AREA_OFFSET.y - settings.base_logical.y * settings.base_mpp() * 0.5
+            + (row_h - min_y) * settings.base_mpp();
         let r = out.radius;
-        let mut arc_scale = 1.0;
-        if out.curved {
-            let max_theta = layout
+        let first = layout.tiles.iter().min_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
+        let first_half = first.width * 0.5;
+        let first_px = first.x + first_half;
+        let mut first_centre = left + first_half * mpp;
+        let mut spacing = mpp;
+        if out.curved && !slotted {
+            let arc_limit = r * settings.curve_max_half_angle;
+            let base_span = layout
                 .tiles
                 .iter()
-                .map(|t| ((t.x + t.width * 0.5 - cx) * mpp / r).abs())
+                .map(|t| (left + (t.x + t.width * 0.5 - min_x) * settings.base_mpp()).abs())
                 .fold(0.0, f32::max);
-            if max_theta > settings.curve_max_half_angle {
-                arc_scale = settings.curve_max_half_angle / max_theta;
-            }
+            let base_bend = (arc_limit / base_span).min(1.0);
+            // Preserve the first corner and compress content by exactly the
+            // same amount as spacing when the row reaches the arc limit.
+            let fixed_left = left * base_bend;
+            let span_px = layout.tiles.iter().map(|t| t.x + t.width * 0.5 - min_x).fold(0.0, f32::max);
+            spacing = mpp.min((arc_limit - fixed_left) / span_px);
+            first_centre = fixed_left + first_half * spacing;
         }
-        for t in &layout.tiles {
+        let slots = slotted.then(|| slot_positions(layout, settings, r));
+        for (index, t) in layout.tiles.iter().enumerate() {
             let rect = t.rect();
             let c = rect.center();
-            let u = (c.x - cx) * mpp;
-            let y = bottom_y + (row_h - c.y) * mpp;
+            let (u, mpp) = slots.as_ref().map_or((first_centre + (c.x - first_px) * spacing, spacing), |s| s[index]);
+            let y = if slotted {
+                let default_h = settings.base_logical.y - 2.0 * layout.gap();
+                let top = MAIN_AREA_OFFSET.y + (rect.h * 0.5 + (rect.h - default_h).max(0.0) * 0.5) * settings.base_mpp();
+                top - rect.h * mpp * 0.5
+            } else {
+                top - (c.y - min_y) * mpp
+            };
             let local = if out.curved {
-                let theta = u / r * arc_scale;
+                let theta = u / r;
                 Pose::new(
                     Vec3::new(r * theta.sin(), y, anchor.distance - r * theta.cos()),
                     Quat::from_rotation_y(-theta),
