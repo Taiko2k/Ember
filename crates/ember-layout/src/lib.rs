@@ -28,7 +28,6 @@ pub struct LayoutState {
     pub settings: LayoutSettings,
     pub pins: PinState,
     pub dashboard: DashboardState,
-    pub modes: ModeSwitcher,
 }
 
 impl LayoutState {
@@ -38,14 +37,12 @@ impl LayoutState {
             settings: LayoutSettings::default(),
             pins: PinState::default(),
             dashboard: DashboardState::default(),
-            modes: ModeSwitcher::default(),
         }
     }
 
     /// Feed one extension report: updates the mirrored state and returns the placement for this frame.
     pub fn update(&mut self, layout: &ExtLayout, wrists: &Wrists) -> Placement {
         self.dashboard.reconcile(layout);
-        self.modes.on_layout(layout.window_mode);
         // Forget per-window state of windows that are no longer pinned (dock scales belong to the dock).
         self.pins.detached.retain(|id, _| layout.pinned.iter().any(|p| &p.id == id && p.mode == PinMode::Detached));
         self.pins.dock_scale.retain(|id, _| layout.pinned.iter().any(|p| &p.id == id && p.mode != PinMode::Detached));

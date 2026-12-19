@@ -1,6 +1,7 @@
 //! Icon lookup for UI display lists (ember-ui `ImageSource`): `app:<desktop-id>` resolves the
 //! app's icon (the GIcon string the extension reported in `ListItems`, else the desktop file's
-//! `Icon=`) in the installed icon themes; `icon:<name>` resolves Adwaita symbolic icons that are
+//! `Icon=`) in the installed icon themes; `appsym:<desktop-id>` prefers the app's own
+//! `<icon>-symbolic` (falling back to the colour icon); `icon:<name>` resolves Adwaita symbolic icons that are
 //! not built into ember-ui; `steam:<app id>` resolves a Steam game's cached icon (games
 //! sub-dock; JPEGs are converted to PNG for ember-ui). Lookups are cached; a miss is cached too.
 
@@ -162,6 +163,7 @@ impl Icons {
                 if g.gicons.get(app).map(String::as_str) != Some(icon) {
                     g.gicons.insert(app.to_string(), icon.to_string());
                     g.found.remove(&format!("app:{app}"));
+                    g.found.remove(&format!("appsym:{app}"));
                 }
             }
         }
@@ -180,6 +182,24 @@ impl Icons {
                 .chain(desktop_icon(app))
                 .chain(std::iter::once(app.trim_end_matches(".desktop").to_string()))
                 .find_map(|n| find_icon(&n, false))
+        } else if let Some(app) = id.strip_prefix("appsym:") {
+            // The app's own symbolic icon (`<icon>-symbolic` in any icon theme), for the
+            // dashboard's app column; else its full-colour icon (the renderer dims it).
+            let gicon = self.0.lock().unwrap().gicons.get(app).cloned();
+            let names: Vec<String> = gicon
+                .iter()
+                .flat_map(|g| gicon_names(g))
+                .chain(desktop_icon(app))
+                .chain(std::iter::once(app.trim_end_matches(".desktop").to_string()))
+                .filter(|n| !n.starts_with('/'))
+                .collect();
+            names
+                .iter()
+                .find_map(|n| {
+                    let base = n.trim_end_matches("-symbolic");
+                    find_icon(&format!("{base}-symbolic"), false).or_else(|| find_icon(base, true))
+                })
+                .or_else(|| self.path(&format!("app:{app}")))
         } else if let Some(name) = id.strip_prefix("icon:") {
             if BUILTIN.contains(&name) { None } else { find_icon(name, true) }
         } else if let Some(app) = id.strip_prefix("steam:") {

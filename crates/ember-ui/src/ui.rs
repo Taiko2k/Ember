@@ -208,6 +208,14 @@ impl Div {
         self.vis.glass = Some(g);
         self
     }
+    /// A themed flat surface: see [`Theme::surface`].
+    pub fn surface(self, theme: &Theme, name: &str) -> Self {
+        let (fill, radii, shadow) = theme.surface(name);
+        let mut d = self.fill(fill);
+        d.vis.radii = radii;
+        d.vis.shadow = shadow;
+        d
+    }
     pub fn hover(mut self, f: Fill) -> Self {
         self.vis.hover = Some(f);
         self.vis.interactive = true;

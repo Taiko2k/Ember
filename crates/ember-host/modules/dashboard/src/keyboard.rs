@@ -173,6 +173,8 @@ pub struct Launcher {
 
 pub struct Keyboard {
     pub saved: Saved,
+    /// FEATURES 7.1's round button under the launcher; off in the concept2 layout.
+    pub show_button: bool,
     keymap: Keymap,
     btn_ui: Ui,
     kb_ui: Ui,
@@ -208,6 +210,7 @@ impl Default for Keyboard {
 impl Keyboard {
     pub fn new() -> Self {
         Keyboard {
+            show_button: false,
             saved: Saved::default(),
             keymap: us_fallback(),
             btn_ui: Ui::new(Theme::default(), Fonts::embedded(), PanelSize::Fit),
@@ -544,7 +547,8 @@ impl Keyboard {
     fn build_button(&mut self) {
         let ui = &mut self.btn_ui;
         ui.clear();
-        let glass = ui.theme().glass("default", if self.over_game { 1.0 } else { 0.0 });
+        // Light, clear glass (concept2): the keyboard keeps the glass material.
+        let glass = ui.theme().glass("clear", if self.over_game { 1.0 } else { 0.0 });
         let root = ui.root();
         let outer = ui.add(root, Div::new().col().pad_ltrb(BTN_GUTTER, 0.0, BTN_GUTTER, BTN_GUTTER));
         let mut island = Div::new().size(BTN, BTN).center().glass(glass).radius(BTN / 2.0).interactive();
@@ -627,7 +631,8 @@ impl Keyboard {
         let ui = &mut self.kb_ui;
         ui.clear();
         self.keys.clear();
-        let glass = ui.theme().glass("default", if self.over_game { 1.0 } else { 0.0 });
+        // Light, clear glass (concept2): the keyboard keeps the glass material.
+        let glass = ui.theme().glass("clear", if self.over_game { 1.0 } else { 0.0 });
         let root = ui.root();
         let outer = ui.add(root, Div::new().col().pad(KB_GUTTER));
         let tray = ui.add(outer, Div::new().col().pad(14.0).glass(glass).radius(22.0));
@@ -718,26 +723,29 @@ impl Keyboard {
         let Some(l) = launcher else { return };
         let moved_launcher = self.last_launcher != Some(l);
         self.last_launcher = Some(l);
-        if self.rebuild_btn {
-            self.build_button();
-        }
-        if let Some(dl) = self.btn_ui.update().cloned().or_else(|| self.sent_btn.is_none().then(|| self.btn_ui.current().cloned()).flatten()) {
-            let pose = Self::button_pose(&l, dl.size);
-            if self.sent_btn.is_none_or(|(_, s)| s != dl.size) {
-                out.panels.push(PanelUpdate::Set {
-                    id: BUTTON,
-                    desc: PanelDesc { width_m: dl.size[0] * MM, placement: Placement::Anchor(pose), display: dl.clone(), interactive: true, accepts: Vec::new() },
-                });
-            } else {
-                out.panels.push(PanelUpdate::Display { id: BUTTON, display: dl.clone() });
+        // The round keyboard button is gone (concept2): the rail's Keyboard entry toggles it.
+        if self.show_button {
+            if self.rebuild_btn {
+                self.build_button();
             }
-            self.sent_btn = Some((pose, dl.size));
-        }
-        if let Some((pose, size)) = self.sent_btn {
-            let want = Self::button_pose(&l, size);
-            if moved_launcher && want != pose {
-                out.panels.push(PanelUpdate::Place { id: BUTTON, placement: Placement::Anchor(want) });
-                self.sent_btn = Some((want, size));
+            if let Some(dl) = self.btn_ui.update().cloned().or_else(|| self.sent_btn.is_none().then(|| self.btn_ui.current().cloned()).flatten()) {
+                let pose = Self::button_pose(&l, dl.size);
+                if self.sent_btn.is_none_or(|(_, s)| s != dl.size) {
+                    out.panels.push(PanelUpdate::Set {
+                        id: BUTTON,
+                        desc: PanelDesc { width_m: dl.size[0] * MM, placement: Placement::Anchor(pose), display: dl.clone(), interactive: true, accepts: Vec::new() },
+                    });
+                } else {
+                    out.panels.push(PanelUpdate::Display { id: BUTTON, display: dl.clone() });
+                }
+                self.sent_btn = Some((pose, dl.size));
+            }
+            if let Some((pose, size)) = self.sent_btn {
+                let want = Self::button_pose(&l, size);
+                if moved_launcher && want != pose {
+                    out.panels.push(PanelUpdate::Place { id: BUTTON, placement: Placement::Anchor(want) });
+                    self.sent_btn = Some((want, size));
+                }
             }
         }
         if !self.saved.open {

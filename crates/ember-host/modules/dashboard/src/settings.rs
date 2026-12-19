@@ -1,7 +1,7 @@
 //! The settings page (FEATURES 8) and the dashboard's other optional panels (the volume panel).
 //!
 //! The page opens from the Ember symbol on an empty dashboard and closes again from it, when a
-//! window is shown and when the overlay hides. Smoked glass at the main-area centre (8, 8.1):
+//! window is shown and when the overlay hides. A flat sheet at the main-area centre (8, 8.1):
 //! the page on the left, tabs Audio / General / Controls / Environment / About on the right. General holds the
 //! **Components** switches (the agent, the volume panel) and the **Feedback** switches (UI
 //! sounds, keyboard key sounds, hover haptics), in the switch style of 8.7. The values live in
@@ -23,7 +23,6 @@ use ember_proto::{Button, Command, CommandId, CommandKind, Event, Hand, Output, 
 use ember_ui::display::{Fill, Rgba, Stop};
 use ember_ui::{AlignItemsReexport as Align, Div, Fonts, Id, PanelSize, Theme, Ui};
 
-use crate::keyboard::Launcher;
 use crate::volume::{self, Dock, VolumePanel};
 
 pub const PAGE: PanelId = PanelId(20);
@@ -493,9 +492,8 @@ impl Page {
         self.skies.clear();
         self.last = None;
         let d = |ui: &Ui, n: &str| ui.dim(n);
-        let glass = ui.theme().glass("panel", 1.0);
         let root = ui.root();
-        let panel = ui.add(root, Div::new().row().w(d(ui, "settings.width")).h(d(ui, "settings.height")).glass(glass).clip());
+        let panel = ui.add(root, Div::new().row().w(d(ui, "settings.width")).h(d(ui, "settings.height")).surface(ui.theme(), "panel").clip());
         let page = ui.add(panel, Div::new().col().w(d(ui, "settings.page_w")).pad(d(ui, "settings.pad")).gap(d(ui, "space.md")));
         let (title, subtitle) = match self.tab {
             Tab::Audio => ("Audio", "Ember restores your desktop audio devices when you exit."),
@@ -787,12 +785,10 @@ impl Panels {
         self.page.toggle();
     }
 
-    /// Panel updates. `launcher`: the island (None until laid out); `dock_w_px`: the dock
-    /// panel's width (1 mm per px, centred on `dock_x`).
-    pub fn output(&mut self, launcher: Option<Launcher>, dock_x: f32, dock_w_px: f32, poses: Option<&Poses>, now_ns: u64, out: &mut Output) {
+    /// Panel updates: the volume pill at `dock` (concept2: under the main window's left edge,
+    /// level with the window controls) and the settings page.
+    pub fn output_at(&mut self, dock: Option<Dock>, poses: Option<&Poses>, now_ns: u64, out: &mut Output) {
         self.volume.follow(poses, now_ns);
-        let island_h = self.page.ui.dim("launcher.island_h");
-        let dock = launcher.filter(|_| dock_w_px > 0.0).map(|l| Dock::from_launcher(&l, dock_x - dock_w_px * 0.0005, island_h));
         self.volume.output(dock, out);
         self.page.output(out);
     }
@@ -802,8 +798,9 @@ impl Panels {
 mod tests {
     use super::*;
 
-    fn launcher() -> Launcher {
-        Launcher { left: -0.3, center_x: 0.0, bottom: -0.5, z: -0.35 }
+    /// Where the volume pill's reference sits in these tests.
+    fn dock() -> Dock {
+        Dock { left: -0.45, center_y: -0.47, z: -0.35 }
     }
 
     fn settings(json: &str) -> Event {
@@ -854,7 +851,7 @@ mod tests {
         let mut out = Output::default();
         p.ember_clicked();
         p.event(&devices_signal(DEVICES), 0, None, &mut out);
-        p.output(Some(launcher()), 0.0, 900.0, None, 0, &mut out);
+        p.output_at(Some(dock()), None, 0, &mut out);
         (p, out)
     }
 
@@ -888,7 +885,7 @@ mod tests {
         assert_eq!(p.page.hint, long);
         // Closing the page stops the polling.
         p.event(&Event::OverlayVisible(false), 0, None, &mut out);
-        p.output(Some(launcher()), 0.0, 900.0, None, 0, &mut out);
+        p.output_at(Some(dock()), None, 0, &mut out);
         assert!(out.commands.iter().any(|c| matches!(&c.kind, CommandKind::Host { args_json, .. } if args_json == r#"{"on":false}"#)));
     }
 
@@ -931,7 +928,7 @@ mod tests {
         let mut out = Output::default();
         p.ember_clicked();
         p.event(&devices_signal(r#"{"available":false}"#), 0, None, &mut out);
-        p.output(Some(launcher()), 0.0, 900.0, None, 0, &mut out);
+        p.output_at(Some(dock()), None, 0, &mut out);
         assert!(p.page.picks.is_empty());
         assert_eq!(p.page.hint, NO_PACTL);
     }
@@ -946,11 +943,11 @@ mod tests {
     fn page_opens_closes_and_switches_send_settings() {
         let mut p = Panels::default();
         let mut out = Output::default();
-        p.output(Some(launcher()), 0.0, 900.0, None, 0, &mut out);
+        p.output_at(Some(dock()), None, 0, &mut out);
         assert!(!out.panels.iter().any(|u| matches!(u, PanelUpdate::Set { id: PAGE, .. })), "closed at start");
         p.ember_clicked();
         let mut out = Output::default();
-        p.output(Some(launcher()), 0.0, 900.0, None, 0, &mut out);
+        p.output_at(Some(dock()), None, 0, &mut out);
         let size = out.panels.iter().find_map(|u| match u {
             PanelUpdate::Set { id: PAGE, desc } => Some(desc.display.size),
             _ => None,
@@ -973,7 +970,7 @@ mod tests {
         p.event(&Event::BusSignal { name: "ItemsChanged".into(), body: r#"[{"id":"win:1","kind":"window","shown":true}]"#.into() }, 0, None, &mut out);
         assert!(!p.page.is_open());
         let mut out = Output::default();
-        p.output(Some(launcher()), 0.0, 900.0, None, 0, &mut out);
+        p.output_at(Some(dock()), None, 0, &mut out);
         assert!(out.panels.iter().any(|u| matches!(u, PanelUpdate::Remove { id: PAGE })));
         // The overlay hiding closes it too.
         p.ember_clicked();
@@ -989,7 +986,7 @@ mod tests {
         assert!(!v.screenshot_shortcut);
         let mut p = Panels::default();
         p.ember_clicked();
-        p.output(Some(launcher()), 0.0, 900.0, None, 0, &mut Output::default());
+        p.output_at(Some(dock()), None, 0, &mut Output::default());
         let xy = p.page.tab_center(Tab::Controls).unwrap();
         click(&mut p, PAGE, xy, &mut Output::default());
         p.page.output(&mut Output::default());
@@ -1005,7 +1002,7 @@ mod tests {
         let mut p = Panels::default();
         p.ember_clicked();
         let mut out = Output::default();
-        p.output(Some(launcher()), 0.0, 900.0, None, 0, &mut out);
+        p.output_at(Some(dock()), None, 0, &mut out);
         assert_eq!(TABS.len(), 5);
         for (tab, _, name) in TABS {
             let xy = p.page.tab_center(tab).unwrap();
@@ -1032,11 +1029,11 @@ mod tests {
         let mut p = Panels::default();
         p.ember_clicked();
         let mut out = Output::default();
-        p.output(Some(launcher()), 0.0, 900.0, None, 0, &mut out);
+        p.output_at(Some(dock()), None, 0, &mut out);
         let xy = p.page.tab_center(Tab::About).unwrap();
         click(&mut p, PAGE, xy, &mut out);
         assert_eq!(p.page.tab, Tab::About);
-        p.output(Some(launcher()), 0.0, 900.0, None, 0, &mut out);
+        p.output_at(Some(dock()), None, 0, &mut out);
         assert!(p.page.switch_center(Field::Agent).is_none(), "no switches on About");
         let display = p.page.ui.current().unwrap();
         assert!(display.prims.iter().any(|primitive| matches!(
@@ -1077,27 +1074,27 @@ mod tests {
     fn volume_panel_follows_the_setting() {
         let mut p = Panels::default();
         let mut out = Output::default();
-        p.output(Some(launcher()), 0.0, 900.0, None, 0, &mut out);
+        p.output_at(Some(dock()), None, 0, &mut out);
         let (pose, size) = p.volume.sent_pose().expect("shown by default");
-        // Well left of the dock panel (900 px wide, centred on 0), a little below the island.
+        // Well left of the reference, a little below it.
         assert!(pose.pos[0] + size[0] * 0.0005 <= -0.45 - 0.1, "{pose:?} {size:?}");
-        assert!((pose.pos[1] - (-0.5 + 0.05 - 0.04)).abs() < 1e-4, "{pose:?}");
+        assert!((pose.pos[1] - (-0.47 - 0.04)).abs() < 1e-4, "{pose:?}");
         // Turned towards the head (1.2 m behind the anchor): its normal points right and up.
         let n = glam::Quat::from_array(pose.rot) * glam::Vec3::Z;
         assert!(n.x > 0.2 && n.y > 0.0 && n.z > 0.0, "{n:?}");
         // Turned off in settings: removed. On again: back.
         p.event(&settings(r#"{"volume_panel":false}"#), 0, None, &mut out);
         let mut out = Output::default();
-        p.output(Some(launcher()), 0.0, 900.0, None, 0, &mut out);
+        p.output_at(Some(dock()), None, 0, &mut out);
         assert!(out.panels.iter().any(|u| matches!(u, PanelUpdate::Remove { id: volume::PANEL })));
         p.event(&settings(r#"{"volume_panel":true}"#), 0, None, &mut out);
         let mut out = Output::default();
-        p.output(Some(launcher()), 0.0, 900.0, None, 0, &mut out);
+        p.output_at(Some(dock()), None, 0, &mut out);
         assert!(out.panels.iter().any(|u| matches!(u, PanelUpdate::Set { id: volume::PANEL, .. })));
         // The page's switch hides it right away (before the host answers).
         p.ember_clicked();
         p.page.tab = Tab::General;
-        p.output(Some(launcher()), 0.0, 900.0, None, 0, &mut out);
+        p.output_at(Some(dock()), None, 0, &mut out);
         let xy = p.page.switch_center(Field::VolumePanel).unwrap();
         click(&mut p, PAGE, xy, &mut out);
         assert!(!p.volume.enabled());
@@ -1108,7 +1105,7 @@ mod tests {
         let mut p = Panels::default();
         let mut out = Output::default();
         p.event(&Event::BusSignal { name: volume::SIGNAL.into(), body: r#"{"available":true,"volume":0.4,"muted":false}"#.into() }, 0, None, &mut out);
-        p.output(Some(launcher()), 0.0, 900.0, None, 0, &mut out);
+        p.output_at(Some(dock()), None, 0, &mut out);
         assert!((p.volume.value - 0.4).abs() < 1e-6);
         // Mute.
         let xy = p.volume.center_of("button").unwrap();
@@ -1130,7 +1127,7 @@ mod tests {
         p.event(&Event::BusSignal { name: volume::SIGNAL.into(), body: r#"{"available":true,"volume":0.7,"muted":false}"#.into() }, 3_000_000_000, None, &mut out);
         assert!(!p.volume.muted && (p.volume.value - 0.7).abs() < 1e-6);
         // Drag the slider to about 25%.
-        p.output(Some(launcher()), 0.0, 900.0, None, 0, &mut out);
+        p.output_at(Some(dock()), None, 0, &mut out);
         let start = p.volume.slider_x(0.5).unwrap();
         let end = p.volume.slider_x(0.25).unwrap();
         let mut out = Output::default();
@@ -1151,7 +1148,7 @@ mod tests {
         let mut p = Panels::default();
         let mut out = Output::default();
         p.event(&Event::BusSignal { name: volume::SIGNAL.into(), body: r#"{"available":true,"volume":0.4,"muted":false}"#.into() }, 0, None, &mut out);
-        p.output(Some(launcher()), 0.0, 900.0, None, 0, &mut out);
+        p.output_at(Some(dock()), None, 0, &mut out);
         let (pose0, size) = p.volume.sent_pose().unwrap();
         let ident = [0.0, 0.0, 0.0, 1.0];
         let hand_at = |x: f32| Pose { pos: [x, pose0.pos[1], 0.0], rot: ident };
@@ -1163,7 +1160,7 @@ mod tests {
         assert!(p.volume.grabbed());
         poses.hands[1] = Some(hand_at(pose0.pos[0] + 0.2));
         let mut out = Output::default();
-        p.output(Some(launcher()), 0.0, 900.0, Some(&poses), 0, &mut out);
+        p.output_at(Some(dock()), Some(&poses), 0, &mut out);
         let (pose1, _) = p.volume.sent_pose().unwrap();
         assert!((pose1.pos[0] - pose0.pos[0] - 0.2).abs() < 1e-4, "{pose0:?} -> {pose1:?}");
         assert!(out.panels.iter().any(|u| matches!(u, PanelUpdate::Place { id: volume::PANEL, .. })));

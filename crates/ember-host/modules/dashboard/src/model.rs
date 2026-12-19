@@ -67,6 +67,12 @@ impl Item {
         src.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_else(|| "?".into())
     }
 
+    /// The app's symbolic icon for the app column (`appsym:<desktop-id>`: the host falls back
+    /// to the full-colour icon, which the renderer then draws dimmed instead of tinted).
+    pub fn symbolic_image(&self) -> Option<String> {
+        (self.icon_ok && !self.app_id.is_empty()).then(|| format!("appsym:{}", self.app_id))
+    }
+
     /// Image id for the host's resolver (`app:<desktop-id>`), when the host said it resolves.
     pub fn image(&self) -> Option<String> {
         (self.icon_ok && !self.app_id.is_empty()).then(|| format!("app:{}", self.app_id))
@@ -167,6 +173,79 @@ pub fn base_logical(layout: &ExtLayout) -> Option<[f32; 2]> {
     (layout.ready && layout.tiles.len() <= 1 && m.width > 0.0 && m.height > 0.0).then_some([m.width, m.height])
 }
 
+// ---------------------------------------------------------------- the main window's frame
+
+/// The main window in the anchor's frame (concept2): the rail, the status row and the window
+/// controls hang off it. Built from the window layout; without a main window it falls back to
+/// the empty main area.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MainFrame {
+    pub centre: glam::Vec3,
+    pub rot: glam::Quat,
+    /// Width (arc length when curved) and height, metres.
+    pub size: glam::Vec2,
+    /// The head (the curve's axis) when the row is curved.
+    pub axis: Option<glam::Vec3>,
+}
+
+impl MainFrame {
+    /// The first tile is the main window (FEATURES 2.12) unless it is locked; a row of only
+    /// locked windows still hangs the controls off its first one.
+    pub fn from_layout(wl: &WindowLayout) -> Option<MainFrame> {
+        let t = wl.panels.iter().find(|p| p.instance == WindowInstance::Tile && p.popup_of.is_none())?;
+        let Placement::Anchor(pose) = &t.placement else { return None };
+        Some(MainFrame {
+            centre: glam::Vec3::from_array(pose.pos),
+            rot: glam::Quat::from_array(pose.rot),
+            size: glam::Vec2::from_array(t.size_m),
+            axis: wl.curved.then(|| local_anchor(ember_layout::spec::ANCHOR_DISTANCE_DEFAULT).head_local()),
+        })
+    }
+
+    /// The main area with no window: 16:9 at the base width times the window scale.
+    pub fn fallback(window_scale: f32) -> MainFrame {
+        let w = ember_layout::spec::BASE_WIDTH_M * window_scale;
+        MainFrame {
+            centre: ember_layout::spec::MAIN_AREA_OFFSET,
+            rot: glam::Quat::IDENTITY,
+            size: glam::Vec2::new(w, w * 9.0 / 16.0),
+            axis: None,
+        }
+    }
+
+    /// Where a point `u` metres right of the centre (along the row, on the curve when curved)
+    /// and `v` up lies, and the rotation that faces the head there.
+    pub fn point(&self, u: f32, v: f32) -> (glam::Vec3, glam::Quat) {
+        match self.axis {
+            Some(head) => {
+                let d = self.centre - head;
+                let flat = glam::Vec2::new(d.x, d.z);
+                let r = flat.length().max(0.1);
+                let yaw = (-flat.x).atan2(-flat.y) - u / r;
+                let rot = glam::Quat::from_rotation_y(yaw);
+                let p = glam::Vec3::new(head.x, self.centre.y + v, head.z) + rot * glam::Vec3::new(0.0, 0.0, -r);
+                (p, rot)
+            }
+            None => (self.centre + self.rot * glam::Vec3::new(u, v, 0.0), self.rot),
+        }
+    }
+
+    /// The pose of a panel of `size` metres whose own point `(ax, ay)` (−1..1 of its half size:
+    /// (1, 1) is its top-right corner) sits at `point(u, v)`, a few millimetres in front.
+    pub fn attach(&self, u: f32, v: f32, size: glam::Vec2, ax: f32, ay: f32) -> Pose {
+        let (p, rot) = self.point(u, v);
+        let c = p + rot * glam::Vec3::new(-ax * size.x * 0.5, -ay * size.y * 0.5, 0.004);
+        Pose { pos: c.to_array(), rot: rot.to_array() }
+    }
+
+    pub fn left(&self) -> f32 {
+        -self.size.x * 0.5
+    }
+    pub fn top(&self) -> f32 {
+        self.size.y * 0.5
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -245,5 +324,36 @@ mod tests {
         assert!(window_layout(&layout(3), &s, 1.2, false).panels.is_empty());
         assert_eq!(base_logical(&layout(1)), Some([1920.0, 1080.0]));
         assert_eq!(base_logical(&layout(2)), None);
+    }
+
+    #[test]
+    fn main_frame_follows_the_main_window_on_flat_and_curved_rows() {
+        use glam::{Quat, Vec2, Vec3};
+        let tile = |x: f32, rot: Quat| WindowPanel {
+            window: "win:1".into(),
+            popup_of: None,
+            instance: WindowInstance::Tile,
+            placement: Placement::Anchor(Pose { pos: [x, 0.08, -0.35], rot: rot.to_array() }),
+            size_m: [1.6, 0.9],
+            source: [0.0; 4],
+            corner_radius_m: 0.0,
+            opacity: 1.0,
+            interactive: true,
+        };
+        let flat = MainFrame::from_layout(&WindowLayout { panels: vec![tile(0.0, Quat::IDENTITY)], curved: false }).unwrap();
+        let (p, _) = flat.point(flat.left(), flat.top());
+        assert!((p - Vec3::new(-0.8, 0.53, -0.35)).length() < 1e-5);
+        // A rail 0.1 m wide whose top-right corner is 2 cm left of the window's top-left.
+        let pose = flat.attach(flat.left() - 0.02, flat.top(), Vec2::new(0.1, 0.6), 1.0, 1.0);
+        assert!((Vec3::from_array(pose.pos) - Vec3::new(-0.87, 0.23, -0.346)).length() < 1e-4, "{:?}", pose.pos);
+        // Curved: the window's edge stays on the circle around the head.
+        let curved = MainFrame { axis: Some(Vec3::new(0.0, 0.0, 1.2)), ..flat };
+        let (p, rot) = curved.point(curved.left(), 0.0);
+        let r = (Vec2::new(p.x, p.z) - Vec2::new(0.0, 1.2)).length();
+        assert!((r - 1.55).abs() < 1e-4, "{r}");
+        assert!(p.x < -0.7 && p.z > -0.35, "{p:?}");
+        assert!((rot * Vec3::Z).dot(Vec3::new(0.0, 0.0, 1.2) - p) > 0.0, "faces the head");
+        let fb = MainFrame::fallback(1.0);
+        assert!((fb.size - Vec2::new(1.6, 0.9)).length() < 1e-5);
     }
 }

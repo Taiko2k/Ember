@@ -204,7 +204,7 @@ void main() {
         vec2 uv = mix(uvr.xy, uvr.zw, (p - q.xy) / (q.zw - q.xy));
         vec4 s = texture(atlas, uv);
         vec4 tint = inst.d[b + 8u];
-        o = meta.y > 0.5 ? tint * s.a : s;
+        o = meta.y > 1.5 ? s * tint.a : (meta.y > 0.5 ? tint * s.a : s);
     } else {
         float d;
         float width = aaRRect(p, box, radii, d);

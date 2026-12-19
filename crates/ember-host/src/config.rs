@@ -25,7 +25,7 @@ ember-host [options]
   --env-dir DIR          laid out like crates/ember-env (shaders/, env-params.toml), watched
   --shader-dir DIR       host shader overrides, watched (default: the crate's shaders/ if present)
   --fake-bridge          no GNOME: canned app list, emulated tiling, a test texture as the stream
-  --theme FILE           ember-ui theme TOML, watched (default: ember-ui's graphite-amber)
+  --theme FILE           ember-ui theme TOML, watched (default: ember-ui's Ember Float)
   --module NAME=PATH     load a wasm module (repeatable); default: the dashboard module
                          (crates/ember-host/modules/dashboard, built for wasm32)
   --no-modules
@@ -130,7 +130,17 @@ pub fn dashboard_wasm() -> PathBuf {
 /// What a module may do: the dashboard module gets the bridge and window placement.
 pub fn grants_for(name: &str) -> Vec<Capability> {
     match name {
-        "dashboard" => vec![Capability::Bridge, Capability::Windows, Capability::Settings, Capability::Other("audio".into()), Capability::Other("games".into())],
+        "dashboard" => vec![
+            Capability::Bridge,
+            Capability::Windows,
+            Capability::Settings,
+            Capability::Other("audio".into()),
+            Capability::Other("games".into()),
+            Capability::Other("anchor".into()),
+            Capability::Other("system".into()),
+            Capability::Other("apps".into()),
+            Capability::Other("files".into()),
+        ],
         "agent" => vec![Capability::Settings, Capability::Other("agent".into())],
         _ => vec![Capability::Settings],
     }
@@ -167,7 +177,7 @@ pub fn parse() -> Result<Args> {
         modules: Vec::new(),
         module_deadline_ms: 250,
         fake_bridge: false,
-        theme: PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../ember-ui/themes/graphite-amber.toml")),
+        theme: PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../ember-ui/themes/ember-float.toml")),
         aim_at: None,
         voice: true,
         fake_voice: false,

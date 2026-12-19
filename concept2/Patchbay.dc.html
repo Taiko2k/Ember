@@ -1,0 +1,303 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>VR dashboard — audio patch bay</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+a{color:#cfd6e0}a:hover{color:#fff}
+.ico{width:50px;height:50px;display:flex;align-items:center;justify-content:center;border:0;background:none;padding:0;cursor:pointer;color:#e9eef5;opacity:.72;filter:drop-shadow(0 2px 6px rgba(0,0,0,.6))}
+.ico:hover{opacity:1}
+.ico svg{width:30px;height:30px}
+.dev{appearance:none;-webkit-appearance:none;background:transparent;color:#e9eef5;border:1px solid rgba(233,238,245,.25);border-radius:8px;padding:6px 12px;font:inherit;font-size:13px;cursor:pointer}
+.dev option{background:#1b1f28;color:#e9eef5}
+.vs{-webkit-appearance:none;appearance:none;height:2px;border-radius:1px;margin:0;cursor:pointer;outline-offset:6px}
+.vs::-webkit-slider-runnable-track{height:2px;background:transparent}
+.vs::-webkit-slider-thumb{-webkit-appearance:none;width:10px;height:10px;margin-top:-4px;border-radius:50%;background:#e9eef5;border:0}
+.vs::-moz-range-track{height:2px;background:transparent}
+.vs::-moz-range-thumb{width:10px;height:10px;border-radius:50%;background:#e9eef5;border:0}
+.sz{-webkit-appearance:none;appearance:none;width:180px;height:2px;border-radius:1px;margin:0;cursor:pointer;outline-offset:8px}
+.sz::-webkit-slider-runnable-track{height:2px;background:transparent}
+.sz::-webkit-slider-thumb{-webkit-appearance:none;width:16px;height:16px;margin-top:-7px;border-radius:50%;background:#e9eef5;border:0;box-shadow:0 1px 6px rgba(0,0,0,.6)}
+.sz::-moz-range-track{height:2px;background:transparent}
+.sz::-moz-range-thumb{width:16px;height:16px;border-radius:50%;background:#e9eef5;border:0;box-shadow:0 1px 6px rgba(0,0,0,.6)}
+</style>
+</helmet>
+<div style="width:1440px;height:900px;position:relative;overflow:hidden;background:#11141a;font-family:Inter,system-ui,sans-serif;color:#e9eef5">
+
+  <!-- environment hint: horizon + floor grid -->
+  <div aria-hidden="true" style="position:absolute;left:0;right:0;top:0;height:560px;background:#151922"></div>
+  <svg aria-hidden="true" viewBox="0 0 1440 340" style="position:absolute;left:0;top:560px;width:1440px;height:340px" fill="none" stroke="#2a3140" stroke-width="1">
+    <path d="M0 0H1440M0 30H1440M0 70H1440M0 125H1440M0 200H1440M0 300H1440"></path>
+    <path d="M720 0L720 340M620 0L420 340M520 0L120 340M420 0L-180 340M820 0L1020 340M920 0L1320 340M1020 0L1620 340"></path>
+  </svg>
+
+  <!-- top status row, aligned to window's left edge -->
+  <div style="position:absolute;left:260px;top:92px;width:920px;display:flex;align-items:flex-end;gap:36px;filter:drop-shadow(0 2px 8px rgba(0,0,0,.7))">
+    <div style="display:flex;align-items:baseline;gap:12px">
+      <span style="font-size:34px;font-weight:300;letter-spacing:-0.5px;color:{{accent}}">14:32</span>
+      <span style="font-size:15px;font-weight:400;color:#b7c0cc">Sat 19 Dec</span>
+    </div>
+    <div style="display:flex;align-items:center;gap:26px;padding-bottom:6px;font-size:14px;color:#cfd6e0">
+      <span style="display:flex;align-items:center;gap:8px">
+        <svg role="img" aria-label="Headset" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9.5C3 8 4 7 5.5 7h13C20 7 21 8 21 9.5v5c0 1.5-1 2.5-2.5 2.5H16l-2-2.5h-4L8 17H5.5C4 17 3 16 3 14.5z"></path></svg>
+        <svg aria-hidden="true" width="26" height="14" viewBox="0 0 26 14" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="1" y="1" width="21" height="12" rx="3"></rect><path d="M24.5 5v4"></path><rect x="3.5" y="3.5" width="12" height="7" rx="1.2" fill="currentColor" stroke="none"></rect></svg>
+        <span>68%</span>
+      </span>
+      <span style="display:flex;align-items:center;gap:8px">
+        <svg role="img" aria-label="Left controller" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="7" r="5"></circle><path d="M10 12l-1 9a1.5 1.5 0 0 0 3 0l1-8.5"></path></svg>
+        <span style="font-size:12px;color:#8c96a3">L</span>
+        <svg aria-hidden="true" width="26" height="14" viewBox="0 0 26 14" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="1" y="1" width="21" height="12" rx="3"></rect><path d="M24.5 5v4"></path><rect x="3.5" y="3.5" width="15" height="7" rx="1.2" fill="currentColor" stroke="none"></rect></svg>
+        <span>90%</span>
+      </span>
+      <span style="display:flex;align-items:center;gap:8px">
+        <svg role="img" aria-label="Right controller" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="13" cy="7" r="5"></circle><path d="M14 12l1 9a1.5 1.5 0 0 1-3 0l-1-8.5"></path></svg>
+        <span style="font-size:12px;color:#8c96a3">R</span>
+        <svg aria-hidden="true" width="26" height="14" viewBox="0 0 26 14" fill="none" stroke="#f0a35e" stroke-width="1.4"><rect x="1" y="1" width="21" height="12" rx="3"></rect><path d="M24.5 5v4"></path><rect x="3.5" y="3.5" width="3.5" height="7" rx="1.2" fill="#f0a35e" stroke="none"></rect></svg>
+        <span style="color:#f0a35e">14%</span>
+      </span>
+      <span style="display:flex;align-items:center;gap:8px">
+        <svg role="img" aria-label="Tracker" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 5v8l-8 5-8-5V8z"></path><circle cx="12" cy="12" r="2.5"></circle></svg>
+        <svg aria-hidden="true" width="26" height="14" viewBox="0 0 26 14" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="1" y="1" width="21" height="12" rx="3"></rect><path d="M24.5 5v4"></path><rect x="3.5" y="3.5" width="9" height="7" rx="1.2" fill="currentColor" stroke="none"></rect></svg>
+        <span>52%</span>
+      </span>
+    </div>
+  </div>
+
+  <!-- left icon rail: no background -->
+  <nav aria-label="System" style="position:absolute;left:100px;top:170px;display:flex;flex-direction:column;gap:6px">
+    <button class="ico" aria-label="Home (windows)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11l9-7 9 7"></path><path d="M5 10v10h14V10"></path><path d="M10 20v-5h4v5"></path></svg></button>
+    <button class="ico" aria-label="Minimize all windows"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v10M8 9l4 4 4-4"></path><path d="M4 17h16v3H4z"></path></svg></button>
+    <button class="ico" aria-label="All apps"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="6" height="6" rx="1.5"></rect><rect x="14" y="4" width="6" height="6" rx="1.5"></rect><rect x="4" y="14" width="6" height="6" rx="1.5"></rect><rect x="14" y="14" width="6" height="6" rx="1.5"></rect></svg></button>
+    <button class="ico" aria-label="Desktop mirroring"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"></rect><path d="M8 20h8M12 16v4"></path></svg></button>
+    <button class="ico" aria-label="Audio routing (patch bay)" aria-pressed="true" style="opacity:1;color:{{accent}}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="3.5" width="6" height="5" rx="1.2"></rect><rect x="2.5" y="15.5" width="6" height="5" rx="1.2"></rect><rect x="15.5" y="9.5" width="6" height="5" rx="1.2"></rect><path d="M8.5 6c4 0 3 6 7 6M8.5 18c4 0 3-6 7-6"></path></svg></button>
+    <button class="ico" aria-label="System monitor"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-7 4 14 3-7h4"></path></svg></button>
+    <button class="ico" aria-label="Keyboard"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="2"></rect><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"></path></svg></button>
+    <button class="ico" aria-label="Settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"></path><circle cx="12" cy="12" r="3"></circle></svg></button>
+    <button class="ico" aria-label="Power"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v9"></path><path d="M6.3 7.5a8 8 0 1 0 11.4 0"></path></svg></button>
+  </nav>
+
+  <!-- app dock column: offset half a step down; glowing dot = running -->
+  <nav aria-label="Apps" style="position:absolute;left:164px;top:198px;display:flex;flex-direction:column;gap:6px">
+    <button class="ico" aria-label="Browser, running" style="position:relative;opacity:1"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><path d="M3 12h18"></path><path d="M12 3c2.5 2.5 3.8 5.5 3.8 9s-1.3 6.5-3.8 9c-2.5-2.5-3.8-5.5-3.8-9S9.5 5.5 12 3z"></path></svg><span aria-hidden="true" style="position:absolute;right:-6px;top:22px;width:6px;height:6px;border-radius:50%;background:{{dot}};box-shadow:0 0 6px 2px {{dot}}"></span></button>
+    <button class="ico" aria-label="Terminal, running" style="position:relative;opacity:1"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"></rect><path d="M7 9.5l3 2.5-3 2.5M12.5 15h4.5"></path></svg><span aria-hidden="true" style="position:absolute;right:-6px;top:22px;width:6px;height:6px;border-radius:50%;background:{{dot}};box-shadow:0 0 6px 2px {{dot}}"></span></button>
+    <button class="ico" aria-label="Files"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></svg></button>
+    <button class="ico" aria-label="Music, running" style="position:relative;opacity:1"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V6l11-2v12"></path><circle cx="6.5" cy="18" r="2.5"></circle><circle cx="17.5" cy="16" r="2.5"></circle></svg><span aria-hidden="true" style="position:absolute;right:-6px;top:22px;width:6px;height:6px;border-radius:50%;background:{{dot}};box-shadow:0 0 6px 2px {{dot}}"></span></button>
+    <button class="ico" aria-label="Chat"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v11H10l-5 4v-4H4z"></path></svg></button>
+    <button class="ico" aria-label="Code editor"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 8l-4 4 4 4M16 8l4 4-4 4M14 5l-4 14"></path></svg></button>
+    <button class="ico" aria-label="Games"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M7 8h10a4 4 0 0 1 4 4v1.5a3 3 0 0 1-5.4 1.8L14.5 14h-5l-1.1 1.3A3 3 0 0 1 3 13.5V12a4 4 0 0 1 4-4z"></path><path d="M8 10.5v3M6.5 12h3"></path><path d="M15.5 11h.01M17.5 13h.01"></path></svg></button>
+    <button class="ico" aria-label="Photos"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"></rect><circle cx="9" cy="10" r="1.6"></circle><path d="M21 16l-5-5-9 8"></path></svg></button>
+  </nav>
+
+  <!-- patch bay panel: replaces the window while Audio routing is open -->
+  <section aria-label="Audio routing" style="position: absolute; left: 290px; top: 177px; width: 920px; height: 560px; box-sizing: border-box">
+    <div style="height:72px;box-sizing:border-box;display:flex;align-items:flex-end;gap:22px;padding:0 20px 10px;filter:drop-shadow(0 2px 6px rgba(0,0,0,.6))">
+      <label style="display:flex;align-items:center;gap:8px;font-size:13px;color:#b7c0cc">
+        Profile
+        <select class="dev" value="{{profile}}" onChange="{{setProfile}}">
+          <option value="VR">VR</option>
+          <option value="Desktop">Desktop</option>
+          <option value="Streaming">Streaming</option>
+        </select>
+      </label>
+      <div style="display:flex;flex-direction:column;gap:12px">
+        <input class="vs" type="range" min="0" max="100" value="{{outVol}}" onChange="{{outVolSet}}" aria-label="Default output volume" style="width:auto;align-self:stretch;margin:0 28px;background:linear-gradient(to right, #e9eef5 {{outVol}}%, rgba(233,238,245,.3) {{outVol}}%)">
+      <label style="display:flex;align-items:center;gap:8px;font-size:13px;color:#b7c0cc">
+          Default output
+          <select class="dev" value="{{defOut}}" onChange="{{setOut}}">
+            <option value="Headset">Headset</option>
+            <option value="Desktop speakers">Desktop speakers</option>
+            <option value="HDMI display">HDMI display</option>
+          </select>
+        </label>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:12px">
+        <input class="vs" type="range" min="0" max="100" value="{{inVol}}" onChange="{{inVolSet}}" aria-label="Default input volume" style="width:auto;align-self:stretch;margin:0 28px;background:linear-gradient(to right, #e9eef5 {{inVol}}%, rgba(233,238,245,.3) {{inVol}}%)">
+      <label style="display:flex;align-items:center;gap:8px;font-size:13px;color:#b7c0cc">
+          Default input
+          <select class="dev" value="{{defIn}}" onChange="{{setIn}}">
+            <option value="Headset mic">Headset mic</option>
+            <option value="USB microphone">USB microphone</option>
+          </select>
+        </label>
+      </div>
+      <button aria-label="Show inactive apps and devices" title="Show inactive apps and devices" style="width:32px;height:32px;padding:0;border:1px solid rgba(233,238,245,.25);border-radius:50%;background:none;color:#e9eef5;cursor:pointer;display:flex;align-items:center;justify-content:center"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14"></path></svg></button>
+    </div>
+    <div onPointerMove="{{move}}" onPointerUp="{{drop}}" onPointerLeave="{{drop}}" style="position:relative;width:918px;height:502px;touch-action:none">
+      <svg aria-hidden="true" width="918" height="502" viewBox="0 0 918 502" fill="none" stroke-width="2" stroke-linecap="round" style="position:absolute;left:0;top:0">
+        <path d="{{audioWires}}" stroke="{{dot}}" opacity="0.85"></path>
+        <path d="{{micWires}}" stroke="#ffb36b" opacity="0.85"></path>
+      </svg>
+      <sc-for list="{{nodes}}" as="n" hint-placeholder-count="6">
+        <div style="position:absolute;left:{{n.x}}px;top:{{n.y}}px;width:180px;border-radius:10px;background:#141820;border:1.5px solid {{n.border}};box-sizing:border-box;box-shadow:0 8px 24px rgba(0,0,0,.35)">
+          <div onPointerDown="{{n.grab}}" style="height:30px;display:flex;align-items:center;gap:8px;padding:0 10px;cursor:grab;touch-action:none;user-select:none;border-bottom:1px solid rgba(233,238,245,.08)">
+            <span style="font-size:13px;font-weight:500;color:#e9eef5;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{n.name}}</span>
+            <sc-if value="{{n.isDefault}}" hint-placeholder-val="{{false}}">
+              <span style="font-size:10px;letter-spacing:.06em;text-transform:uppercase;color:#11141a;background:{{accent}};border-radius:4px;padding:2px 5px">Default</span>
+            </sc-if>
+          </div>
+          <div style="padding:4px 0">
+            <sc-for list="{{n.rows}}" as="r" hint-placeholder-count="2">
+              <div style="position:relative;height:24px;display:flex;align-items:center;gap:6px;padding:0 12px;font-size:11px;color:#9aa4b2">
+                <span>{{r.inLabel}}</span>
+                <sc-if value="{{r.lockLeft}}" hint-placeholder-val="{{false}}">
+                  <button onClick="{{r.toggle}}" aria-label="{{r.lockLabel}}" aria-pressed="{{r.locked}}" style="width:20px;height:20px;padding:0;border:0;background:none;color:#cfd6e0;cursor:pointer;display:flex;align-items:center;justify-content:center;opacity:{{r.lockOpacity}}">
+                    <sc-if value="{{r.locked}}" hint-placeholder-val="{{true}}">
+                      <svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"></rect><path d="M8 11V8a4 4 0 0 1 8 0v3"></path></svg>
+                    </sc-if>
+                    <sc-if value="{{r.unlocked}}" hint-placeholder-val="{{false}}">
+                      <svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"></rect><path d="M8 11V8a4 4 0 0 1 7.6-1.8"></path></svg>
+                    </sc-if>
+                  </button>
+                </sc-if>
+                <span style="flex:1"></span>
+                <sc-if value="{{r.lockRight}}" hint-placeholder-val="{{false}}">
+                  <button onClick="{{r.toggle}}" aria-label="{{r.lockLabel}}" aria-pressed="{{r.locked}}" style="width:20px;height:20px;padding:0;border:0;background:none;color:#cfd6e0;cursor:pointer;display:flex;align-items:center;justify-content:center;opacity:{{r.lockOpacity}}">
+                    <sc-if value="{{r.locked}}" hint-placeholder-val="{{true}}">
+                      <svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"></rect><path d="M8 11V8a4 4 0 0 1 8 0v3"></path></svg>
+                    </sc-if>
+                    <sc-if value="{{r.unlocked}}" hint-placeholder-val="{{false}}">
+                      <svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"></rect><path d="M8 11V8a4 4 0 0 1 7.6-1.8"></path></svg>
+                    </sc-if>
+                  </button>
+                </sc-if>
+                <span>{{r.outLabel}}</span>
+                <sc-if value="{{r.hasIn}}" hint-placeholder-val="{{true}}">
+                  <span style="position:absolute;left:-6px;top:{{r.portTop}}px;width:10px;height:{{r.portH}}px;border-radius:5px;background:#11141a;border:1.5px solid {{r.inColor}};box-sizing:border-box"></span>
+                </sc-if>
+                <sc-if value="{{r.hasOut}}" hint-placeholder-val="{{true}}">
+                  <span style="position:absolute;right:-6px;top:{{r.portTop}}px;width:10px;height:{{r.portH}}px;border-radius:5px;background:{{r.outColor}};box-sizing:border-box"></span>
+                </sc-if>
+              </div>
+            </sc-for>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;padding:2px 12px 10px;color:#9aa4b2">
+            <svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9v6h4l5 4V5L8 9z"></path><path d="M16.5 8.5a5 5 0 0 1 0 7"></path></svg>
+            <input class="vs" type="range" min="0" max="100" value="{{n.vol}}" onChange="{{n.setVol}}" aria-label="{{n.volLabel}}" style="flex:1;min-width:0;background:linear-gradient(to right, {{n.volColor}} {{n.vol}}%, rgba(233,238,245,.22) {{n.vol}}%)">
+            <span style="width:22px;text-align:right;font-size:11px;font-variant-numeric:tabular-nums">{{n.vol}}</span>
+          </div>
+        </div>
+      </sc-for>
+    </div>
+  </section>
+
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"accent":{"editor":"color","default":"#ffffff","options":["#ffffff","#7cc4ff","#ffb36b","#9be7c4"]},"dot":{"editor":"color","default":"#7cc4ff","options":["#7cc4ff","#ffffff","#9be7c4","#ffb36b"]},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+renderVals() {
+  const st = this.state || {};
+  const size = st.size || 100;
+  const accent = this.props.accent ?? '#ffffff';
+  const dot = this.props.dot ?? '#7cc4ff';
+  const MIC = '#ffb36b';
+  const defOut = st.defOut || 'Headset';
+  const defIn = st.defIn || 'Headset mic';
+  const base = [
+    { id: 'firefox', name: 'Firefox', x: 40, y: 28, ins: [], outs: ['FL', 'FR'] },
+    { id: 'spotify', name: 'Spotify', x: 40, y: 150, ins: [], outs: ['FL', 'FR'] },
+    { id: 'mic', name: 'Headset mic', x: 40, y: 300, ins: [], outs: ['MONO'], mic: true },
+    { id: 'fx', name: 'Equalizer', x: 368, y: 70, ins: ['FL', 'FR'], outs: ['FL', 'FR'] },
+    { id: 'headset', name: 'Headset', x: 690, y: 40, ins: ['FL', 'FR'], outs: [] },
+    { id: 'speakers', name: 'Desktop speakers', x: 690, y: 175, ins: ['FL', 'FR'], outs: [] },
+    { id: 'discord', name: 'Voice chat', x: 690, y: 320, ins: ['MONO'], outs: [], mic: true }
+  ];
+  const pos = st.pos || {};
+  const unlocked = st.unlocked || {};
+  const vols = Object.assign({ firefox: 80, spotify: 65, mic: 90, fx: 100, headset: 72, speakers: 50, discord: 85, 'HDMI display': 60, 'USB microphone': 75 }, st.vols || {});
+  const setVolKey = (k) => (e) => this.setState({ vols: Object.assign({}, vols, { [k]: Number(e.target.value) }) });
+  const byId = {};
+  const nodes = base.map((b) => {
+    const p = pos[b.id] || { x: b.x, y: b.y };
+    const n = Object.assign({}, b, p);
+    byId[b.id] = n;
+    const col = n.mic ? MIC : dot;
+    const stereo = n.ins.length === 2 || n.outs.length === 2;
+    const locked = stereo && !unlocked[n.id];
+    n.locked = locked;
+    const rows = [];
+    const lockBits = (i) => {
+      const show = stereo && i === 0;
+      return {
+        lockLeft: show && n.ins.length > 0,
+        lockRight: show && n.ins.length === 0,
+        locked: locked, unlocked: stereo && !locked,
+        lockOpacity: locked ? 0.55 : 1,
+        lockLabel: locked ? 'Left and right linked: click to unlink ' + n.name : 'Left and right unlinked: click to link ' + n.name,
+        toggle: () => this.setState({ unlocked: Object.assign({}, unlocked, { [n.id]: locked }) })
+      };
+    };
+    if (locked) {
+      rows.push(Object.assign({ inLabel: n.ins.length ? 'L R' : '', outLabel: n.outs.length ? 'L R' : '', hasIn: n.ins.length > 0, hasOut: n.outs.length > 0, inColor: col, outColor: col, portH: 14, portTop: 5 }, lockBits(0)));
+    } else {
+      const count = Math.max(n.ins.length, n.outs.length);
+      for (let i = 0; i < count; i++) {
+        const lab = (arr) => arr[i] ? (arr.length === 2 ? (i ? 'R' : 'L') : arr[i]) : '';
+        rows.push(Object.assign({ inLabel: lab(n.ins), outLabel: lab(n.outs), hasIn: !!n.ins[i], hasOut: !!n.outs[i], inColor: col, outColor: col, portH: 10, portTop: 7 }, lockBits(i)));
+      }
+    }
+    const isDefault = n.name === defOut || n.name === defIn;
+    return Object.assign(n, {
+      rows: rows,
+      isDefault: isDefault,
+      border: isDefault ? 'rgba(233,238,245,.55)' : 'rgba(233,238,245,.18)',
+      vol: vols[n.id], setVol: setVolKey(n.id), volLabel: n.name + ' volume', volColor: n.mic ? 'rgba(255,179,107,.9)' : 'rgba(233,238,245,.85)',
+      grab: (e) => this.grab(n.id, e)
+    });
+  });
+  const keyOf = (name) => { const hit = nodes.find((x) => x.name === name); return hit ? hit.id : name; };
+  const portY = (n, i) => n.y + 1.5 + 30 + 4 + (n.locked ? 12 + (i ? 2.5 : -2.5) : i * 24 + 12);
+  const wire = (a, ai, b, bi) => {
+    const x1 = a.x + 180, y1 = portY(a, ai), x2 = b.x, y2 = portY(b, bi);
+    const c = Math.max(40, Math.abs(x2 - x1) * 0.45);
+    return 'M' + x1 + ' ' + y1 + 'C' + (x1 + c) + ' ' + y1 + ' ' + (x2 - c) + ' ' + y2 + ' ' + x2 + ' ' + y2;
+  };
+  const audioWires = [
+    wire(byId.firefox, 0, byId.fx, 0), wire(byId.firefox, 1, byId.fx, 1),
+    wire(byId.fx, 0, byId.headset, 0), wire(byId.fx, 1, byId.headset, 1),
+    wire(byId.spotify, 0, byId.speakers, 0), wire(byId.spotify, 1, byId.speakers, 1)
+  ].join(' ');
+  const micWires = wire(byId.mic, 0, byId.discord, 0);
+  return {
+    accent: accent, dot: dot, size: size,
+    fill: Math.round((size - 50) / 150 * 100),
+    setSize: (e) => this.setState({ size: Number(e.target.value) }),
+    defOut: defOut, defIn: defIn,
+    profile: st.profile || 'VR',
+    setProfile: (e) => this.setState({ profile: e.target.value }),
+    setOut: (e) => this.setState({ defOut: e.target.value }),
+    setIn: (e) => this.setState({ defIn: e.target.value }),
+    outVol: vols[keyOf(defOut)], outVolSet: setVolKey(keyOf(defOut)),
+    inVol: vols[keyOf(defIn)], inVolSet: setVolKey(keyOf(defIn)),
+    nodes: nodes, audioWires: audioWires, micWires: micWires,
+    move: (e) => this.move(e),
+    drop: () => { this.drag = null; }
+  };
+}
+grab(id, e) {
+  const nodeEl = e.currentTarget.parentNode;
+  const scale = nodeEl.getBoundingClientRect().width / 180 || 1;
+  const pos = (this.state && this.state.pos) || {};
+  const cur = pos[id] || { x: parseFloat(nodeEl.style.left) || 0, y: parseFloat(nodeEl.style.top) || 0 };
+  this.drag = { id: id, sx: e.clientX, sy: e.clientY, ox: cur.x, oy: cur.y, scale: scale };
+}
+move(e) {
+  const d = this.drag;
+  if (!d) return;
+  const x = Math.max(0, Math.min(918 - 180, d.ox + (e.clientX - d.sx) / d.scale));
+  const y = Math.max(0, Math.min(502 - 90, d.oy + (e.clientY - d.sy) / d.scale));
+  const pos = Object.assign({}, (this.state && this.state.pos) || {});
+  pos[d.id] = { x: Math.round(x), y: Math.round(y) };
+  this.setState({ pos: pos });
+}
+}
+</script>
+</body>
+</html>

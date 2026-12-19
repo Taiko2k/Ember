@@ -14,7 +14,7 @@ fn desktop_show_hide_cycle() {
     assert_eq!(t(Desktop, WindowEvent::Show, CLOSED), Transition::Ignored);
     assert_eq!(t(OnDashboard, WindowEvent::Hide, OPEN), Transition::To(Restoring));
     assert_eq!(t(Restoring, WindowEvent::RestoreDone, OPEN), Transition::To(Desktop));
-    for e in [WindowEvent::HideAll, WindowEvent::Minimized, WindowEvent::MinimizeButton, WindowEvent::ModeEvicted] {
+    for e in [WindowEvent::HideAll, WindowEvent::Minimized, WindowEvent::MinimizeButton, WindowEvent::Replaced] {
         assert_eq!(t(OnDashboard, e, OPEN), Transition::To(Restoring), "{e:?}");
     }
 }

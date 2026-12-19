@@ -14,7 +14,7 @@
 
 use std::collections::HashMap;
 
-use ember_layout::predict::{self, Change, DropPreview};
+use ember_layout::predict::{self, Change, DropPreview, DropTarget};
 use ember_layout::{ExtLayout, PinMode};
 use ember_proto::windows::WindowInstance;
 use glam::{Quat, Vec3};
@@ -46,7 +46,7 @@ pub fn parse_change(method: &str, args_json: &str) -> Option<Change> {
     let a: Vec<Value> = serde_json::from_str(args_json).ok()?;
     let s = |i: usize| a.get(i).and_then(Value::as_str).map(str::to_owned);
     match method {
-        "SetWindowMode" => Some(Change::SetMode(a.first()?.as_u64()? as u32)),
+        "LockWindow" => Some(Change::Lock { id: s(0)?, slot: a.get(1)?.as_i64()? as i32 }),
         "ActivateItem" => s(0).filter(|i| i.starts_with("win:")).map(Change::Toggle),
         "HideAll" => Some(Change::HideAll),
         "CloseWindow" => s(0).map(Change::Close),
@@ -245,12 +245,13 @@ impl Stage {
         true
     }
 
-    /// Drop preview (FEATURES 2.25): the layout after re-attaching `window`, or none.
-    pub fn set_preview(&mut self, window: Option<&str>) {
-        self.preview = match (window, self.base, self.confirmed.as_ref()) {
-            (Some(w), Some(base), Some(l)) => {
+    /// Drop preview (FEATURES 2.25): the layout after dropping `window` on the main or the side
+    /// slot, or none.
+    pub fn set_preview(&mut self, drop: Option<(&str, DropTarget)>) {
+        self.preview = match (drop, self.base, self.confirmed.as_ref()) {
+            (Some((w, target)), Some(base), Some(l)) => {
                 let from = self.pending.as_ref().map(|p| &p.layout).unwrap_or(l);
-                predict::preview_drop(from, base, w)
+                predict::preview_drop(from, base, w, target)
             }
             _ => None,
         };
@@ -374,7 +375,8 @@ mod tests {
             .enumerate()
             .map(|(i, id)| json!({"id": id, "x": x0 + i as f32 * (dw + 16.0), "y": 16, "width": dw, "height": dh, "limits": {"min": [320, 200], "max": [2400, 1500]}}))
             .collect();
-        serde_json::from_value(json!({"open": true, "view_open": true, "ready": true, "window_mode": mode,
+        let _ = mode;
+        serde_json::from_value(json!({"open": true, "view_open": true, "ready": true,
             "monitor": {"width": width, "height": 1080, "scale": 2}, "row_height": 1080, "tiles": tiles}))
         .unwrap()
     }
@@ -397,7 +399,8 @@ mod tests {
 
     #[test]
     fn commands_parse() {
-        assert_eq!(parse_change("SetWindowMode", "[2]"), Some(Change::SetMode(2)));
+        assert_eq!(parse_change("LockWindow", r#"["win:3", -1]"#), Some(Change::Lock { id: "win:3".into(), slot: -1 }));
+        assert_eq!(parse_change("LockWindow", r#"["win:3"]"#), None);
         assert_eq!(parse_change("ActivateItem", r#"["win:3"]"#), Some(Change::Toggle("win:3".into())));
         assert_eq!(parse_change("ActivateItem", r#"["app:x.desktop"]"#), None);
         assert_eq!(parse_change("ResizeWindow", r#"["win:1", 800, 600]"#), Some(Change::Resize { id: "win:1".into(), w: 800.0, h: 600.0 }));
@@ -415,9 +418,9 @@ mod tests {
         assert!(s.base().is_some());
         assert!(s.effective(0.0).is_none());
         s.note_command(1.0, "ActivateItem", r#"["win:b"]"#);
-        assert_eq!(s.effective(1.0).unwrap().tiles.len(), 2);
+        assert_eq!(s.effective(1.0).unwrap().tiles[0].id, "win:b", "b replaces the main window");
         s.set_layout(2, layout(&["a"], 3), 1.1); // an unrelated early layout: still predicting
-        assert_eq!(s.effective(1.1).unwrap().tiles.len(), 2);
+        assert_eq!(s.effective(1.1).unwrap().tiles[0].id, "win:b");
         s.set_layout(3, layout(&["a"], 3), 1.7); // a late disagreement is the extension's word
         assert!(s.effective(1.7).is_some(), "grace keeps the host placement");
         assert!(s.effective(2.5).is_none());
@@ -434,7 +437,7 @@ mod tests {
         let mut s = Stage::default();
         s.set_layout(1, layout(&["a"], 3), 0.0);
         s.note_command(1.0, "ActivateItem", r#"["win:b"]"#);
-        s.set_layout(2, layout(&["a", "win:b"], 3), 1.1);
+        s.set_layout(2, layout(&["win:b"], 3), 1.1);
         assert!(s.pending.is_none());
     }
 
@@ -525,7 +528,7 @@ mod tests {
         let mut l = layout(&["a"], 3);
         l.pinned = serde_json::from_value(json!([{"id": "d", "mode": "detached", "tile": false, "x": 16, "y": 1080, "width": 800, "height": 600}])).unwrap();
         s.set_layout(1, l, 0.0);
-        s.set_preview(Some("d"));
+        s.set_preview(Some(("d", DropTarget::Side)));
         let (key, replaces) = s.preview().unwrap();
         assert_eq!(key, tile_key("d"));
         assert!(!replaces);

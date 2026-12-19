@@ -378,3 +378,141 @@ impl Drop for MonadoClients {
         }
     }
 }
+
+// ---- device batteries (concept2 status row) ----------------------------------------------
+
+type DeviceCount = unsafe extern "C" fn(*mut c_void, *mut u32) -> i32;
+type DeviceFromRole = unsafe extern "C" fn(*mut c_void, *const c_char, *mut i32) -> i32;
+type Battery = unsafe extern "C" fn(*mut c_void, u32, *mut bool, *mut bool, *mut f32) -> i32;
+
+/// One device's battery as the status row shows it.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct DeviceBattery {
+    /// "head", "left", "right" or "tracker".
+    pub role: &'static str,
+    /// 0..=100.
+    pub percent: u8,
+    pub charging: bool,
+}
+
+/// The role a device index plays, from the indices of the head and hand roles (-1: none).
+pub fn battery_role(index: u32, head: i32, left: i32, right: i32) -> &'static str {
+    let i = index as i32;
+    if i == head {
+        "head"
+    } else if i == left {
+        "left"
+    } else if i == right {
+        "right"
+    } else {
+        "tracker"
+    }
+}
+
+/// Sorted for display: headset, left, right, then trackers in device order.
+pub fn sort_batteries(v: &mut [DeviceBattery]) {
+    let rank = |r: &str| match r {
+        "head" => 0,
+        "left" => 1,
+        "right" => 2,
+        _ => 3,
+    };
+    v.sort_by_key(|b| rank(b.role));
+}
+
+/// Polls device batteries on a thread of its own with its own read-only libmonado connection
+/// (reconnects every 30 s while Monado is not reachable). Only reads; never changes anything.
+pub struct Batteries {
+    latest: std::sync::Arc<std::sync::Mutex<Vec<DeviceBattery>>>,
+}
+
+impl Batteries {
+    pub fn start() -> Self {
+        let latest = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let shared = latest.clone();
+        let spawned = std::thread::Builder::new().name("batteries".into()).spawn(move || {
+            let mut logged = false;
+            loop {
+                match Self::poll_once() {
+                    Ok(v) => {
+                        if !logged {
+                            log::info!("[batteries] {} device(s) report a battery", v.len());
+                            logged = true;
+                        }
+                        *shared.lock().unwrap() = v;
+                        std::thread::sleep(std::time::Duration::from_secs(20));
+                    }
+                    Err(e) => {
+                        if logged || shared.lock().unwrap().is_empty() {
+                            log::debug!("[batteries] {e:#}");
+                        }
+                        shared.lock().unwrap().clear();
+                        std::thread::sleep(std::time::Duration::from_secs(30));
+                    }
+                }
+            }
+        });
+        if let Err(e) = spawned {
+            log::warn!("[batteries] no poller thread: {e}");
+        }
+        Batteries { latest }
+    }
+
+    pub fn latest(&self) -> Vec<DeviceBattery> {
+        self.latest.lock().unwrap().clone()
+    }
+
+    fn poll_once() -> Result<Vec<DeviceBattery>> {
+        let (h, _) = open_libmonado()?;
+        let create: Create = dl(h, "mnd_root_create")?;
+        let destroy: Destroy = dl(h, "mnd_root_destroy")?;
+        let count: DeviceCount = dl(h, "mnd_root_get_device_count")?;
+        let from_role: DeviceFromRole = dl(h, "mnd_root_get_device_from_role")?;
+        let battery: Battery = dl(h, "mnd_root_get_device_battery_status")?;
+        let mut root = std::ptr::null_mut();
+        if unsafe { create(&mut root) } != 0 {
+            bail!("cannot connect to Monado");
+        }
+        let mut out = Vec::new();
+        unsafe {
+            let role = |name: &str| {
+                let c = CString::new(name).unwrap();
+                let mut i = -1i32;
+                if from_role(root, c.as_ptr(), &mut i) != 0 { -1 } else { i }
+            };
+            let (head, left, right) = (role("head"), role("left"), role("right"));
+            let mut n = 0u32;
+            if count(root, &mut n) == 0 {
+                for i in 0..n {
+                    let (mut present, mut charging, mut charge) = (false, false, 0.0f32);
+                    if battery(root, i, &mut present, &mut charging, &mut charge) == 0 && present && charge.is_finite() {
+                        out.push(DeviceBattery {
+                            role: battery_role(i, head, left, right),
+                            percent: (charge.clamp(0.0, 1.0) * 100.0).round() as u8,
+                            charging,
+                        });
+                    }
+                }
+            }
+            destroy(&mut root);
+        }
+        sort_batteries(&mut out);
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod battery_tests {
+    use super::*;
+
+    #[test]
+    fn roles_and_order() {
+        assert_eq!(battery_role(0, 0, 1, 2), "head");
+        assert_eq!(battery_role(2, 0, 1, 2), "right");
+        assert_eq!(battery_role(5, 0, -1, -1), "tracker");
+        let b = |role, percent| DeviceBattery { role, percent, charging: false };
+        let mut v = vec![b("tracker", 52), b("right", 14), b("head", 68), b("left", 90)];
+        sort_batteries(&mut v);
+        assert_eq!(v.iter().map(|b| b.role).collect::<Vec<_>>(), ["head", "left", "right", "tracker"]);
+    }
+}

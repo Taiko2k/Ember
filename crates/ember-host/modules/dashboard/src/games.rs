@@ -1,4 +1,4 @@
-//! The games sub-dock (TODO "Running VR games in a sub-dock"): a small smoked-glass row under
+//! The games sub-dock (TODO "Running VR games in a sub-dock"): a small row under
 //! the launcher's right end (right edges aligned, mirroring the keyboard button at the left end,
 //! below the mover band) with one icon per running VR game, from the host's `Games` signal
 //! (games/mod.rs in ember-host: Monado's active non-overlay sessions matched to Steam games).
@@ -310,8 +310,9 @@ impl SubDock {
         }
     }
 
+    /// Menus keep a light, clear glass (concept2); the row itself is a flat sheet.
     fn glass(&self) -> ember_proto::display::GlassParams {
-        self.ui.theme().glass("default", if self.over_game { 1.0 } else { 0.0 })
+        self.ui.theme().glass("clear", if self.over_game { 1.0 } else { 0.0 })
     }
 
     fn build(&mut self) {
@@ -323,9 +324,7 @@ impl SubDock {
         self.button = None;
         let root = ui.root();
         let outer = ui.add(root, Div::new().col().items(Align::END).pad_ltrb(GUTTER, 0.0, GUTTER, GUTTER));
-        let mut island_glass = glass.clone();
-        island_glass.radii = ember_proto::display::Radii::all(ISLAND_H / 2.0);
-        let island = ui.add(outer, Div::new().row().items(Align::CENTER).h(ISLAND_H).pad_xy(PAD + 2.0, 0.0).gap(GAP).glass(island_glass));
+        let island = ui.add(outer, Div::new().row().items(Align::CENTER).h(ISLAND_H).pad_xy(PAD + 2.0, 0.0).gap(GAP).surface(ui.theme(), "popup").radius(ISLAND_H / 2.0));
         for (i, g) in self.games.iter().enumerate() {
             let hover = ui.fill("hover_fill");
             let mut cell = Div::new().size(CELL, CELL).center().radius(CELL / 2.0).hover(hover).interactive();

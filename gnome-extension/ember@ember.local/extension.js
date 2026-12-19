@@ -58,9 +58,6 @@ const IFACE_XML = `
     <method name="SetDashboardVisible">
       <arg type="b" direction="in" name="visible"/>
     </method>
-    <method name="SetWindowMode">
-      <arg type="u" direction="in" name="mode"/>
-    </method>
     <method name="ListItems">
       <arg type="s" direction="out" name="items_json"/>
     </method>
@@ -74,6 +71,10 @@ const IFACE_XML = `
     <method name="HideAll"/>
     <method name="CloseWindow">
       <arg type="s" direction="in" name="id"/>
+    </method>
+    <method name="LockWindow">
+      <arg type="s" direction="in" name="id"/>
+      <arg type="i" direction="in" name="slot"/>
     </method>
     <method name="SetPin">
       <arg type="s" direction="in" name="id"/>
@@ -279,7 +280,13 @@ function skipVisibilityEffect(w, signal) {
 export default class EmberExtension extends Extension {
     enable() {
         this._dash = null; // {sessionPath, streamPath, nodeId, connector, monitorIndex, ownerName, ...}
-        this._tiles = []; // MetaWindow[] in order, on the dashboard
+        this._tiles = []; // MetaWindow[] in row order, on the dashboard
+        // Tiles locked into a side slot (FEATURES 2.12). The one tile not in this set is the
+        // main window, always first in `_tiles`; switching apps only ever replaces it.
+        this._locked = new Set();
+        // Locked windows carried out of the row in VR: dropped on the main slot they swap with
+        // the main window instead of replacing it.
+        this._wasLocked = new WeakSet();
         // Pinned windows: MetaWindow -> 'left' | 'right' (a copy docked on that wrist in VR)
         // or 'detached' (floating free in VR, off the dashboard). They stay on the dashboard
         // monitor, and keep the stream running, even while the dashboard is closed. One that
@@ -298,6 +305,7 @@ export default class EmberExtension extends Extension {
         this._closingWindows ??= new WeakSet(); // MetaWindow -> pending Ember close
         this._geomSignals = new Map(); // windowId -> [ [obj, id], ... ]
         this._lastShown = []; // windowIds shown when the dashboard last closed
+        this._lastLocked = []; // those of them that were locked
         this._pendingApps = new Map(); // appId -> {expiry (monotonic us), job}
         this._clients = new Map(); // unique bus name -> {exe}: approved with Hello this session
         this._denied = new Set(); // unique bus names the user refused this session
@@ -628,18 +636,8 @@ export default class EmberExtension extends Extension {
         }, {owner: true});
     }
 
-    SetWindowModeAsync([mode], invocation) {
-        this._guard(invocation, () => {
-            if (!this._dash || ![1, 2, 3].includes(mode))
-                throw new Error('invalid dashboard window mode');
-            if (this._dash.windowMode === mode)
-                return;
-            this._dash.windowMode = mode;
-            if (this._trimTiles())
-                this._retile();
-            else
-                this._queueLayout();
-        }, {owner: true});
+    LockWindowAsync([id, slot], invocation) {
+        this._guard(invocation, () => this._lockWindow(id, slot), {owner: true});
     }
 
     ListItemsAsync(_params, invocation) {
@@ -1057,7 +1055,7 @@ export default class EmberExtension extends Extension {
         if (this._dash)
             return this._openDashboard(width, height, scale, ownerName);
         const dash = {
-            width, height, scale, ownerName, hidden: false, windowMode: 3,
+            width, height, scale, ownerName, hidden: false,
             knownConnectors: this._existingVirtualConnectors(),
             connector: null,
             layout, // snapshot of the other monitors (displayLayout.js)
@@ -1128,10 +1126,11 @@ export default class EmberExtension extends Extension {
         if (!force && this._pins.size > 0) {
             if (dash.viewClosed)
                 return;
-            this._lastShown = this._tiles.map(windowId);
+            this._rememberShown();
             for (const w of [...this._tiles])
                 this._hideWindow(w, false, {closingDashboard: true});
             this._tiles = [];
+            this._locked.clear();
             dash.viewClosed = true;
             log(`dashboard view closed; ${this._pins.size} pinned window(s) stay in VR`);
             this._retile();
@@ -1139,10 +1138,11 @@ export default class EmberExtension extends Extension {
             return;
         }
         if (!dash.viewClosed)
-            this._lastShown = this._tiles.map(windowId);
+            this._rememberShown();
         for (const w of [...this._tiles])
             this._hideWindow(w, false, {closingDashboard: true});
         this._tiles = [];
+        this._locked.clear();
         for (const w of [...this._pins.keys()]) {
             this._pins.delete(w);
             this._restoreFromMonitor(w);
@@ -1242,13 +1242,19 @@ export default class EmberExtension extends Extension {
         this._retile();
     }
 
-    // Bring back exactly what was shown last time (detached windows stay detached).
+    _rememberShown() {
+        this._lastShown = this._tiles.map(windowId);
+        this._lastLocked = this._tiles.filter(w => this._locked.has(w)).map(windowId);
+    }
+
+    // Bring back exactly what was shown last time: the main window and the locked ones
+    // (detached windows stay detached).
     _restoreLastShown() {
         const byId = new Map(allWindows().map(w => [windowId(w), w]));
         for (const id of this._lastShown) {
             const w = byId.get(id);
             if (w && isEligible(w) && this._pins.get(w) !== 'detached')
-                this._showWindow(w, false);
+                this._showWindow(w, false, 0, this._lastLocked.includes(id));
         }
     }
 
@@ -1270,6 +1276,8 @@ export default class EmberExtension extends Extension {
             this._pins.set(w, mode);
             if (mode === 'detached') {
                 const i = this._tiles.indexOf(w);
+                if (this._locked.delete(w))
+                    this._wasLocked.add(w);
                 if (i >= 0) {
                     this._tiles.splice(i, 1);
                     this._forgetFresh(w);
@@ -1513,7 +1521,10 @@ export default class EmberExtension extends Extension {
             const w = allWindows().find(win => windowId(win) === itemId.slice(4));
             if (!w)
                 throw new Error(`unknown window ${itemId}`);
-            if (this._tiles.includes(w)) {
+            if (this._locked.has(w)) {
+                // A locked window stays in its side slot: the launcher only focuses it.
+                w.activate(global.get_current_time());
+            } else if (this._tiles.includes(w)) {
                 activationStage(job, 'tile_hide_requested');
                 this._hideWindow(w, true);
             } else {
@@ -1711,6 +1722,7 @@ export default class EmberExtension extends Extension {
         this._tileJobs.delete(w);
         this._corrections.delete(w);
         const pinned = this._pins.delete(w);
+        this._locked.delete(w);
         const i = this._tiles.indexOf(w);
         if (i >= 0)
             this._tiles.splice(i, 1);
@@ -1721,23 +1733,79 @@ export default class EmberExtension extends Extension {
         this._queueItemsChanged();
     }
 
-    _addTile(w) {
-        this._tiles.push(w);
-        this._trimTiles();
-    }
-
-    // New selections are always appended. Keep the newest tile, and in
-    // split mode keep the original left tile too. The third mode is uncapped.
-    _trimTiles() {
-        const mode = this._dash.windowMode;
-        if (mode === 3 || this._tiles.length <= mode)
-            return false;
-        for (const old of this._tiles.slice(mode - 1, -1))
+    // FEATURES 2.12: a shown window becomes the main window (first in the row) and the
+    // previous main window goes back to the desktop; `lock` adds it as a new side slot at the
+    // right end instead. Locked windows are never touched by switching.
+    _addTile(w, lock = false) {
+        if (lock) {
+            this._locked.add(w);
+            this._tiles.push(w);
+            return;
+        }
+        const old = this._mainWindow();
+        if (old && old !== w)
             this._hideWindow(old, false);
-        return true;
+        this._tiles.unshift(w);
     }
 
-    _showWindow(w, retile, job = 0) {
+    _mainWindow() {
+        return this._tiles.find(t => !this._locked.has(t)) ?? null;
+    }
+
+    // `slot` -1: lock the main window (or a detached one) into a new side slot at the right
+    // end. `slot` 0: make a locked (or detached) window the main one; a locked window swaps
+    // places with the current main window.
+    _lockWindow(id, slot) {
+        if (!this._dash)
+            throw new Error('dashboard is not open');
+        const w = this._shownWindow(id);
+        if (!w)
+            throw new Error(`unknown window ${id}`);
+        if (slot !== -1 && slot !== 0)
+            throw new Error(`bad slot ${slot}`);
+        if (this._pins.get(w) === 'detached') {
+            const main = this._mainWindow();
+            if (slot === 0 && this._wasLocked.has(w) && main) {
+                // It came out of a side slot: the main window takes a side slot instead of
+                // going back to the desktop.
+                this._tiles.splice(this._tiles.indexOf(main), 1);
+                this._locked.add(main);
+                this._tiles.push(main);
+            }
+            this._wasLocked.delete(w);
+            this._showWindow(w, true, 0, slot === -1);
+            return;
+        }
+        if (!this._tiles.includes(w))
+            throw new Error(`window ${id} is not on the dashboard`);
+        if ((slot === -1) === this._locked.has(w))
+            return;
+        const i = this._tiles.indexOf(w);
+        if (slot === -1) {
+            log(`window ${windowId(w)}: locked into a side slot`);
+            this._tiles.splice(i, 1);
+            this._locked.add(w);
+            this._tiles.push(w);
+        } else {
+            const main = this._mainWindow();
+            log(`window ${windowId(w)}: unlocked as the main window`);
+            this._locked.delete(w);
+            if (main) {
+                // Swap: the old main window takes the side slot.
+                this._tiles[i] = main;
+                this._tiles[0] = w;
+                this._locked.add(main);
+            } else {
+                this._tiles.splice(i, 1);
+                this._tiles.unshift(w);
+            }
+        }
+        this._retile();
+        this._queueLayout(true);
+        this._queueItemsChanged();
+    }
+
+    _showWindow(w, retile, job = 0, lock = false) {
         if (!this._dash || this._tiles.includes(w) || this._closingWindows.has(w))
             return;
         // Shown on the dashboard again (e.g. from the launcher): no longer floating free.
@@ -1781,7 +1849,7 @@ export default class EmberExtension extends Extension {
         this._markFresh(w);
         if (job)
             this._tileJobs.set(w, job);
-        this._addTile(w);
+        this._addTile(w, lock);
         const {width, height} = this._row();
         if (width !== before.width || height !== before.height) {
             this._dash.resizeTrace = job ? {job, width, height} : null;
@@ -1801,6 +1869,7 @@ export default class EmberExtension extends Extension {
         this._forgetFresh(w);
         this._tileJobs.delete(w);
         this._corrections.delete(w);
+        this._locked.delete(w);
         const i = this._tiles.indexOf(w);
         if (i >= 0)
             this._tiles.splice(i, 1);
@@ -2246,7 +2315,6 @@ export default class EmberExtension extends Extension {
         const out = {
             open: Boolean(this._dash),
             view_open: Boolean(this._dash) && !this._dash.viewClosed && !this._dash.hidden,
-            window_mode: this._dash?.windowMode ?? 3,
             ready: Boolean(mon),
             node_id: this._dash?.nodeId ?? 0,
             monitor: null,
@@ -2299,7 +2367,7 @@ export default class EmberExtension extends Extension {
             if (!onDashboard(w) || !this._freshReady(w, intended.get(w)))
                 continue;
             const job = this._tileJobs.get(w);
-            out.tiles.push({id: `win:${windowId(w)}`, focused: isFocused(w), limits: w.allows_resize() ? this._resizeLimits(w) : null,
+            out.tiles.push({id: `win:${windowId(w)}`, locked: this._locked.has(w), focused: isFocused(w), limits: w.allows_resize() ? this._resizeLimits(w) : null,
                 ...(job ? {activation_job: job} : {}),
                 title: w.get_title() ?? '', ...rel(rectOf(w))});
         }

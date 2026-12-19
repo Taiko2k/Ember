@@ -1,4 +1,4 @@
-//! The volume panel (TODO "Settings: component toggles"): a small floating glass pill left of
+//! The volume panel (TODO "Settings: component toggles"): a small floating pill left of
 //! the launcher with a mute button, a speaker volume slider (0-100%) and a readout. It acts on
 //! the desktop's default output device through the host (`audio.set_volume`, `audio.set_mute`,
 //! panels/volume.rs) and shows the host's `Volume` signal. It follows the dashboard (anchor
@@ -23,15 +23,17 @@ const MM: f32 = 0.001;
 /// Transparent margin around the pill (its anti-aliased edge).
 const GUTTER: f32 = 12.0;
 const PILL_H: f32 = 64.0;
+/// The pill's width, metres (FEATURES 8.10).
+pub const WIDTH_M: f32 = 0.374;
 const BTN: f32 = 48.0;
 const TRACK_W: f32 = 200.0;
 const VALUE_W: f32 = 64.0;
 /// Space between the dock panel's left edge and this panel's right edge.
-const DOCK_GAP_M: f32 = 0.004;
+pub const DOCK_GAP_M: f32 = 0.004;
 /// Default placement: further left of the dock than the gap alone, and a little below the
 /// launcher island's centre (user preference after a headset test).
-const DEFAULT_SHIFT_LEFT_M: f32 = 0.12;
-const DEFAULT_DROP_M: f32 = 0.04;
+pub const DEFAULT_SHIFT_LEFT_M: f32 = 0.12;
+pub const DEFAULT_DROP_M: f32 = 0.04;
 /// Where the head sits in the anchor's frame when the dashboard opens (PLAN 6.4: the anchor
 /// is 1.2 m in front of the head, yaw only), used to turn the default pose towards the user.
 const HEAD_IN_ANCHOR: [f32; 3] = [0.0, 0.0, 1.2];
@@ -289,12 +291,10 @@ impl VolumePanel {
         let available = self.available();
         let ui = &mut self.ui;
         ui.clear();
-        let mut glass = ui.theme().glass("default", if self.over_game { 1.0 } else { 0.0 });
-        glass.radii = ember_proto::display::Radii::all(PILL_H * 0.5);
         let root = ui.root();
         let outer = ui.add(root, Div::new().pad(GUTTER));
         let pad = (PILL_H - BTN) * 0.5;
-        let pill = ui.add(outer, Div::new().row().items(Align::CENTER).h(PILL_H).pad_ltrb(pad, 0.0, ui.dim("space.md"), 0.0).gap(ui.dim("space.sm")).glass(glass));
+        let pill = ui.add(outer, Div::new().row().items(Align::CENTER).h(PILL_H).pad_ltrb(pad, 0.0, ui.dim("space.md"), 0.0).gap(ui.dim("space.sm")).surface(ui.theme(), "popup").radius(PILL_H * 0.5));
         let button = ui.button(pill, Div::new().size(BTN, BTN).radius(BTN * 0.5));
         let (icon, tint) = if self.muted { ("icon:volume-off", "accent") } else { ("icon:volume", "icon") };
         ui.icon(button, icon, ui.dim("icon.sm"), Some(tint));

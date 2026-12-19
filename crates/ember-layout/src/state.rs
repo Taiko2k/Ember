@@ -5,7 +5,7 @@
 //! and returns the D-Bus commands to send. Time is passed in (`now`, seconds); nothing here reads a clock.
 //!
 //! ```text
-//!            show                              hide / hide all / minimize / mode evict / exit
+//!            show                              hide / hide all / minimize / replaced / exit
 //!  Desktop ───────► OnDashboard (tiled) ───────────────────────────────────────────► Restoring ──► Desktop
 //!                     │      ▲  pin / unpin
 //!                     ▼      │
@@ -62,8 +62,8 @@ pub enum WindowEvent {
     MinimizeButton,
     /// Window closed.
     Closed,
-    /// Window mode switch pushed it out of the row.
-    ModeEvicted,
+    /// Switching apps replaced it as the main window (FEATURES 2.12).
+    Replaced,
     /// The extension finished returning it to the desktop.
     RestoreDone,
     /// Ember exited / D-Bus connection lost / dashboard force-closed.
@@ -101,9 +101,9 @@ pub fn transition(s: WindowState, e: WindowEvent, ctx: Ctx) -> Transition {
         (S::Pinned { mode: Detached, .. }, E::Show) => To(S::OnDashboard), // 5.8: re-attach as a tile
         (S::Pinned { mode, tile: false }, E::Show) => To(S::Pinned { mode, tile: true }),
 
-        (S::OnDashboard, E::Hide | E::HideAll | E::Minimized | E::MinimizeButton | E::ModeEvicted) => To(S::Restoring),
+        (S::OnDashboard, E::Hide | E::HideAll | E::Minimized | E::MinimizeButton | E::Replaced) => To(S::Restoring),
         // Docked tiles: hide-all and hide move them to the shelf (stay docked, leave the row).
-        (S::Pinned { mode, tile: true }, E::Hide | E::HideAll | E::MinimizeButton | E::ModeEvicted) => {
+        (S::Pinned { mode, tile: true }, E::Hide | E::HideAll | E::MinimizeButton | E::Replaced) => {
             To(S::Pinned { mode, tile: false })
         }
         (S::Pinned { mode: Detached, .. }, E::MinimizeButton) => To(S::Restoring),
@@ -152,7 +152,8 @@ pub enum Command {
     HideAll,
     CloseWindow(String),
     SetPin { id: String, mode: Option<PinMode> },
-    SetWindowMode(u32),
+    /// `LockWindow(id, slot)`: -1 = lock into a new side slot, 0 = make it the main window.
+    LockWindow { id: String, slot: i32 },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

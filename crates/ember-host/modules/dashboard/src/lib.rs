@@ -1,26 +1,29 @@
-//! The dashboard module (PLAN 3, 6.3, 12.1): the launcher dock ("smoked island", FEATURES 3,
-//! design/launcher-smoked-island.md) and the placement of the dashboard's desktop windows.
+//! The dashboard module (PLAN 3, 6.3, 12.1; concept2): the system rail and app column left of
+//! the main window, the status row above it, the window controls under it, and the placement
+//! of the dashboard's desktop windows.
 //!
 //! In: the extension's `ItemsChanged` (as the `ListItems` JSON) and `LayoutChanged` signals,
-//! the theme TOML, the clock, overlay visibility, and pointer events on the dock in panel px.
-//! Out: the dock's display list (one panel at 1 mm per px under the windows), the window
+//! the theme TOML, the clock, overlay visibility, and pointer events on the panels in panel px.
+//! Out: the dock's display list (one panel at 1 mm per px left of the main window), the window
 //! placement (`Output::windows`, from ember-layout: flat for 1-2 windows, curved for 3+,
 //! popups in front of their parents), `ActivateItem` / `HideAll` commands, and the dock's
 //! items as typed objects (so the host's GetContext can name what the laser points at).
 
-mod controls;
+pub mod controls;
 pub mod drag;
 pub mod games;
 pub mod keyboard;
 pub mod model;
+pub mod pages;
 pub mod press;
 pub mod settings;
+pub mod status;
 pub mod volume;
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use ember_layout::{LayoutSettings, ModeSwitcher, WindowMode, crossed_unity};
+use ember_layout::{LayoutSettings, crossed_unity};
 use ember_proto::display::Fill;
 use ember_proto::guest::{LOG_INFO, LOG_WARN, Module, log_string};
 use ember_proto::object::{ObjectKind, ObjectRef, ObjectUpdate};
@@ -31,16 +34,14 @@ use ember_proto::{
 };
 use ember_ui::{AlignItemsReexport as Align, Div, Fonts, Id, PanelSize, Theme, Ui};
 
-use controls::{MODES, SCALE_KEY, Scale};
-use model::{Item, ItemState};
+use controls::{CtlEvent, SCALE_KEY, Scale, WindowControls};
+use model::{Item, ItemState, MainFrame};
 use press::LongPress;
 
 pub const DOCK: PanelId = PanelId(1);
 const STATE_VERSION: u32 = 4;
-/// FEATURES 3: the launcher is drawn at 1 mm per panel pixel ...
+/// Dashboard panels are drawn at 1 mm per panel pixel.
 pub const METRES_PER_PX: f32 = 0.001;
-/// ... at (0, -0.47, -0.35) from the anchor: the plane of flat windows, under the window area.
-pub const DOCK_POS: [f32; 3] = [0.0, -0.47, -0.35];
 /// Tooltip height and its top inset in the 40 px gutter above the island.
 const TIP_H: f32 = 30.0;
 const TIP_TOP: f32 = 4.0;
@@ -70,11 +71,77 @@ struct State {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Target {
     Item(usize),
-    Ember,
-    Clock,
-    Mode(WindowMode),
-    Scale,
+    Rail(Rail),
 }
+
+/// The system rail (concept2), top to bottom.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rail {
+    /// The windows (closes any page).
+    Home,
+    /// Every window back to the desktop (`HideAll`).
+    HideAll,
+    Apps,
+    Desktop,
+    Audio,
+    Monitor,
+    Files,
+    Keyboard,
+    Settings,
+    /// Quit Ember: a second press within a few seconds confirms.
+    Power,
+}
+
+impl Rail {
+    pub const ALL: [Rail; 10] = [Rail::Home, Rail::HideAll, Rail::Apps, Rail::Desktop, Rail::Audio, Rail::Monitor, Rail::Files, Rail::Keyboard, Rail::Settings, Rail::Power];
+    fn icon(self) -> &'static str {
+        match self {
+            Rail::Home => "icon:home",
+            Rail::HideAll => "icon:windows",
+            Rail::Apps => "icon:grid",
+            Rail::Desktop => "icon:desktop",
+            Rail::Audio => "icon:patchbay",
+            Rail::Monitor => "icon:activity",
+            Rail::Files => "icon:folder",
+            Rail::Keyboard => "icon:keyboard",
+            Rail::Settings => "icon:settings",
+            Rail::Power => "icon:power",
+        }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            Rail::Home => "Windows",
+            Rail::HideAll => "Minimize all",
+            Rail::Apps => "All apps",
+            Rail::Desktop => "Desktop mirroring",
+            Rail::Audio => "Audio routing",
+            Rail::Monitor => "System monitor",
+            Rail::Files => "Files",
+            Rail::Keyboard => "Keyboard",
+            Rail::Settings => "Settings",
+            Rail::Power => "Quit Ember",
+        }
+    }
+    fn id(self) -> &'static str {
+        match self {
+            Rail::Home => "rail-home",
+            Rail::HideAll => "rail-minimize-all",
+            Rail::Apps => "rail-apps",
+            Rail::Desktop => "rail-desktop",
+            Rail::Audio => "rail-audio",
+            Rail::Monitor => "rail-monitor",
+            Rail::Files => "rail-files",
+            Rail::Keyboard => "rail-keyboard",
+            Rail::Settings => "rail-settings",
+            Rail::Power => "rail-power",
+        }
+    }
+}
+
+/// A second press on Power within this time quits Ember.
+const POWER_CONFIRM_NS: u64 = 4_000_000_000;
+/// Gap between the dock's right edge (the app column) and the main window, metres.
+const DOCK_GAP_M: f32 = 0.025;
 
 /// The open item menu (FEATURES 3.16, first entry: Close).
 struct Menu {
@@ -91,11 +158,19 @@ pub struct Dashboard {
     st: State,
     ui: Ui,
     targets: Vec<(Id, Target)>,
-    clock: Option<Id>,
     scale: Scale,
-    slider: Option<(Id, Id)>,
-    mode: ModeSwitcher,
-    mode_glows: Option<[Id; 3]>,
+    /// The window controls (grab bar, size slider) and the status row (clock, batteries).
+    ctl: WindowControls,
+    status: status::Status,
+    /// The main window's frame the panels hang off.
+    frame: MainFrame,
+    dock_pose: Option<Pose>,
+    /// Power was pressed once, at this time: the next press within the window quits.
+    power_armed: Option<u64>,
+    /// What the rail shows as active (the open page, else Home), to rebuild on change.
+    rail_state: (bool, bool, bool, Option<pages::Page>),
+    /// The open page in the main area (All apps, Audio routing, ...).
+    pages: pages::Pages,
     now_ns: u64,
     tip: Option<(Target, Id)>,
     /// Hand whose pointer is on the dock (the toolkit has one pointer).
@@ -108,8 +183,8 @@ pub struct Dashboard {
     last_size: [f32; 2],
     offered: BTreeMap<String, ObjectUpdate>,
     next_cmd: u64,
-    /// The launcher island (the keyboard button and keyboard are placed from it).
-    island: Option<Id>,
+    /// The controls' bottom edge (y, z) in the anchor's frame: the keyboard hangs below it.
+    controls_bottom: Option<(f32, f32)>,
     kb: keyboard::Keyboard,
     /// Running VR games under the launcher's right end (games.rs).
     games: games::SubDock,
@@ -138,11 +213,14 @@ impl Dashboard {
             },
             ui: Ui::new(Theme::default(), Fonts::embedded(), PanelSize::Fit),
             targets: Vec::new(),
-            clock: None,
             scale: Scale::default(),
-            slider: None,
-            mode: ModeSwitcher::default(),
-            mode_glows: None,
+            ctl: WindowControls::new(),
+            status: status::Status::new(),
+            frame: MainFrame::fallback(1.0),
+            dock_pose: None,
+            power_armed: None,
+            rail_state: (false, false, false, None),
+            pages: pages::Pages::new(),
             now_ns: 0,
             tip: None,
             hand: None,
@@ -153,7 +231,7 @@ impl Dashboard {
             last_size: [0.0; 2],
             offered: BTreeMap::new(),
             next_cmd: 1,
-            island: None,
+            controls_bottom: None,
             kb: keyboard::Keyboard::new(),
             games: games::SubDock::new(),
             press: LongPress::default(),
@@ -165,6 +243,9 @@ impl Dashboard {
     fn apply_theme(&mut self) {
         self.kb.set_theme(&self.st.theme);
         self.games.set_theme(&self.st.theme);
+        self.status.set_theme(&self.st.theme);
+        self.ctl.set_theme(&self.st.theme);
+        self.pages.set_theme(&self.st.theme);
         let was_dragging = self.ui.dragging_slider();
         let r = if self.st.theme.trim().is_empty() {
             Ok(self.ui.set_theme(Theme::default()))
@@ -177,10 +258,7 @@ impl Dashboard {
                     self.scale.release(self.now_ns);
                 }
                 self.targets.clear();
-                self.clock = None;
                 self.tip = None;
-                self.slider = None;
-                self.mode_glows = None;
                 log_string(LOG_INFO, "dashboard: theme changed, rebuilding the dock".into());
                 self.rebuild = true;
             }
@@ -189,9 +267,33 @@ impl Dashboard {
         }
     }
 
-    // ------------------------------------------------------------ the dock (FEATURES 3)
+    // ------------------------------------------------------------ the dock (concept2)
 
+    /// Whether a rail entry is lit: the open page, else Home.
+    fn rail_active(&self, r: Rail) -> bool {
+        let (settings, keyboard, _, page) = self.rail_state;
+        match r {
+            Rail::Settings => settings,
+            Rail::Keyboard => keyboard,
+            Rail::Home => !settings && page.is_none(),
+            Rail::Apps => page == Some(pages::Page::Apps),
+            Rail::Audio => page == Some(pages::Page::Audio),
+            Rail::Monitor => page == Some(pages::Page::Monitor),
+            Rail::Files => page == Some(pages::Page::Files),
+            _ => false,
+        }
+    }
+
+    fn current_rail_state(&self) -> (bool, bool, bool, Option<pages::Page>) {
+        (self.extra.page.is_open(), self.kb.is_open(), self.power_armed.is_some(), self.pages.current())
+    }
+
+    /// The rail (outer column) and the app column (inner, half a step lower), floating with no
+    /// backing panel; a transparent gutter on the left holds tooltips and the item menu.
     fn build(&mut self) {
+        self.rail_state = self.current_rail_state();
+        let actives: Vec<bool> = Rail::ALL.iter().map(|r| self.rail_active(*r)).collect();
+        let power_armed = self.power_armed.is_some();
         let ui = &mut self.ui;
         ui.clear();
         self.targets.clear();
@@ -204,137 +306,74 @@ impl Dashboard {
             self.press.unfire();
         }
         let d = |ui: &Ui, n: &str| ui.dim(n);
-        let (gutter, island_h, pad_x, gap_item, gap_group) = (
-            d(ui, "launcher.gutter"),
-            d(ui, "launcher.island_h"),
-            d(ui, "launcher.pad_x"),
-            d(ui, "launcher.gap_item"),
-            d(ui, "launcher.gap_group"),
+        let (cell, icon, gap, app_icon, col_gap, dot, gutter, halo_size) = (
+            d(ui, "rail.cell"),
+            d(ui, "rail.icon"),
+            d(ui, "rail.gap"),
+            d(ui, "rail.app_icon"),
+            d(ui, "rail.column_gap"),
+            d(ui, "rail.dot"),
+            d(ui, "rail.gutter"),
+            d(ui, "rail.halo"),
         );
-        let (item, icon, icon_top, pill_h, pill_gap, radius) = (
-            d(ui, "launcher.item"),
-            d(ui, "launcher.icon"),
-            d(ui, "launcher.icon_top"),
-            d(ui, "launcher.pill_h"),
-            d(ui, "launcher.pill_gap"),
-            d(ui, "launcher.item_radius"),
-        );
-        // A less transmissive glass over a game (ember-ui README, integration step 4).
-        let glass = ui.theme().glass("default", if self.st.over_game { 1.0 } else { 0.0 });
+        let halo = ui.theme().shadow("float");
         let root = ui.root();
-        let scale_gap = d(ui, "window_scale.gap");
-        let bottom = gutter.max(scale_gap + d(ui, "window_scale.h"));
-        let outer = ui.add(root, Div::new().row().items(Align::CENTER).pad_ltrb(gutter, gutter, gutter, bottom));
-        let control_column = d(ui, "window_mode.w") + d(ui, "window_mode.gap");
-        let modes = controls::add_modes(ui, outer, glass.clone(), island_h);
-        for ((id, _), mode) in modes.into_iter().zip(MODES) {
-            self.targets.push((id, Target::Mode(mode)));
+        let outer = ui.add(root, Div::new().row().items(Align::FLEX_START).pad_ltrb(gutter, 0.0, 0.0, cell * 0.5).gap(col_gap));
+        // A cell: a round hover target with a soft halo behind the glyph (no panel behind).
+        let add_cell = |ui: &mut Ui, parent: Id, lit: bool| {
+            let hover = ui.fill("hover_fill_strong");
+            let mut c = Div::new().size(cell, cell).center().radius(cell * 0.5).hover(hover).press(ui.fill("press_fill")).interactive();
+            if lit {
+                c = c.fill(ui.fill("hover_fill"));
+            }
+            let c = ui.add(parent, c);
+            if let Some(h) = halo {
+                let inset = (cell - halo_size) * 0.5;
+                ui.add(c, Div::new().abs(Some(inset), Some(inset), None, None).size(halo_size, halo_size).radius(halo_size * 0.5).shadow(h));
+            }
+            c
+        };
+        let rail = ui.add(outer, Div::new().col().gap(gap).items(Align::CENTER));
+        for (r, lit) in Rail::ALL.into_iter().zip(actives) {
+            if r == Rail::Settings {
+                let sep = ui.fill("separator");
+                ui.add(rail, Div::new().size(d(ui, "rail.separator_w"), 1.5).fill(sep));
+            }
+            let c = add_cell(ui, rail, lit);
+            let tint = if lit || (r == Rail::Power && power_armed) {
+                if r == Rail::Power { "battery_low" } else { "rail_icon_active" }
+            } else {
+                "rail_icon"
+            };
+            ui.icon(c, r.icon(), icon, Some(tint));
+            self.targets.push((c, Target::Rail(r)));
         }
-        let glows = modes.map(|(_, glow)| glow);
-        controls::highlight(ui, &glows, self.mode.highlighted());
-        self.mode_glows = Some(glows);
-        let island = ui.add(
-            outer,
-            Div::new()
-                .row()
-                .items(Align::CENTER)
-                .h(island_h)
-                .pad_xy(pad_x, 0.0)
-                .gap(gap_group)
-                .glass(glass.clone()),
-        );
-        self.island = Some(island);
         if !self.st.items.is_empty() {
-            let apps = ui.add(island, Div::new().row().gap(gap_item).items(Align::CENTER));
+            let apps = ui.add(outer, Div::new().col().gap(gap).items(Align::CENTER).margin_ltrb(0.0, (cell + gap) * 0.5, 0.0, 0.0));
             for (i, it) in self.st.items.iter().enumerate() {
-                let hover = ui.fill("hover_fill");
-                let cell = ui.add(
-                    apps,
-                    Div::new()
-                        .col()
-                        .size(item, item)
-                        .items(Align::CENTER)
-                        .pad_ltrb(0.0, icon_top, 0.0, 0.0)
-                        .radius(radius)
-                        .hover(hover)
-                        .interactive(),
-                );
                 let state = it.state();
-                if state == ItemState::Shown {
-                    let glow = ui.fill("shown_glow");
-                    ui.add(cell, Div::new().abs(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(glow).radius(radius));
-                }
-                match it.image() {
+                let c = add_cell(ui, apps, state == ItemState::Shown);
+                match it.symbolic_image() {
                     Some(img) => {
-                        ui.icon(cell, &img, icon, None);
+                        let tint = if state == ItemState::Shown { "rail_icon_active" } else { "rail_icon" };
+                        ui.icon(c, &img, app_icon, Some(tint));
                     }
                     None => {
-                        let tile = ui.add(
-                            cell,
-                            Div::new()
-                                .size(icon, icon)
-                                .center()
-                                .no_shrink()
-                                .fill(ui.fill("tile_bg"))
-                                .radius(ui.dim("radius.sm")),
-                        );
+                        let tile = ui.add(c, Div::new().size(app_icon, app_icon).center().no_shrink().fill(ui.fill("tile_bg")).radius(ui.dim("radius.sm")));
                         ui.label(tile, &it.initial(), "app_initial");
                     }
                 }
                 if state != ItemState::Idle {
-                    let (w, col) = if state == ItemState::Shown {
-                        (d(ui, "launcher.pill_w_shown"), ui.fill("accent"))
-                    } else {
-                        (d(ui, "launcher.pill_w"), ui.fill("muted"))
-                    };
-                    ui.add(
-                        cell,
-                        Div::new()
-                            .w(w)
-                            .h(pill_h)
-                            .no_shrink()
-                            .margin_ltrb(0.0, pill_gap, 0.0, 0.0)
-                            .fill(col)
-                            .radius(d(ui, "launcher.pill_radius")),
-                    );
+                    // The running dot, right of the icon; blue and glowing while running.
+                    let colour = if state == ItemState::Shown { ui.fill("running") } else { ui.fill("running") };
+                    let mut dot_div = Div::new().abs(None, Some((cell - dot) * 0.5), Some(-dot * 0.25), None).size(dot, dot).radius(dot * 0.5).fill(colour);
+                    let glow = ui.color("running").with_alpha(0.6);
+                    dot_div = dot_div.shadow(ember_proto::display::Shadow { offset: [0.0, 0.0], blur: 5.0, spread: 0.0, color: glow });
+                    ui.add(c, dot_div);
                 }
-                self.targets.push((cell, Target::Item(i)));
+                self.targets.push((c, Target::Item(i)));
             }
-            let sep = ui.fill("separator");
-            ui.add(
-                island,
-                Div::new()
-                    .size(d(ui, "launcher.sep_w"), d(ui, "launcher.sep_h"))
-                    .margin_xy(d(ui, "launcher.sep_margin"), 0.0)
-                    .fill(sep),
-            );
         }
-        let button = d(ui, "launcher.ember_button");
-        let disc_size = d(ui, "launcher.ember_disc");
-        let btn = ui.button(island, Div::new().size(button, button).radius(radius));
-        let disc = ui.add(
-            btn,
-            Div::new()
-                .size(disc_size, disc_size)
-                .center()
-                .radius(d(ui, "launcher.ember_radius"))
-                .fill(ui.fill("launcher_ember")),
-        );
-        ui.icon(disc, "icon:ember", d(ui, "launcher.ember_icon"), Some("text"));
-        self.targets.push((btn, Target::Ember));
-        let clock_box = ui.add(
-            island,
-            Div::new()
-                .pad_ltrb(d(ui, "launcher.clock_pad_l"), 0.0, d(ui, "launcher.clock_pad_r"), 0.0)
-                .interactive(),
-        );
-        self.clock = Some(ui.label(clock_box, &model::clock_text(self.st.unix_s, self.st.utc_offset_s), "clock"));
-        self.targets.push((clock_box, Target::Clock));
-        // Balance the capsule so the launcher's centre stays on the dashboard anchor.
-        ui.add(outer, Div::new().w(control_column).no_shrink());
-        let slider = controls::add_scale(ui, outer, gutter + island_h + scale_gap, gutter + control_column, glass, &self.scale);
-        self.targets.push((slider.0, Target::Scale));
-        self.slider = Some(slider);
         self.rebuild = false;
     }
 
@@ -346,13 +385,12 @@ impl Dashboard {
     fn tooltip_text(&self, t: Target) -> Option<String> {
         match t {
             Target::Item(i) => self.st.items.get(i).map(Item::tooltip),
-            Target::Ember => Some(model::ember_tooltip(&self.st.items).to_string()),
-            Target::Mode(mode) => Some(controls::mode_label(mode).into()),
-            Target::Clock | Target::Scale => None,
+            Target::Rail(Rail::Power) if self.power_armed.is_some() => Some("Press again to quit Ember".into()),
+            Target::Rail(r) => Some(r.label().into()),
         }
     }
 
-    /// FEATURES 3.6: the tooltip sits in the gutter above the hovered item.
+    /// The tooltip sits in the gutter left of the dock, level with the hovered item.
     fn sync_tooltip(&mut self) {
         self.ui.layout();
         let want = self
@@ -369,17 +407,18 @@ impl Dashboard {
             return;
         };
         let text = self.tooltip_text(t).unwrap_or_default();
-        let cx = {
+        let cy = {
             let r = self.ui.rect(cell);
-            r.x + r.w * 0.5
+            r.y + r.h * 0.5
         };
+        let right_edge = self.ui.dim("rail.gutter") - TIP_TOP;
         let add = |ui: &mut Ui, left: f32| {
             let bg = Fill::Solid(ui.color("raised").with_alpha(0.92));
             let border = ui.color("outline");
             let tip = ui.add(
                 ui.root(),
                 Div::new()
-                    .abs(Some(left), Some(TIP_TOP), None, None)
+                    .abs(Some(left), Some((cy - TIP_H * 0.5).max(0.0)), None, None)
                     .h(TIP_H)
                     .pad_xy(ui.dim("space.md"), 0.0)
                     .center()
@@ -390,13 +429,12 @@ impl Dashboard {
             ui.label(tip, &text, "tooltip");
             tip
         };
-        // Measure, then centre it on the item (kept inside the panel).
+        // Measure, then right-align it against the dock (kept inside the panel).
         let probe = add(&mut self.ui, 0.0);
         self.ui.layout();
         let w = self.ui.rect(probe).w;
         self.ui.remove(probe);
-        let pw = self.ui.panel_size()[0];
-        let left = (cx - w * 0.5).clamp(0.0, (pw - w).max(0.0));
+        let left = (right_edge - w).max(0.0);
         let id = add(&mut self.ui, left);
         self.tip = Some((t, id));
     }
@@ -462,15 +500,17 @@ impl Dashboard {
         };
         self.ui.layout();
         let r = self.ui.rect(cell);
-        let cx = r.x + r.w * 0.5;
-        let glass = self.ui.theme().glass("default", if self.st.over_game { 1.0 } else { 0.0 });
+        let cy = r.y + r.h * 0.5;
+        let right_edge = self.ui.dim("rail.gutter") - MENU_TOP;
+        // Menus keep a light, clear glass (concept2).
+        let glass = self.ui.theme().glass("clear", if self.st.over_game { 1.0 } else { 0.0 });
         let add = |ui: &mut Ui, left: f32| {
             let mut glass = glass.clone();
             glass.radii = ember_proto::display::Radii::all(ui.dim("radius.md"));
             let popover = ui.add(
                 ui.root(),
                 Div::new()
-                    .abs(Some(left), Some(MENU_TOP), None, None)
+                    .abs(Some(left), Some((cy - MENU_H * 0.5).max(0.0)), None, None)
                     .h(MENU_H)
                     .pad(MENU_PAD)
                     .row()
@@ -491,13 +531,12 @@ impl Dashboard {
             ui.label(close, "Close", "label_selected");
             (popover, close)
         };
-        // Measure, then centre it on the item (as the tooltip does).
+        // Measure, then right-align it against the dock (as the tooltip does).
         let (probe, _) = add(&mut self.ui, 0.0);
         self.ui.layout();
         let w = self.ui.rect(probe).w;
         self.ui.remove(probe);
-        let pw = self.ui.panel_size()[0];
-        let left = (cx - w * 0.5).clamp(0.0, (pw - w).max(0.0));
+        let left = (right_edge - w).max(0.0);
         let nodes = add(&mut self.ui, left);
         if let Some(m) = &mut self.menu {
             m.nodes = Some(nodes);
@@ -520,6 +559,9 @@ impl Dashboard {
     }
 
     fn clicked(&mut self, t: Target, out: &mut Output) {
+        if t != Target::Rail(Rail::Power) && self.power_armed.take().is_some() {
+            self.rebuild = true;
+        }
         match t {
             Target::Item(i) => {
                 if let Some(it) = self.st.items.get(i).cloned() {
@@ -528,21 +570,58 @@ impl Dashboard {
                     out.commands.push(c);
                 }
             }
-            Target::Ember => match model::ember_symbol(&self.st.items) {
-                Some((m, a)) => {
-                    let c = self.command(m, a);
-                    out.commands.push(c);
-                }
-                None => self.extra.ember_clicked(),
-            },
-            Target::Mode(mode) => {
-                if let Some(value) = self.mode.click(mode) {
-                    let cmd = self.command("SetWindowMode", format!("[{value}]"));
-                    out.commands.push(cmd);
-                }
-            }
-            Target::Clock | Target::Scale => {}
+            Target::Rail(r) => self.rail_clicked(r, out),
         }
+    }
+
+    fn rail_clicked(&mut self, r: Rail, out: &mut Output) {
+        log_string(LOG_INFO, format!("dashboard: rail {}", r.id()));
+        match r {
+            Rail::Home => {
+                if self.extra.page.is_open() {
+                    self.extra.page.toggle();
+                }
+                self.pages.close();
+            }
+            Rail::HideAll => {
+                let c = self.command("HideAll", "[]".into());
+                out.commands.push(c);
+            }
+            Rail::Keyboard => self.kb.toggle(out),
+            Rail::Settings => {
+                self.pages.close();
+                self.extra.page.toggle();
+            }
+            Rail::Power => {
+                if self.power_armed.is_some_and(|t| self.now_ns.saturating_sub(t) < POWER_CONFIRM_NS) {
+                    self.power_armed = None;
+                    let id = CommandId(self.next_cmd);
+                    self.next_cmd += 1;
+                    out.commands.push(Command { id, kind: CommandKind::Host { name: "system.quit".into(), args_json: "{}".into() } });
+                } else {
+                    self.power_armed = Some(self.now_ns);
+                }
+                self.tip = None;
+            }
+            Rail::Apps | Rail::Audio | Rail::Monitor | Rail::Files => {
+                if self.extra.page.is_open() {
+                    self.extra.page.toggle();
+                }
+                self.pages.toggle(match r {
+                    Rail::Apps => pages::Page::Apps,
+                    Rail::Audio => pages::Page::Audio,
+                    Rail::Monitor => pages::Page::Monitor,
+                    _ => pages::Page::Files,
+                });
+            }
+            Rail::Desktop => {
+                out.commands.push(Command {
+                    id: CommandId(0),
+                    kind: CommandKind::Notify { text: format!("{} is not built yet", r.label()) },
+                });
+            }
+        }
+        self.rebuild = true;
     }
 
     fn haptic(out: &mut Output, hand: Hand, strength: f32, duration_ms: u32) {
@@ -648,17 +727,7 @@ impl Dashboard {
                         self.clicked(t, out);
                     }
                 }
-                ember_ui::Event::SliderChanged(id, value) if self.target_of(Some(id)) == Some(Target::Scale) => {
-                    let previous = self.scale.value;
-                    if self.scale.drag(value) {
-                        self.scale_changed();
-                        if crossed_unity(previous, self.scale.value) {
-                            Self::haptic(out, hand, 0.35, 25);
-                            Self::sound(out, hand, SoundCue::Tick);
-                        }
-                    }
-                }
-                ember_ui::Event::HoverChanged(id) if matches!(self.target_of(id), Some(Target::Mode(_) | Target::Scale)) => {
+                ember_ui::Event::HoverChanged(id) if self.target_of(id).is_some() => {
                     if settings::hover_haptics() {
                         Self::haptic(out, hand, 0.15, 15);
                     }
@@ -674,34 +743,59 @@ impl Dashboard {
 
     fn scale_changed(&mut self) {
         self.windows_dirty = true;
-        if let Some((slider, label)) = self.slider {
-            self.ui.set_slider(slider, self.scale.value);
-            self.ui.set_text(label, &self.scale.readout());
-        }
+        self.ctl.set_scale(&self.scale);
     }
 
-    fn update_confirmed_mode(&mut self, mode: u32) {
-        let old = self.mode.highlighted();
-        self.mode.on_layout(mode);
-        if old != self.mode.highlighted() {
-            if let Some(ids) = self.mode_glows {
-                controls::highlight(&mut self.ui, &ids, self.mode.highlighted());
+    /// Pointer events on the window controls.
+    fn controls_pointer(&mut self, hand: Hand, x: f32, y: f32, kind: PointerKind, out: &mut Output) {
+        for e in self.ctl.pointer(hand, x, y, kind) {
+            match e {
+                CtlEvent::Scale(v) => {
+                    let previous = self.scale.value;
+                    if self.scale.drag(v) {
+                        self.scale_changed();
+                        if crossed_unity(previous, self.scale.value) {
+                            Self::haptic(out, hand, 0.35, 25);
+                            Self::sound(out, hand, SoundCue::Tick);
+                        }
+                    }
+                }
+                CtlEvent::ScaleReleased => self.scale.release(self.now_ns),
+                CtlEvent::Grab(h) => self.anchor_call("anchor.grab", h, out),
+                CtlEvent::Release(h) => self.anchor_call("anchor.release", h, out),
+                CtlEvent::Hover(h) => {
+                    if settings::hover_haptics() {
+                        Self::haptic(out, h, 0.15, 15);
+                    }
+                    Self::sound(out, h, SoundCue::Hover);
+                }
             }
         }
     }
 
-    /// The launcher island in the anchor's frame (FEATURES 7.1, 7.2 hang off it).
+    fn anchor_call(&mut self, name: &str, hand: Hand, out: &mut Output) {
+        let side = if hand == Hand::Left { "left" } else { "right" };
+        out.commands.push(Command {
+            id: CommandId(0),
+            kind: CommandKind::Host { name: name.into(), args_json: format!("{{\"hand\":\"{side}\"}}") },
+        });
+    }
+
+    /// The window controls in the anchor's frame, as the keyboard, games row and panels expect
+    /// (FEATURES 7.1, 7.2 hang off it): the main window's left edge and centre line, and the
+    /// controls' bottom edge.
     fn launcher(&mut self) -> Option<keyboard::Launcher> {
-        let island = self.island?;
-        self.ui.layout();
-        let r = self.ui.rect(island);
-        let [w, h] = self.ui.panel_size();
-        (r.w > 0.0 && w > 0.0).then(|| keyboard::Launcher {
-            left: DOCK_POS[0] + (r.x - w * 0.5) * METRES_PER_PX,
-            center_x: DOCK_POS[0] + (r.x + r.w * 0.5 - w * 0.5) * METRES_PER_PX,
-            bottom: DOCK_POS[1] + (h * 0.5 - (r.y + r.h)) * METRES_PER_PX,
-            z: DOCK_POS[2],
-        })
+        let (bottom, z) = self.controls_bottom?;
+        let (left, _) = self.frame.point(self.frame.left(), 0.0);
+        let (centre, _) = self.frame.point(0.0, 0.0);
+        Some(keyboard::Launcher { left: left.x, center_x: centre.x, bottom, z })
+    }
+
+    /// The dock's pose: its right edge (the app column) a little left of the main window's
+    /// left edge, its top level with the window's top.
+    fn dock_pose(&self, size_px: [f32; 2]) -> Pose {
+        let m = glam::Vec2::new(size_px[0], size_px[1]) * METRES_PER_PX;
+        self.frame.attach(self.frame.left() - DOCK_GAP_M, self.frame.top(), m, 1.0, 1.0)
     }
 
     // ------------------------------------------------------------ windows
@@ -772,31 +866,13 @@ impl Dashboard {
                     ObjectRef {
                         kind,
                         id: it.id.clone(),
-                        label: format!("launcher / {} ({state})", it.tooltip()),
+                        label: format!("apps / {} ({state})", it.tooltip()),
                     }
                 }
-                Target::Ember => ObjectRef {
+                Target::Rail(r) => ObjectRef {
                     kind: ObjectKind::Other("control".into()),
-                    id: "ember-symbol".into(),
-                    label: format!("launcher / Ember symbol ({})", model::ember_tooltip(&self.st.items)),
-                },
-                Target::Clock => ObjectRef {
-                    kind: ObjectKind::Other("control".into()),
-                    id: "clock".into(),
-                    label: "launcher / clock".into(),
-                },
-                Target::Mode(mode) => {
-                    let label = controls::mode_label(*mode);
-                    ObjectRef {
-                        kind: ObjectKind::Other("control".into()),
-                        id: format!("window-mode-{}", label.to_lowercase()),
-                        label: label.into(),
-                    }
-                }
-                Target::Scale => ObjectRef {
-                    kind: ObjectKind::Other("control".into()),
-                    id: "window-scale".into(),
-                    label: "Window scale".into(),
+                    id: r.id().into(),
+                    label: format!("rail / {}", r.label()),
                 },
             };
             now.insert(
@@ -862,9 +938,6 @@ impl Module for Dashboard {
                 },
                 Event::BusSignal { name, body } if name == "LayoutChanged" => {
                     if *body != self.st.layout_json {
-                        if let Ok(layout) = model::parse_layout(body) {
-                            self.update_confirmed_mode(layout.window_mode);
-                        }
                         self.st.layout_json = body.clone();
                         self.windows_dirty = true;
                     }
@@ -896,6 +969,13 @@ impl Module for Dashboard {
                             }
                             self.ui.pointer_up();
                             self.hand = None;
+                            if let Some(h) = self.ctl.cancel() {
+                                self.anchor_call("anchor.release", h, &mut out);
+                            }
+                            if self.ctl.dragging() {
+                                self.scale.release(self.now_ns);
+                            }
+                            self.ctl.pointer(Hand::Left, -1.0, -1.0, PointerKind::Leave);
                         }
                     }
                 }
@@ -910,19 +990,39 @@ impl Module for Dashboard {
                 Event::Clock { unix_s, utc_offset_s } => {
                     self.st.unix_s = *unix_s;
                     self.st.utc_offset_s = *utc_offset_s;
-                    if let Some(c) = self.clock {
-                        self.ui.set_text(c, &model::clock_text(*unix_s, *utc_offset_s));
-                    }
+                    self.status.set_time(*unix_s, *utc_offset_s);
                 }
                 Event::Pointer { panel: DOCK, hand, x, y, kind } => self.pointer(*hand, *x, *y, *kind, &mut out),
                 Event::Pointer { panel: games::PANEL, hand, x, y, kind } => self.games.pointer(*hand, *x, *y, *kind, u.time_ns, &mut out),
-                Event::Pointer { panel: keyboard::BUTTON, hand, x, y, kind } => self.kb.pointer_button(*hand, *x, *y, *kind, &mut out),
+                Event::Pointer { panel: controls::PANEL, hand, x, y, kind } => self.controls_pointer(*hand, *x, *y, *kind, &mut out),
+                Event::Pointer { panel: pages::PANEL, hand, x, y, kind } => {
+                    let mut next = self.next_cmd;
+                    let actions = self.pages.pointer(*hand, *x, *y, *kind, &mut next, &mut out);
+                    self.next_cmd = next;
+                    for a in actions {
+                        match a {
+                            pages::Action::Launch(id) => {
+                                let c = self.command("ActivateItem", serde_json::json!([format!("app:{id}")]).to_string());
+                                out.commands.push(c);
+                            }
+                            pages::Action::Hover(h) => Self::haptic(&mut out, h, 0.12, 8),
+                        }
+                    }
+                }
                 Event::Pointer { panel: keyboard::KEYBOARD, hand, x, y, kind } => {
                     self.kb.pointer_keys(*hand, (*x, *y), *kind, u.poses.as_ref(), u.time_ns, &mut out)
                 }
                 Event::CommandResult { id, result } => match result {
-                    CommandResult::Ok(_) => {}
-                    CommandResult::Err(e) => log_string(LOG_WARN, format!("dashboard: command {} failed: {e}", id.0)),
+                    CommandResult::Ok(body) => {
+                        if !self.status.result(*id, Some(body)) {
+                            self.pages.result(*id, Some(body));
+                        }
+                    }
+                    CommandResult::Err(e) => {
+                        if !self.status.result(*id, None) && !self.pages.result(*id, None) {
+                            log_string(LOG_WARN, format!("dashboard: command {} failed: {e}", id.0));
+                        }
+                    }
                     CommandResult::Denied(c) => log_string(LOG_WARN, format!("dashboard: command {} denied: no {c:?} capability", id.0)),
                 },
                 _ => {}
@@ -934,7 +1034,21 @@ impl Module for Dashboard {
         if self.menu.as_ref().and_then(|m| m.left_at).is_some_and(|t| self.now_ns.saturating_sub(t) >= MENU_LEAVE_GRACE_NS) {
             self.close_menu();
         }
-        if !self.ui.dragging_slider() && self.scale.save_due(self.now_ns) {
+        if self.power_armed.is_some_and(|t| self.now_ns.saturating_sub(t) >= POWER_CONFIRM_NS) {
+            self.power_armed = None;
+            self.rebuild = true;
+        }
+        if self.current_rail_state() != self.rail_state {
+            self.rebuild = true;
+        }
+        let poll_id = CommandId(self.next_cmd);
+        if self.status.poll(self.now_ns, poll_id, &mut out) {
+            self.next_cmd += 1;
+        }
+        let mut next = self.next_cmd;
+        self.pages.poll(self.now_ns, &mut next, &mut out);
+        self.next_cmd = next;
+        if !self.ctl.dragging() && self.scale.save_due(self.now_ns) {
             let id = CommandId(self.next_cmd);
             self.next_cmd += 1;
             out.commands.push(Command {
@@ -945,10 +1059,13 @@ impl Module for Dashboard {
                 },
             });
         }
-        let rebuilt = self.full || (self.rebuild && !self.ui.dragging_slider());
+        let rebuilt = self.full || self.rebuild;
         if rebuilt {
             self.build();
         }
+        // Windows first: the panels below hang off the main window.
+        out.windows = self.windows();
+        self.frame = self.last_windows.as_ref().and_then(MainFrame::from_layout).unwrap_or_else(|| MainFrame::fallback(self.scale.value));
         self.sync_menu();
         self.sync_tooltip();
         let changed = self.ui.update().cloned();
@@ -960,14 +1077,13 @@ impl Module for Dashboard {
         if let Some(dl) = display {
             if self.full || dl.size != self.last_size {
                 self.last_size = dl.size;
+                let pose = self.dock_pose(dl.size);
+                self.dock_pose = Some(pose);
                 out.panels.push(PanelUpdate::Set {
                     id: DOCK,
                     desc: PanelDesc {
                         width_m: dl.size[0] * METRES_PER_PX,
-                        placement: Placement::Anchor(Pose {
-                            pos: DOCK_POS,
-                            rot: [0.0, 0.0, 0.0, 1.0],
-                        }),
+                        placement: Placement::Anchor(pose),
                         display: dl,
                         interactive: true,
                         accepts: Vec::new(),
@@ -977,16 +1093,35 @@ impl Module for Dashboard {
                 out.panels.push(PanelUpdate::Display { id: DOCK, display: dl });
             }
         }
+        if let Some(old) = self.dock_pose {
+            let pose = self.dock_pose(self.last_size);
+            if pose != old {
+                self.dock_pose = Some(pose);
+                out.panels.push(PanelUpdate::Place { id: DOCK, placement: Placement::Anchor(pose) });
+            }
+        }
+        self.status.output(&self.frame, true, &mut out);
+        self.controls_bottom = self.ctl.output(&self.frame, &self.scale, true, &mut out);
         self.kb.auto_close(u.time_ns, &mut out);
         self.kb.follow(u.poses.as_ref(), u.time_ns);
         let launcher = self.launcher();
         self.kb.output(launcher, &mut out);
         self.games.output(launcher, u.time_ns, &mut out);
-        self.extra.output(launcher, DOCK_POS[0], self.last_size[0], u.poses.as_ref(), u.time_ns, &mut out);
+        // The volume pill: its left edge on the main window's, level with the controls.
+        let vol = self.controls_bottom.map(|(bottom, z)| {
+            let (left, _) = self.frame.point(self.frame.left(), 0.0);
+            let centre_y = bottom + self.ctl.ui.dim("controls.h") * METRES_PER_PX * 0.5;
+            volume::Dock {
+                left: left.x + volume::WIDTH_M + volume::DEFAULT_SHIFT_LEFT_M + volume::DOCK_GAP_M,
+                center_y: centre_y + volume::DEFAULT_DROP_M,
+                z,
+            }
+        });
+        self.extra.output_at(vol, u.poses.as_ref(), u.time_ns, &mut out);
+        self.pages.output(&self.frame, &mut out);
         if rebuilt {
             out.objects = self.objects();
         }
-        out.windows = self.windows();
         // Older hosts with the same ABI version reject the whole output if it contains Sound.
         if !self.extra.page.values.ui_sound_commands {
             out.commands.retain(|command| !matches!(command.kind, CommandKind::Sound { .. }));
@@ -1026,15 +1161,14 @@ impl Module for Dashboard {
             _ => return Err(abi::RESTORE_UNSUPPORTED_VERSION),
         }
         self.apply_theme();
-        self.mode = ModeSwitcher::default();
-        self.mode_glows = None;
-        if let Ok(layout) = model::parse_layout(&self.st.layout_json) {
-            self.update_confirmed_mode(layout.window_mode);
-        }
         self.rebuild = true;
         self.full = true;
         self.offered.clear();
         self.last_windows = None;
+        self.dock_pose = None;
+        self.status.resend();
+        self.ctl.resend();
+        self.pages.resend();
         Ok(())
     }
 }
@@ -1088,23 +1222,23 @@ mod tests {
             ]))
             .unwrap();
         let dl = dock_display(&out).expect("dock display list");
-        assert!(dl.prims.iter().any(|p| matches!(p, Primitive::Glass { .. })), "smoked island glass");
-        assert!(
-            dl.prims.iter().any(|p| matches!(p, Primitive::Image(i) if i.id == "icon:ember")),
-            "Ember flame"
-        );
-        assert!(
-            dl.prims.iter().filter(|p| matches!(p, Primitive::Text(_))).count() >= 3,
-            "two initials and the clock"
-        );
+        assert!(!dl.prims.iter().any(|p| matches!(p, Primitive::Glass { .. })), "no glass behind the rail");
+        for icon in ["icon:home", "icon:windows", "icon:keyboard", "icon:power"] {
+            assert!(dl.prims.iter().any(|p| matches!(p, Primitive::Image(i) if i.id == icon)), "{icon}");
+        }
+        assert!(dl.prims.iter().filter(|p| matches!(p, Primitive::Text(_))).count() >= 2, "two initials");
         let [w, h] = dl.size;
-        assert_eq!(h, 180.0, "100 px island in a 40 px gutter");
-        // 1 mm per px.
+        assert!(h > 9.0 * 72.0, "nine rail entries: {h}");
+        // 1 mm per px, left of the main area (FEATURES 2.4: 1.6 m wide, centred).
         let PanelUpdate::Set { desc, .. } = &out.panels[0] else {
             panic!("first output sets the panel")
         };
         assert!((desc.width_m - w * 0.001).abs() < 1e-6);
-        assert_eq!(out.objects.len(), 8, "two items, the symbol, the clock, and four new controls");
+        let Placement::Anchor(pose) = &desc.placement else { panic!() };
+        assert!(pose.pos[0] + w * 0.0005 < -0.8, "right edge left of the window: {:?}", pose.pos);
+        assert!(out.panels.iter().any(|p| matches!(p, PanelUpdate::Set { id: status::PANEL, .. })), "status row");
+        assert!(out.panels.iter().any(|p| matches!(p, PanelUpdate::Set { id: controls::PANEL, .. })), "window controls");
+        assert_eq!(out.objects.len(), 12, "ten rail entries and two items");
         // Find the second item's rect from the offered objects and click it.
         let rect = out
             .objects
@@ -1150,8 +1284,8 @@ mod tests {
             _ => None,
         });
         assert_eq!(cmd, Some(("ActivateItem".into(), r#"["win:7"]"#.into())));
-        // The Ember symbol hides all (a window is shown).
-        let rect = out_rect(&mut d, "ember-symbol");
+        // Minimize all.
+        let rect = out_rect(&mut d, "rail-minimize-all");
         let (x, y) = (rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
         let out = d
             .update(&ev(vec![
@@ -1202,7 +1336,7 @@ mod tests {
     fn settings_stays_open_when_the_host_cannot_decode_sound() {
         let mut d = Dashboard::new();
         d.update(&Update::default()).unwrap();
-        let [x, y, w, h] = out_rect(&mut d, "ember-symbol");
+        let [x, y, w, h] = out_rect(&mut d, "rail-settings");
         let (x, y) = (x + w / 2.0, y + h / 2.0);
         let opened = d.update(&ev(vec![
             pointer(x, y, PointerKind::Down(Button::Grip)),
@@ -1227,46 +1361,6 @@ mod tests {
     }
 
     #[test]
-    fn mode_capsule_follows_layout_confirmation_and_pulses_on_hover() {
-        let mut d = Dashboard::new();
-        d.update(&ev(vec![Event::BusSignal {
-            name: "ItemsChanged".into(),
-            body: items_json(),
-        }]))
-        .unwrap();
-        let [x, y, w, h] = out_rect(&mut d, "window-mode-split");
-        assert!(x + w < out_rect(&mut d, "win:7")[0]);
-        assert!(y > out_rect(&mut d, "window-mode-multiple")[1]);
-        assert!(y < out_rect(&mut d, "window-mode-single")[1]);
-        let (x, y) = (x + w / 2.0, y + h / 2.0);
-        let enter = d.update(&ev(vec![pointer(x, y, PointerKind::Enter)])).unwrap();
-        assert!(enter.commands.iter().any(|c| matches!(c.kind, CommandKind::Haptic { hand: Hand::Right, .. })));
-        let out = d
-            .update(&ev(vec![
-                pointer(x, y, PointerKind::Down(Button::Primary)),
-                pointer(x, y, PointerKind::Up(Button::Primary)),
-            ]))
-            .unwrap();
-        assert!(
-            out.commands
-                .iter()
-                .any(|c| matches!(&c.kind, CommandKind::Bridge { method, args_json } if method == "SetWindowMode" && args_json == "[2]"))
-        );
-        assert_eq!(d.mode.highlighted(), WindowMode::Multiple);
-        d.update(&ev(vec![Event::BusSignal {
-            name: "LayoutChanged".into(),
-            body: r#"{"window_mode":2}"#.into(),
-        }]))
-        .unwrap();
-        assert_eq!(d.mode.highlighted(), WindowMode::Split);
-        let out = d.update(&ev(vec![
-            pointer(x, y, PointerKind::Down(Button::Primary)),
-            pointer(x, y, PointerKind::Up(Button::Primary)),
-        ]));
-        assert!(out.is_none_or(|o| !o.commands.iter().any(|c| matches!(c.kind, CommandKind::Bridge { .. }))));
-    }
-
-    #[test]
     fn slider_updates_window_geometry_pulses_and_saves_after_release() {
         let mut d = Dashboard::new();
         let layout = serde_json::json!({
@@ -1281,20 +1375,25 @@ mod tests {
             }]))
             .unwrap();
         let initial = initial_out.windows.as_ref().unwrap().panels[0].size_m[0];
-        let [x, y, w, h] = out_rect(&mut d, "window-scale");
-        let clock = out_rect(&mut d, "clock");
-        assert!(y > clock[1] + clock[3] && x + w > clock[0]);
+        // The size slider is in the window controls under the main window (concept2).
+        let [x, y, w, h] = d.ctl.slider_rect().unwrap();
+        let ctl = panel_set(&initial_out, controls::PANEL).expect("window controls");
+        let Placement::Anchor(pose) = &ctl.placement else { panic!() };
+        let window = &initial_out.windows.as_ref().unwrap().panels[0];
+        let Placement::Anchor(wpose) = &window.placement else { panic!() };
+        assert!(pose.pos[1] < wpose.pos[1] - window.size_m[1] * 0.5, "under the main window");
         let y = y + h / 2.0;
-        let half_knob = d.ui.dim("slider.knob") / 2.0;
+        let half_knob = d.ctl.ui.dim("slider.knob") / 2.0;
         let track_x = |fraction| x + half_knob + (w - 2.0 * half_knob) * fraction;
         let unity = track_x(0.6);
-        let display = dock_display(&initial_out).unwrap();
+        let display = ctl.display.clone();
         for width in [d.ui.dim("window_scale.tick_w"), 2.0 * half_knob] {
             assert!(display.prims.iter().any(|p| matches!(p, Primitive::Rect { rect, .. }
                 if rect.w == width
                     && (rect.x + rect.w * 0.5 - unity).abs() < 1e-4
                     && (rect.y + rect.h * 0.5 - y).abs() < 1e-4)));
         }
+        let cptr = |x, y, kind| ptr(controls::PANEL, x, y, kind);
         let update = |time_ns, events| Update {
             time_ns,
             events,
@@ -1303,7 +1402,7 @@ mod tests {
         let down = d
             .update(&update(
                 10,
-                vec![pointer(x + 1.0, y, PointerKind::Enter), pointer(x + 1.0, y, PointerKind::Down(Button::Primary))],
+                vec![cptr(x + 1.0, y, PointerKind::Enter), cptr(x + 1.0, y, PointerKind::Down(Button::Primary))],
             ))
             .unwrap();
         assert!(down.commands.iter().any(|c| matches!(
@@ -1316,9 +1415,9 @@ mod tests {
         )));
         assert_eq!(d.scale.readout(), "0.50×");
         assert!((down.windows.unwrap().panels[0].size_m[0] - initial * 0.5).abs() < 1e-5);
-        d.update(&update(15, vec![pointer(track_x(0.3), y, PointerKind::Move)]));
+        d.update(&update(15, vec![cptr(track_x(0.3), y, PointerKind::Move)]));
         assert_eq!(d.scale.readout(), "0.75×");
-        let detent = d.update(&update(20, vec![pointer(unity, y, PointerKind::Move)])).unwrap();
+        let detent = d.update(&update(20, vec![cptr(unity, y, PointerKind::Move)])).unwrap();
         assert!(detent.commands.iter().any(|c| matches!(
             c.kind,
             CommandKind::Haptic {
@@ -1329,17 +1428,17 @@ mod tests {
         )));
         assert!(detent.commands.iter().any(|c| c.kind == CommandKind::Sound { hand: Hand::Right, cue: SoundCue::Tick }));
         assert_eq!(d.scale.readout(), "1.00×");
-        d.update(&update(25, vec![pointer(track_x(0.8), y, PointerKind::Move)]));
+        d.update(&update(25, vec![cptr(track_x(0.8), y, PointerKind::Move)]));
         assert_eq!(d.scale.readout(), "1.30×");
         let upper = x + w - 1.0;
-        let drag = d.update(&update(30, vec![pointer(upper, y, PointerKind::Move)])).unwrap();
+        let drag = d.update(&update(30, vec![cptr(upper, y, PointerKind::Move)])).unwrap();
         assert!((drag.windows.unwrap().panels[0].size_m[0] - initial * 1.6).abs() < 1e-5);
         assert!(d.update(&update(1_500_000_000, Vec::new())).is_none());
 
         let release_ns = 2_000_000_000;
         d.update(&update(
             release_ns,
-            vec![pointer(upper, y, PointerKind::Leave), pointer(-1.0, -1.0, PointerKind::Up(Button::Primary))],
+            vec![cptr(upper, y, PointerKind::Leave), cptr(-1.0, -1.0, PointerKind::Up(Button::Primary))],
         ));
         assert!(d.update(&update(release_ns + 999_999_999, Vec::new())).is_none());
         let save = d.update(&update(release_ns + 1_000_000_000, Vec::new())).unwrap();
@@ -1431,18 +1530,24 @@ mod tests {
         })
     }
 
-    /// A dashboard with its dock built and the keyboard opened from its button.
+    /// Presses and releases a rail entry.
+    fn click_rail(d: &mut Dashboard, id: &str) -> Output {
+        let [x, y, w, h] = out_rect(d, id);
+        let (x, y) = (x + w / 2.0, y + h / 2.0);
+        d.update(&ev(vec![ptr(DOCK, x, y, PointerKind::Down(Button::Primary)), ptr(DOCK, x, y, PointerKind::Up(Button::Primary))])).unwrap()
+    }
+
+    /// A dashboard with its dock built and the keyboard opened from the rail.
     fn open_keyboard() -> Dashboard {
         let (mut d, _) = Dashboard::init(&Init::default());
         let out = d.update(&ev(vec![Event::BusSignal { name: "ItemsChanged".into(), body: items_json() }])).unwrap();
-        assert!(panel_set(&out, keyboard::BUTTON).is_some(), "the button comes with the dock");
+        assert!(panel_set(&out, keyboard::BUTTON).is_none(), "no round keyboard button (concept2)");
         assert!(panel_set(&out, keyboard::KEYBOARD).is_none(), "the keyboard starts closed");
-        let (x, y) = d.kb.button_center().unwrap();
-        let out = d.update(&ev(vec![ptr(keyboard::BUTTON, x, y, PointerKind::Down(Button::Primary))])).unwrap();
+        let out = click_rail(&mut d, "rail-keyboard");
         let kb = panel_set(&out, keyboard::KEYBOARD).expect("the keyboard opens");
-        // 7.2: under the launcher, leaning back 30°.
+        // 7.2: under the window controls, leaning back 30°.
         let Placement::Anchor(p) = kb.placement else { panic!() };
-        assert!(p.pos[1] < DOCK_POS[1] - 0.1, "below the launcher: {:?}", p.pos);
+        assert!(p.pos[1] < d.controls_bottom.unwrap().0, "below the window controls: {:?}", p.pos);
         let lean = Quat::from_array(p.rot).to_euler(glam::EulerRot::XYZ).0.to_degrees();
         assert!((lean + 30.0).abs() < 0.1, "lean {lean}");
         d
@@ -1488,9 +1593,8 @@ mod tests {
         let out = d2.update(&Update::default()).unwrap();
         assert!(panel_set(&out, keyboard::KEYBOARD).is_some(), "still open after the reload");
         assert!(d2.kb.key_center(86).is_some(), "keymap kept");
-        // Closing from the button removes the panel.
-        let (x, y) = d2.kb.button_center().unwrap();
-        let out = d2.update(&ev(vec![ptr(keyboard::BUTTON, x, y, PointerKind::Down(Button::Primary))])).unwrap();
+        // Closing from the rail removes the panel.
+        let out = click_rail(&mut d2, "rail-keyboard");
         assert!(out.panels.iter().any(|p| matches!(p, PanelUpdate::Remove { id } if *id == keyboard::KEYBOARD)));
     }
 
@@ -1516,9 +1620,8 @@ mod tests {
         u.poses = Some(poses(0.3));
         assert!(d.update(&u).is_none_or(|o| at(&o).is_none()), "let go: stays");
         // Close and open again: back under the launcher.
-        let (x, y) = d.kb.button_center().unwrap();
-        d.update(&ev(vec![ptr(keyboard::BUTTON, x, y, PointerKind::Down(Button::Primary))])).unwrap();
-        let out = d.update(&ev(vec![ptr(keyboard::BUTTON, x, y, PointerKind::Down(Button::Primary))])).unwrap();
+        click_rail(&mut d, "rail-keyboard");
+        let out = click_rail(&mut d, "rail-keyboard");
         let Placement::Anchor(p) = panel_set(&out, keyboard::KEYBOARD).unwrap().placement else { panic!() };
         assert!((p.pos[0] - home[0]).abs() < 1e-4, "back at {:?}, home {home:?}, moved was {moved:?}", p.pos);
     }
@@ -1603,11 +1706,11 @@ mod tests {
         let dl = dock_display(&out).expect("menu drawn");
         assert!(dl.prims.iter().any(|p| matches!(p, Primitive::Text(_))));
         assert!(d.tip.is_none(), "the menu replaces the tooltip");
-        // Anchored above the item, in the gutter, centred on it.
+        // In the gutter left of the dock, level with the item.
         let item = out_rect(&mut d, "win:7");
         let m = menu_rect(&d);
-        assert!(m[1] + m[3] <= item[1], "above the item: {m:?} {item:?}");
-        assert!((m[0] + m[2] / 2.0 - (item[0] + item[2] / 2.0)).abs() < 1.0, "centred: {m:?} {item:?}");
+        assert!(m[0] + m[2] <= item[0], "left of the item: {m:?} {item:?}");
+        assert!((m[1] + m[3] / 2.0 - (item[1] + item[3] / 2.0)).abs() < 1.0, "level: {m:?} {item:?}");
         // Releasing the long press is not a click.
         let (x, y) = centre(item);
         let up = d.update(&at(t + 10, vec![pointer(x, y, PointerKind::Up(Button::Primary))]));
@@ -1706,9 +1809,10 @@ mod tests {
             body: items_json(),
         }]))
         .unwrap();
-        let out = d.update(&ev(vec![Event::Theme("[dims]\nlauncher.item = 90\n".into())])).unwrap();
+        let w0 = d.last_size[0];
+        let out = d.update(&ev(vec![Event::Theme("[dims]\nrail.cell = 90\n".into())])).unwrap();
         let w1 = dock_display(&out).unwrap().size[0];
-        assert!(w1 > d.last_size[0] - 1.0);
+        assert!(w1 > w0, "{w1} > {w0}");
         assert!(
             d.update(&ev(vec![Event::Theme("this is not toml [[[".into())])).is_none(),
             "bad theme: no change"

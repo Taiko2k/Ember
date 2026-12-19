@@ -2,7 +2,7 @@
 //! host is approved). A canned app list (`ListItems` JSON) and an emulation of the extension's
 //! window handling and tiling rules (DBUS.md "Tiling rules"): `ActivateItem` launches a fake
 //! window straight onto the dashboard or toggles a window, `HideAll`, `CloseWindow`,
-//! `FocusWindow`, `SetWindowMode`, `SetDashboardVisible`. It produces the same `ItemsChanged` /
+//! `FocusWindow`, `LockWindow` (main window and side slots, FEATURES 2.12), `SetDashboardVisible`. It produces the same `ItemsChanged` /
 //! `LayoutChanged` data as the extension and simulates text focus in Text Editor. The host
 //! shows a generated test texture as the stream (one coloured, numbered panel per tile).
 //! Pointer and keyboard calls are logged and kept in [`FakeBridge::input_log`].
@@ -50,12 +50,14 @@ struct Win {
 pub struct Model {
     apps: Vec<App>,
     wins: Vec<Win>,
-    /// Shown window ids, in the order they were shown (tile order).
+    /// Shown window ids in row order: the main window first (unless every tile is locked),
+    /// then the locked ones in the order they were locked.
     shown: Vec<u32>,
+    /// Tiles locked into a side slot.
+    locked: Vec<u32>,
     focused: Option<u32>,
     next_id: u32,
     view_open: bool,
-    mode: u32,
     /// As opened: physical px and scale.
     opened: (u32, u32, f64),
 }
@@ -96,7 +98,7 @@ pub fn tile(n: usize, opened: (u32, u32, f64)) -> ((f64, f64), Vec<(f64, f64, f6
 impl Model {
     fn new(opened: (u32, u32, f64)) -> Result<Self> {
         let v: Vec<Value> = serde_json::from_str(CANNED_APPS)?;
-        let mut m = Model { apps: vec![], wins: vec![], shown: vec![], focused: None, next_id: 100, view_open: true, mode: 3, opened };
+        let mut m = Model { apps: vec![], wins: vec![], shown: vec![], locked: vec![], focused: None, next_id: 100, view_open: true, opened };
         for a in v {
             m.apps.push(App {
                 app_id: a["app_id"].as_str().unwrap_or_default().into(),
@@ -145,12 +147,12 @@ impl Model {
         let tj: Vec<Value> = tiles
             .iter()
             .map(|t| {
-                json!({"id": format!("win:{}", t.id), "focused": self.focused == Some(t.id), "title": title(t.id),
+                json!({"id": format!("win:{}", t.id), "locked": self.locked.contains(&t.id), "focused": self.focused == Some(t.id), "title": title(t.id),
                        "x": t.x, "y": t.y, "width": t.w, "height": t.h, "limits": {"min": [320, 200], "max": max}})
             })
             .collect();
         let v = json!({
-            "open": true, "view_open": self.view_open, "window_mode": self.mode, "ready": true, "node_id": 0,
+            "open": true, "view_open": self.view_open, "ready": true, "node_id": 0,
             "monitor": {"connector": "Fake-0", "x": 0, "y": 0, "width": lw, "height": lh, "scale": self.opened.2},
             "desired_width_px": stream.0, "desired_height_px": stream.1,
             "focused_id": self.focused.map(|f| format!("win:{f}")),
@@ -164,18 +166,19 @@ impl Model {
         id.strip_prefix("win:").and_then(|n| n.parse().ok()).with_context(|| format!("unknown window {id}"))
     }
 
-    fn evict(&mut self) {
-        match self.mode {
-            1 => {
-                let keep = self.shown.last().copied();
-                self.shown.retain(|i| Some(*i) == keep);
-            }
-            2 if self.shown.len() > 2 => {
-                let (first, last) = (self.shown[0], *self.shown.last().unwrap());
-                self.shown = vec![first, last];
-            }
-            _ => {}
+    fn main(&self) -> Option<u32> {
+        self.shown.first().copied().filter(|w| !self.locked.contains(w))
+    }
+
+    /// `w` becomes the main window; the previous one goes back to the desktop.
+    fn make_main(&mut self, w: u32) {
+        if let Some(old) = self.main().filter(|o| *o != w) {
+            self.shown.retain(|x| *x != old);
         }
+        self.locked.retain(|x| *x != w);
+        self.shown.retain(|x| *x != w);
+        self.shown.insert(0, w);
+        self.focused = Some(w);
     }
 
     pub fn call(&mut self, method: &str, a: &[Value]) -> Result<String> {
@@ -190,35 +193,35 @@ impl Model {
                     let n = self.wins.iter().filter(|w| w.app == idx).count() + 1;
                     self.wins.push(Win { id: wid, app: idx, title: format!("{} {n}", self.apps[idx].name) });
                     if self.view_open {
-                        self.shown.push(wid);
-                        self.focused = Some(wid);
-                        self.evict();
+                        self.make_main(wid);
                     }
                 } else {
                     let w = Self::win_id(&id)?;
                     if !self.wins.iter().any(|x| x.id == w) {
                         bail!("unknown window {id}");
                     }
-                    if self.shown.contains(&w) {
+                    if self.locked.contains(&w) {
+                        self.focused = Some(w);
+                    } else if self.shown.contains(&w) {
                         self.shown.retain(|x| *x != w);
                         if self.focused == Some(w) {
                             self.focused = None;
                         }
                     } else if self.view_open {
-                        self.shown.push(w);
-                        self.focused = Some(w);
-                        self.evict();
+                        self.make_main(w);
                     }
                 }
             }
             "HideAll" => {
                 self.shown.clear();
+                self.locked.clear();
                 self.focused = None;
             }
             "CloseWindow" => {
                 if let Ok(w) = Self::win_id(&s(0)?) {
                     self.wins.retain(|x| x.id != w);
                     self.shown.retain(|x| *x != w);
+                    self.locked.retain(|x| *x != w);
                 }
             }
             "FocusWindow" => {
@@ -228,13 +231,36 @@ impl Model {
                 }
                 self.focused = Some(w);
             }
-            "SetWindowMode" => {
-                let m = a.first().and_then(|v| v.as_u64()).context("SetWindowMode: mode")? as u32;
-                if !(1..=3).contains(&m) {
-                    bail!("bad window mode {m}");
+            "LockWindow" => {
+                let w = Self::win_id(&s(0)?)?;
+                let slot = a.get(1).and_then(|v| v.as_i64()).context("LockWindow: slot")?;
+                if !self.shown.contains(&w) {
+                    bail!("window win:{w} is not on the dashboard");
                 }
-                self.mode = m;
-                self.evict();
+                match slot {
+                    -1 if !self.locked.contains(&w) => {
+                        self.shown.retain(|x| *x != w);
+                        self.shown.push(w);
+                        self.locked.push(w);
+                    }
+                    0 if self.locked.contains(&w) => {
+                        // Swap with the main window, which takes the side slot.
+                        let i = self.shown.iter().position(|x| *x == w).unwrap();
+                        self.locked.retain(|x| *x != w);
+                        match self.main() {
+                            Some(m) => {
+                                self.shown.swap(0, i);
+                                self.locked.push(m);
+                            }
+                            None => {
+                                self.shown.remove(i);
+                                self.shown.insert(0, w);
+                            }
+                        }
+                    }
+                    -1 | 0 => {}
+                    _ => bail!("bad slot {slot}"),
+                }
             }
             "SetDashboardVisible" => self.view_open = a.first().and_then(|v| v.as_bool()).context("SetDashboardVisible: bool")?,
             "TypeText" | "PressEnter" | "KeyCode" => {
@@ -454,24 +480,43 @@ mod tests {
         assert_eq!(items.len(), 6);
         assert_eq!(items[5]["kind"], "window");
         assert_eq!(items[5]["shown"], false);
-        for app in ["org.gnome.TextEditor.desktop", "org.gnome.Console.desktop", "org.gnome.Calculator.desktop"] {
-            m.call("ActivateItem", &[json!(format!("app:{app}"))]).unwrap();
-        }
+        // FEATURES 2.12: each launch replaces the main window unless it was locked first.
+        m.call("ActivateItem", &[json!("app:org.gnome.TextEditor.desktop")]).unwrap();
+        m.call("ActivateItem", &[json!("app:org.gnome.Console.desktop")]).unwrap();
+        assert_eq!(m.layout().1.len(), 1, "the new window replaced the main one");
+        let console = format!("win:{}", m.layout().1[0].id);
+        m.call("LockWindow", &[json!(console), json!(-1)]).unwrap();
+        m.call("ActivateItem", &[json!("app:org.gnome.Calculator.desktop")]).unwrap();
+        m.call("ActivateItem", &[json!("app:org.gnome.TextEditor.desktop")]).unwrap();
         let (l, tiles, stream) = m.layout();
-        assert_eq!(tiles.len(), 3);
-        assert_eq!(stream.0, 7680);
-        assert_eq!(l["focused_id"], json!(format!("win:{}", tiles[2].id)));
-        let first = format!("win:{}", tiles[0].id);
+        assert_eq!(tiles.len(), 2);
+        assert_eq!(stream.0, 4800);
+        assert_eq!(l["tiles"][1]["locked"], true);
+        assert_eq!(l["tiles"][0]["locked"], false);
+        let main = format!("win:{}", tiles[0].id);
+        assert_eq!(l["focused_id"], json!(main));
+        // A locked window's launcher item only focuses it.
+        m.call("ActivateItem", &[json!(console)]).unwrap();
+        assert_eq!(m.layout().1.len(), 2);
+        assert_eq!(m.layout().0["focused_id"], json!(console));
+        // Unlocking swaps it with the main window.
+        m.call("LockWindow", &[json!(console), json!(0)]).unwrap();
+        let (l, tiles, _) = m.layout();
+        assert_eq!(format!("win:{}", tiles[0].id), console);
+        assert_eq!(l["tiles"][1]["locked"], true);
+        m.call("LockWindow", &[json!(main), json!(0)]).unwrap();
+        let first = format!("win:{}", m.layout().1[0].id);
+        assert_eq!(first, main);
         m.call("FocusWindow", &[json!(first)]).unwrap();
         assert_eq!(m.layout().0["focused_id"], json!(first));
         m.call("ActivateItem", &[json!(first)]).unwrap();
-        assert_eq!(m.layout().1.len(), 2, "clicking a shown window hides it");
+        assert_eq!(m.layout().1.len(), 1, "clicking the main window hides it");
         assert!(m.items().iter().any(|i| i["id"] == json!(first) && i["shown"] == false));
         m.call("SetDashboardVisible", &[json!(false)]).unwrap();
         assert_eq!(m.layout().0["view_open"], false);
         assert!(m.layout().1.is_empty(), "hidden view reports no tiles");
         m.call("SetDashboardVisible", &[json!(true)]).unwrap();
-        assert_eq!(m.layout().1.len(), 2, "windows stay on the hidden dashboard");
+        assert_eq!(m.layout().1.len(), 1, "windows stay on the hidden dashboard");
         m.call("HideAll", &[]).unwrap();
         assert!(m.layout().1.is_empty());
         assert!(m.call("OpenDashboard", &[]).is_err());

@@ -505,7 +505,7 @@ fn layout_state_survives_a_serde_round_trip_across_module_reloads() {
 
 #[test]
 fn drop_preview_keeps_the_carried_window_and_adds_its_slot() {
-    use ember_layout::predict::preview_drop;
+    use ember_layout::predict::{preview_drop, DropTarget};
     let l: ExtLayout = serde_json::from_value(serde_json::json!({
         "open": true, "view_open": true, "ready": true, "window_mode": 3,
         "monitor": {"width": 1920, "height": 1080, "scale": 2}, "row_height": 1080,
@@ -513,7 +513,7 @@ fn drop_preview_keeps_the_carried_window_and_adds_its_slot() {
         "pinned": [{"id": "d", "mode": "detached", "tile": false, "x": 16, "y": 1080, "width": 800, "height": 600}]
     }))
     .unwrap();
-    let p = preview_drop(&l, [1920.0, 1080.0], "d").unwrap();
+    let p = preview_drop(&l, [1920.0, 1080.0], "d", DropTarget::Side).unwrap();
     let anchor = Anchor::at_open(Vec3::new(0.0, 0.0, 1.2), 0.0, 1.2);
     let placed = place(&p.layout, &anchor, &LayoutSettings::default(), &PinState::default(), &Wrists::default(), true);
     let of = |id: &str| placed.panels.iter().filter(|q| q.id.window == id && q.id.popup_of.is_none()).map(|q| q.id.instance).collect::<Vec<_>>();

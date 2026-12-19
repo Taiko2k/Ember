@@ -80,6 +80,43 @@ fn body(id: &str) -> Option<&'static str> {
         "icon:minimize" => {
             "<path d='M6 12h12' fill='none' stroke='#fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/>"
         }
+        // Dashboard rail (concept2): outline glyphs, 1.7 px stroke, round caps
+        "icon:home" => {
+            "<path d='M3.5 11L12 4l8.5 7M6 9.5V20h4.5v-5.5h3V20H18V9.5' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/>"
+        }
+        "icon:desktop" => {
+            "<rect x='3' y='4' width='18' height='12.5' rx='2' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/><path d='M12 16.5V20M8 20h8' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/>"
+        }
+        "icon:windows" => {
+            "<rect x='3.5' y='8.5' width='12' height='11' rx='2' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/><path d='M8.5 8.5V6.5a2 2 0 012-2h8a2 2 0 012 2v8a2 2 0 01-2 2h-3' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/>"
+        }
+        "icon:grid" => {
+            "<rect x='4' y='4' width='6.5' height='6.5' rx='1.6' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/><rect x='13.5' y='4' width='6.5' height='6.5' rx='1.6' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/><rect x='4' y='13.5' width='6.5' height='6.5' rx='1.6' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/><rect x='13.5' y='13.5' width='6.5' height='6.5' rx='1.6' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/>"
+        }
+        "icon:patchbay" => {
+            "<rect x='3' y='4' width='5.5' height='4.5' rx='1' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/><rect x='3' y='15.5' width='5.5' height='4.5' rx='1' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/><rect x='15.5' y='9.75' width='5.5' height='4.5' rx='1' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/><path d='M8.5 6.25h2.5a2 2 0 012 2v3.75h2.5M8.5 17.75h2.5a2 2 0 002-2V12' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/>"
+        }
+        "icon:activity" => {
+            "<path d='M2.5 12.5h4l2.5-6 5 12 2.5-6h5' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/>"
+        }
+        "icon:power" => {
+            "<path d='M12 3.5v8M7 6.2a7.5 7.5 0 1010 0' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/>"
+        }
+        "icon:folder" => {
+            "<path d='M3.5 7a2 2 0 012-2h4l2 2.2h7a2 2 0 012 2V17a2 2 0 01-2 2h-13a2 2 0 01-2-2z' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/>"
+        }
+        "icon:file" => {
+            "<path d='M6.5 3.5h7l4.5 4.5v11a1.5 1.5 0 01-1.5 1.5h-10A1.5 1.5 0 015 19V5a1.5 1.5 0 011.5-1.5zM13.5 3.5V8H18' fill='none' stroke='#fff' stroke-width='1.7' stroke-linejoin='round'/>"
+        }
+        "icon:headset" => {
+            "<path d='M3 9a2 2 0 012-2h14a2 2 0 012 2v6a2 2 0 01-2 2h-3.5l-2-2.5h-3l-2 2.5H5a2 2 0 01-2-2z' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/>"
+        }
+        "icon:wand" => {
+            "<circle cx='12' cy='7' r='3.5' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/><path d='M12 10.5V21' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/>"
+        }
+        "icon:tracker" => {
+            "<path d='M12 3l7.5 4.3v9.4L12 21l-7.5-4.3V7.3z' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/><circle cx='12' cy='12' r='2.5' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/>"
+        }
         // Ember symbol: a leaning flame tilted 30° so it reads as a drifting ember
         "icon:ember" => {
             "<path transform='rotate(30 12 12) translate(1.2 1.2) scale(0.9)' d='M13 1.5C13.8 5 17 7 18.6 10.4C20.6 14.8 18.2 21.8 12 21.8C6.6 21.8 4 17.6 5 13.4C5.6 10.9 7.4 9.4 7.6 7C9.6 8.4 10.4 10.6 10.2 12.6C12.8 10.6 14 6.2 13 1.5Z'/>"
@@ -94,6 +131,25 @@ pub fn builtin(id: &str) -> Option<String> {
 
 /// Rasterize to a square RGBA8 slot. The RGB channels encode linear-premultiplied values
 /// so Vulkan's sRGB decoding and texture filtering produce linear-premultiplied samples.
+/// Whether a rasterized icon is one colour (a symbolic icon, which a tint recolours) rather
+/// than a full-colour one. Checks the hue spread of the clearly visible pixels.
+pub fn is_monochrome(rgba: &[u8]) -> bool {
+    let mut spread = 0u8;
+    for p in rgba.chunks_exact(4) {
+        // Only near-opaque pixels: the channels hold sRGB-encoded premultiplied values, which
+        // exaggerate hue differences on soft edges.
+        if p[3] < 224 {
+            continue;
+        }
+        let (mx, mn) = (p[0].max(p[1]).max(p[2]), p[0].min(p[1]).min(p[2]));
+        spread = spread.max(mx - mn);
+        if spread > 40 {
+            return false;
+        }
+    }
+    true
+}
+
 pub fn rasterize(data: ImageData, px: u32) -> Option<(u32, u32, Vec<u8>)> {
     let px = px.clamp(1, 1024);
     let mut pm = tiny_skia::Pixmap::new(px, px)?;
@@ -220,5 +276,16 @@ mod tests {
             assert_eq!((w, h), (48, 48));
             assert!(px.chunks(4).any(|p| p[3] == 255), "{id} draws something");
         }
+    }
+}
+
+#[cfg(test)]
+mod mono_tests {
+    #[test]
+    fn symbolic_and_colour_icons() {
+        let grey = [[36, 31, 49, 255], [0, 0, 0, 0], [9, 2, 30, 60]].concat();
+        assert!(super::is_monochrome(&grey));
+        let colour = [[46, 52, 54, 255], [230, 60, 30, 255]].concat();
+        assert!(!super::is_monochrome(&colour));
     }
 }

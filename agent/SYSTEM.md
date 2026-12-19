@@ -30,7 +30,7 @@ Map:
 - `crates/ember-host/`: the native host. It holds the XR session, rendering, capture, input, voice, the agent bridge, the orb and hot reload.
 - `crates/ember-host/modules/dashboard/`: the dock (launcher), the window-mode switcher, the scale slider and the window layout rules. This is a wasm module.
 - `crates/ember-host/modules/agent/`: the transcript widget, your speech bubbles and the stop button. This is a wasm module.
-- `crates/ember-ui/`: the UI toolkit. Its themes are in `crates/ember-ui/themes/` (default `graphite-amber.toml`). All colours, sizes, radii and timings are theme tokens: change the tokens rather than hard-coding values.
+- `crates/ember-ui/`: the UI toolkit. Its themes are in `crates/ember-ui/themes/` (default `ember-float.toml`). All colours, sizes, radii and timings are theme tokens: change the tokens rather than hard-coding values.
 - `crates/ember-env/`: the environment (sky, aurora, stars, grid). Its look is in `env-params.toml` and its shaders are in `shaders/`.
 - `crates/ember-orb/`: your orb. Its look is in `orb-theme.toml` and its shaders are in `shaders/`.
 - `crates/ember-layout/`: window placement (flat and curved), hit tests and window states.

@@ -24,9 +24,6 @@ pub struct ExtMonitor {
 fn one() -> f32 {
     1.0
 }
-fn three() -> u32 {
-    3
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ExtLimits {
@@ -45,6 +42,9 @@ pub struct ExtTile {
     pub height: f32,
     #[serde(default)]
     pub limits: Option<ExtLimits>,
+    /// Locked into a side slot (FEATURES 2.12); the one tile that is not is the main window.
+    #[serde(default)]
+    pub locked: bool,
 }
 
 impl ExtTile {
@@ -108,8 +108,6 @@ pub struct ExtLayout {
     pub open: bool,
     #[serde(default)]
     pub view_open: bool,
-    #[serde(default = "three")]
-    pub window_mode: u32,
     #[serde(default)]
     pub ready: bool,
     #[serde(default)]
@@ -135,7 +133,6 @@ impl Default for ExtLayout {
         Self {
             open: false,
             view_open: false,
-            window_mode: 3,
             ready: false,
             node_id: None,
             monitor: None,

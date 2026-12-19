@@ -1,4 +1,4 @@
-//! Host notices: a short title and body shown on a glass panel straight ahead in the headset
+//! Host notices: a short title and body shown on a panel straight ahead in the headset
 //! (the GNOME extension is missing, a model is not installed, ...). A notice is set and cleared
 //! by key, so unrelated causes do not clear each other; the most recently set one is shown.
 //!
@@ -268,10 +268,8 @@ impl Notices {
         let ui = &mut self.ui;
         ui.clear();
         let inner = WIDTH - 2.0 * PAD;
-        let mut glass = ui.theme().glass("panel", 1.0);
-        glass.radii = ember_proto::display::Radii::all(25.0);
         let root = ui.root();
-        let panel = ui.add(root, Div::new().col().w(WIDTH).pad(PAD).gap(14.0).items(Align::FLEX_START).glass(glass));
+        let panel = ui.add(root, Div::new().col().w(WIDTH).pad(PAD).gap(14.0).items(Align::FLEX_START).surface(ui.theme(), "panel"));
         let title = ui.theme().text_style("title_small");
         let body = ui.theme().text_style("body");
         ui.label_styled(panel, &n.title, title, 0.0, true);

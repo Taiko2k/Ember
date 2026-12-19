@@ -151,6 +151,27 @@ pub fn wrist_target(origin: Vec3, dir: Vec3, grabbed: Vec3, wrists: &[(Wrist, Ve
         .map(|(w, _)| w)
 }
 
+/// Sideways move (in the row's plane) that also lifts a gripped tile out to carry it, so it can
+/// be dropped into the side slot (FEATURES 2.12a). Pulling towards the user still works too.
+pub const SLIDE_OUT: f32 = 0.12;
+
+/// Whether the gripped point moved [`SLIDE_OUT`] along the tile's plane since the grip.
+pub fn slid_out(start: Vec3, now: Vec3, normal: Vec3) -> bool {
+    let d = now - start;
+    (d - normal * d.dot(normal)).length() >= SLIDE_OUT
+}
+
+/// Gap between the last tile and the side slot (m, about 16 logical px).
+pub const SIDE_SLOT_GAP: f32 = 0.014;
+
+/// The empty side slot right of the row's rightmost tile (FEATURES 2.12a): same size and
+/// orientation, one tile width plus a gap to the right.
+pub fn side_slot_rect(rightmost: &DropRect) -> DropRect {
+    let right = rightmost.pose.rotation * Vec3::X;
+    let pos = rightmost.pose.position + right * (2.0 * rightmost.half.x + SIDE_SLOT_GAP);
+    DropRect { pose: Pose::new(pos, rightmost.pose.rotation), half: rightmost.half }
+}
+
 /// A flat rectangle of the row (a tile, or the empty main area).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DropRect {
@@ -206,6 +227,17 @@ mod tests {
 
     fn close(a: Vec3, b: Vec3) -> bool {
         a.distance(b) < 1e-4
+    }
+
+    #[test]
+    fn sliding_sideways_lifts_a_tile_and_the_side_slot_sits_right_of_the_row() {
+        let start = Vec3::new(0.0, 1.5, -1.5);
+        assert!(!slid_out(start, start + Vec3::new(0.08, 0.0, 0.05), Vec3::Z));
+        assert!(slid_out(start, start + Vec3::new(0.13, 0.0, 0.0), Vec3::Z));
+        let tile = DropRect { pose: Pose::new(Vec3::new(0.4, 1.5, -1.5), Quat::IDENTITY), half: Vec2::new(0.4, 0.25) };
+        let side = side_slot_rect(&tile);
+        assert!(close(side.pose.position, Vec3::new(0.4 + 0.8 + SIDE_SLOT_GAP, 1.5, -1.5)));
+        assert_eq!(side.half, tile.half);
     }
 
     #[test]

@@ -264,7 +264,7 @@ impl Bridge {
             "CloseWindow" | "FocusWindow" | "TypeText" => unit(p.call_method(method, &(s(0)?,))),
             "SetPin" => unit(p.call_method(method, &(s(0)?, s(1)?))),
             "ResizeWindow" => unit(p.call_method(method, &(s(0)?, n(1)? as i32, n(2)? as i32))),
-            "SetWindowMode" => unit(p.call_method(method, &(n(0)? as u32,))),
+            "LockWindow" => unit(p.call_method(method, &(s(0)?, n(1)? as i32))),
             "HideAll" | "PressEnter" => unit(p.call_method(method, &())),
             // The VR keyboard: evdev key code, pressed (DBUS.md; the extension checks focus).
             "KeyCode" => {

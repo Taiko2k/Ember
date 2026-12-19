@@ -2,11 +2,14 @@
 //! geometry and thresholds are in `ember_layout::grab`.
 //!
 //! * Grip a dashboard tile: nothing happens until the gripped point is pulled
-//!   [`grab::DETACH_PULL`] out of the row towards the user; then the window detaches
-//!   (`SetPin(id, "detached")`) and follows the laser.
-//! * Grip a detached window: it follows the laser. Released over the row it re-attaches
-//!   (`SetPin(id, "")`, the extension adds it at the row's end); released near the other hand's
-//!   wrist it docks there (`SetPin(id, "left" | "right")`); anywhere else it stays where it is.
+//!   [`grab::DETACH_PULL`] out of the row towards the user, or slid [`grab::SLIDE_OUT`]
+//!   sideways; then the window detaches (`SetPin(id, "detached")`) and follows the laser.
+//! * Grip a detached window: it follows the laser. While it is carried an empty side slot
+//!   waits right of the row (FEATURES 2.12a). Released over the side slot it is locked there
+//!   (`LockWindow(id, -1)`); over the rest of the row it becomes the main window
+//!   (`LockWindow(id, 0)`; a window that was locked swaps with the main one); released near
+//!   the other hand's wrist it docks there (`SetPin(id, "left" | "right")`); anywhere else it
+//!   stays where it is.
 //! * Grip a wrist-docked copy: it undocks into a detached window under the laser.
 //!
 //! The module places detached windows relative to the anchor at a default spot; the host keeps
@@ -16,6 +19,7 @@ use std::collections::HashMap;
 
 use ember_layout::geom::{Pose, Ray};
 use ember_layout::grab::{self, DropRect, RowDrop};
+pub use ember_layout::predict::DropTarget;
 use ember_layout::Wrist;
 use ember_proto::windows::WindowInstance;
 use glam::{Quat, Vec2, Vec3};
@@ -27,6 +31,8 @@ use super::placement::WinPanel;
 pub enum Action {
     /// `SetPin(window, mode)` on the extension ("" = back into the row).
     SetPin { window: String, mode: &'static str },
+    /// `LockWindow(window, slot)`: -1 = lock into the side slot, 0 = make it the main window.
+    Lock { window: String, slot: i32 },
     /// A light pulse on this hand: the drop target under the gripped window changed.
     Hover(usize),
     /// A firmer pulse: the window detached / was dropped somewhere.
@@ -53,6 +59,10 @@ struct Grab {
     wrist: Option<Wrist>,
     /// Pitch about the window's horizontal axis (radians, + = top towards the viewer).
     tilt: f32,
+    /// What a release over the row would do: the main slot or the side slot.
+    target: DropTarget,
+    /// The side slot's rect, frozen while it is the target (its preview moves the row).
+    side: Option<DropRect>,
 }
 
 /// What the gestures need of the frame.
@@ -95,10 +105,19 @@ impl WindowGrab {
         self.grabs[hand].is_some()
     }
 
-    /// The window a hand carries over the row (not over a wrist): a release would re-attach it, so
-    /// the layout preview (FEATURES 2.25) shows where it would go.
-    pub fn drop_preview(&self) -> Option<&str> {
-        self.grabs.iter().flatten().find(|g| g.phase == Phase::Moving && g.drop.over && g.wrist.is_none()).map(|g| g.window.as_str())
+    /// The window a hand carries over the row (not over a wrist) and where a release would put it,
+    /// so the layout preview (FEATURES 2.25) shows it.
+    pub fn drop_preview(&self) -> Option<(&str, DropTarget)> {
+        self.grabs
+            .iter()
+            .flatten()
+            .find(|g| g.phase == Phase::Moving && g.drop.over && g.wrist.is_none())
+            .map(|g| (g.window.as_str(), g.target))
+    }
+
+    /// The empty side slot to outline while a window is carried (FEATURES 2.12a), if any.
+    pub fn side_slot(&self) -> Option<DropRect> {
+        self.grabs.iter().flatten().find(|g| g.phase == Phase::Moving).and_then(|g| g.side)
     }
 
     /// True while `hand` carries a window (past the pull threshold).
@@ -132,6 +151,8 @@ impl WindowGrab {
             drop: RowDrop::default(),
             wrist: None,
             tilt: self.tilts.get(&panel.window).copied().unwrap_or(0.0),
+            target: DropTarget::Main,
+            side: None,
         });
         (true, out)
     }
@@ -158,10 +179,10 @@ impl WindowGrab {
             let Some((origin, dir)) = f.rays[hand] else { continue };
             let point = grab::laser_point(origin, dir, g.reach);
             if let Phase::Pulling { start, normal } = g.phase {
-                if !grab::pulled_out(start, point, normal) {
+                if !grab::pulled_out(start, point, normal) && !grab::slid_out(start, point, normal) {
                     continue;
                 }
-                log::info!("[window-grab] {} pulled out of the row: detach", g.window);
+                log::info!("[window-grab] {} pulled or slid out of the row: detach", g.window);
                 g.phase = Phase::Moving;
                 out.push(Action::SetPin { window: g.window.clone(), mode: "detached" });
                 out.push(Action::Click(hand));
@@ -194,9 +215,32 @@ impl WindowGrab {
                     row.push(grab::main_area_rect(Pose::new(ap, ar), EMPTY_ROW_SIZE));
                 }
             }
+            // The side slot: right of the rightmost tile (none while the row is empty). It stays
+            // put while it is the target, because its preview slides the row.
+            if g.target != DropTarget::Side || g.side.is_none() {
+                let right_of = |p: &&WinPanel| {
+                    let r = Pose::new(p.pos, p.rot);
+                    (r.rotation * Vec3::X).dot(p.pos)
+                };
+                g.side = f
+                    .panels
+                    .iter()
+                    .filter(|p| p.instance == WindowInstance::Tile && p.popup_of.is_none() && p.window != g.window)
+                    .max_by(|a, b| right_of(a).total_cmp(&right_of(b)))
+                    .map(|p| grab::side_slot_rect(&DropRect { pose: Pose::new(p.pos, p.rot), half: Vec2::new(p.size.0, p.size.1) * 0.5 }));
+            }
+            let ray = Ray::new(origin, dir);
+            let side_t = g.side.as_ref().and_then(|s| grab::row_hit(&ray, std::slice::from_ref(s)));
+            let main_t = grab::row_hit(&ray, &row);
             let was_over = g.drop.over;
-            let over = g.drop.update(grab::row_hit(&Ray::new(origin, dir), &row), g.reach) && wrist.is_none();
-            if wrist != g.wrist && wrist.is_some() || (over && !was_over) {
+            let was_target = g.target;
+            let over = g.drop.update(side_t.or(main_t), g.reach) && wrist.is_none();
+            if side_t.is_some() {
+                g.target = DropTarget::Side;
+            } else if main_t.is_some() {
+                g.target = DropTarget::Main;
+            }
+            if wrist != g.wrist && wrist.is_some() || (over && (!was_over || g.target != was_target)) {
                 out.push(Action::Hover(hand));
             }
             g.wrist = wrist;
@@ -244,10 +288,11 @@ impl WindowGrab {
             out.push(Action::SetPin { window: g.window, mode: pin_mode(w) });
             out.push(Action::Click(hand));
         } else if g.drop.over {
-            log::info!("[window-grab] {} dropped over the row: re-attach", g.window);
+            let slot = if g.target == DropTarget::Side { -1 } else { 0 };
+            log::info!("[window-grab] {} dropped on the {:?} slot", g.window, g.target);
             self.poses.remove(&g.window);
             self.tilts.remove(&g.window);
-            out.push(Action::SetPin { window: g.window, mode: "" });
+            out.push(Action::Lock { window: g.window, slot });
             out.push(Action::Click(hand));
         } else {
             log::info!("[window-grab] {} left detached where it is", g.window);
@@ -346,7 +391,26 @@ mod tests {
         // Over tile b: hover cue, release re-attaches.
         let acts = g.update(frame(&mut panels, 0, origin, Vec3::new(0.0, 1.68, -1.55) - origin, [None, None]));
         assert_eq!(acts, vec![Action::Hover(0)]);
-        assert_eq!(g.release(0)[0], Action::SetPin { window: "a".into(), mode: "" });
+        assert_eq!(g.drop_preview(), Some(("a", DropTarget::Main)));
+        assert_eq!(g.release(0)[0], Action::Lock { window: "a".into(), slot: 0 });
+    }
+
+    #[test]
+    fn sliding_a_tile_sideways_lifts_it_and_the_side_slot_locks_it() {
+        let (mut g, mut panels, origin) = grip_tile();
+        // Slide 15 cm to the right in the row's plane: it detaches.
+        let to = panels[0].pos + Vec3::new(0.15, 0.0, 0.0);
+        let acts = g.update(frame(&mut panels, 1, origin, to - origin, [None, None]));
+        assert_eq!(acts[0], Action::SetPin { window: "a".into(), mode: "detached" });
+        // The side slot waits right of tile b (the only other tile).
+        let side = g.side_slot().expect("a side slot while carrying");
+        assert!(side.pose.position.x > panels[1].pos.x + 0.8, "{}", side.pose.position);
+        // Leave the row, then aim at the side slot: it becomes the target.
+        g.update(frame(&mut panels, 1, origin, Vec3::new(0.0, 3.0, -1.0), [None, None]));
+        let acts = g.update(frame(&mut panels, 1, origin, side.pose.position - origin, [None, None]));
+        assert_eq!(acts, vec![Action::Hover(1)]);
+        assert_eq!(g.drop_preview(), Some(("a", DropTarget::Side)));
+        assert_eq!(g.release(1)[0], Action::Lock { window: "a".into(), slot: -1 });
     }
 
     #[test]

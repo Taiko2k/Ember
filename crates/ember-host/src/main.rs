@@ -15,6 +15,7 @@ mod keymap;
 mod logging;
 mod modules;
 mod orb;
+mod pages;
 mod panels;
 mod screenshot;
 mod sound;

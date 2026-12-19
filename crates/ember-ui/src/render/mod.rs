@@ -21,6 +21,8 @@ pub const TARGET_FORMAT: vk::Format = vk::Format::R8G8B8A8_SRGB;
 const STRIDE: usize = 16; // vec4s per instance
 const MAX_INSTANCES: usize = 16384;
 const MAX_CLIPS: usize = 4096;
+/// Opacity of a full-colour icon drawn where a symbolic one was asked for.
+pub const COLOUR_ICON_DIM: f32 = 0.85;
 const CLIP_STRIDE: usize = 3;
 const STAGING_BYTES: usize = 16 << 20;
 const ATLAS_SIZE: u32 = 2048;
@@ -148,6 +150,8 @@ struct EnvSlot {
 #[derive(Clone, Copy)]
 struct Slot {
     uv: [f32; 4],
+    /// One colour (symbolic): a tint recolours it; otherwise a tint only dims it.
+    mono: bool,
     w: f32,
     h: f32,
     left: f32,
@@ -990,6 +994,7 @@ impl Renderer {
         let s = ATLAS_SIZE as f32;
         self.uploads.push(Upload { x, y, w, h, data });
         Some(Slot {
+            mono: true,
             uv: [
                 x as f32 / s,
                 y as f32 / s,
@@ -1060,7 +1065,10 @@ impl Renderer {
             .or_else(|| icons::builtin(id).map(|s| ImageData::Svg(s.into_bytes())));
         let slot = data
             .and_then(|d| icons::rasterize(d, px))
-            .and_then(|(w, h, rgba)| self.place(w, h, rgba));
+            .and_then(|(w, h, rgba)| {
+                let mono = icons::is_monochrome(&rgba);
+                self.place(w, h, rgba).map(|s| Slot { mono, ..s })
+            });
         self.icons.insert(key, slot);
         slot
     }
@@ -1558,9 +1566,18 @@ impl Renderer {
                     i.0[0..4].copy_from_slice(&[x0, y0, x0 + slot.w, y0 + slot.h]);
                     i.set_box([x0, y0, slot.w, slot.h], [0.0; 4]);
                     i.set_clip(clip_id);
-                    if let Some(t) = img.tint {
-                        i.0[3 * 4 + 1] = 1.0;
-                        i.set4(8, lin(t));
+                    match img.tint {
+                        Some(t) if slot.mono => {
+                            i.0[3 * 4 + 1] = 1.0;
+                            i.set4(8, lin(t));
+                        }
+                        // A full-colour icon asked for as a symbolic one (an app without a
+                        // `-symbolic` icon): its own colours, slightly dimmed.
+                        Some(t) => {
+                            i.0[3 * 4 + 1] = 2.0;
+                            i.set4(8, [0.0, 0.0, 0.0, COLOUR_ICON_DIM * t.a()]);
+                        }
+                        None => {}
                     }
                     i.set4(13, slot.uv);
                     out.push(i);

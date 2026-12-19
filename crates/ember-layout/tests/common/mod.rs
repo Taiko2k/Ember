@@ -15,6 +15,7 @@ pub fn tile(id: &str, x: f32, w: f32, h: f32) -> ExtTile {
         width: w,
         height: h,
         limits: Some(ExtLimits { min: [360.0, 200.0], max: [2400.0, 1512.0] }),
+        locked: false,
     }
 }
 
@@ -32,7 +33,6 @@ pub fn layout_n(n: usize) -> ExtLayout {
         open: true,
         view_open: true,
         ready: true,
-        window_mode: 3,
         node_id: Some(57),
         monitor: Some(monitor()),
         desired_width_px: Some(base_phys as u32),

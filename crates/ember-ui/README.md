@@ -6,8 +6,10 @@ from application state and keep widget IDs for local updates. Use `Ui::advance_m
 before an update to animate hover and press fills. Its return value indicates whether the
 transition needs another frame.
 
-Graphite & Amber is built in. Frosted Light changes the palette, typography, spacing,
-silhouettes, elevation, and glass lighting. `Ui::reload_theme(toml)` validates a fresh
+Ember Float is built in: flat slate sheets (`Div::surface`, `sheet.*` tokens) with soft
+shadows, and glass kept as an opt-in material (`[glass.clear]` for the keyboard and menus).
+Frosted Light changes the palette, typography, spacing, silhouettes, elevation, and glass
+lighting. `Ui::reload_theme(toml)` validates a fresh
 override over the built-in defaults. On a successful change it clears the widget tree so
 the module can rebuild it from its application state. An invalid edit leaves the live
 theme and tree intact. The theme can set font families from the shared font table.

@@ -161,26 +161,6 @@ fn scale_sliders() {
 }
 
 #[test]
-fn window_modes() {
-    assert_eq!(WindowMode::from_u32(1), Some(WindowMode::Single));
-    assert_eq!(WindowMode::from_u32(4), None);
-    assert_eq!(WindowMode::Split.max_tiles(), Some(2));
-    assert_eq!(WindowMode::Multiple.max_tiles(), None);
-    let mut s = ModeSwitcher::default();
-    assert_eq!(s.highlighted(), WindowMode::Multiple);
-    assert_eq!(s.click(WindowMode::Multiple), None);
-    assert_eq!(s.click(WindowMode::Single), Some(1));
-    assert_eq!(s.highlighted(), WindowMode::Multiple); // not until confirmed
-    s.on_layout(3);
-    assert_eq!(s.requested, Some(WindowMode::Single));
-    s.on_layout(1);
-    assert_eq!(s.highlighted(), WindowMode::Single);
-    assert_eq!(s.requested, None);
-    s.reset();
-    assert_eq!(s.highlighted(), WindowMode::Multiple);
-}
-
-#[test]
 fn distance_stick() {
     approx(stick_deflection(0.1), 0.0);
     approx(stick_deflection(-0.2), 0.0);

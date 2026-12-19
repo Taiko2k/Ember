@@ -376,6 +376,10 @@ fn run_inner(
     };
     // Running VR games for the dashboard's games sub-dock (own libmonado connection, own thread).
     let mut games = (xrc.is_some() && !args.direct).then(crate::games::Games::start);
+    // Device batteries for the dashboard's status row (concept2), read through libmonado.
+    let batteries = (xrc.is_some() && !args.direct).then(crate::input::monado::Batteries::start);
+    // Data for the dashboard's pages (apps, patch bay, system monitor, files).
+    let mut pages = crate::pages::Pages::default();
     // Voice models load on voice's worker thread; the agent process starts on the first request.
     // In-headset download of missing speech models (offer on a dictate press, progress, reload).
     let mut model_flow = {
@@ -429,6 +433,8 @@ fn run_inner(
     let mut frame_no: u64 = 0;
     let mut anchor: Option<(Vec3, Quat)> = None;
     let mut place_pending = true;
+    // The grab bar's swing of the whole dashboard (`anchor.grab` / `anchor.release`).
+    let mut swing: Option<crate::input::swing::Swing> = None;
     let mut px_per_tan: Option<f32> = None;
     let mut has_content = false;
     let mut active_hand = 1usize;
@@ -890,6 +896,7 @@ fn run_inner(
                     let _ = l.set_dashboard_visible(visible);
                 });
             }
+            swing = None;
             if visible {
                 place_pending = true;
             } else {
@@ -919,6 +926,12 @@ fn run_inner(
                 anchor = Some((p, r));
                 place_pending = false;
                 log::info!("anchor placed at ({:.2}, {:.2}, {:.2})", p.x, p.y, p.z);
+            }
+        }
+        if let Some(s) = swing {
+            match (head, hands[s.hand].aim) {
+                (Some((hp, _)), Some(a)) => anchor = Some(s.update(hp, to_quat(a.orientation) * Vec3::NEG_Z)),
+                _ => swing = None,
             }
         }
 
@@ -998,7 +1011,24 @@ fn run_inner(
             }
         }
         // Dragging a detached window over the row previews the layout; leaving it restores it.
-        stage.set_preview(win_grab.drop_preview());
+        let drop_preview = win_grab.drop_preview();
+        stage.set_preview(drop_preview);
+        // The empty side slot (FEATURES 2.12a) while a window is carried, unless the preview
+        // already shows the window in it. Outlined like an insertion slot, drawn below.
+        let side_panel = win_grab
+            .side_slot()
+            .filter(|_| !matches!(drop_preview, Some((_, window_grab::DropTarget::Side))))
+            .and_then(|r| {
+                let mut p = win_panels.iter().find(|p| p.popup_of.is_none())?.clone();
+                p.key = SIDE_SLOT_KEY.into();
+                p.window = String::new();
+                p.pos = r.pose.position;
+                p.rot = r.pose.rotation;
+                p.size = (r.half.x * 2.0, r.half.y * 2.0);
+                p.curve_radius = 0.0;
+                p.interactive = false;
+                Some(p)
+            });
         let win_curved = win_layout.curved || win_panels.iter().any(|p| p.curve_radius > 0.0);
         if let Some(l) = &link {
             // Window opens/closes for the context's recent interactions.
@@ -1032,6 +1062,9 @@ fn run_inner(
             // The incoming slot of a drop preview: insertion (empty slot) or replacement (FEATURES 2.23).
             if let Some((key, replaces)) = stage.preview() {
                 borders.show(&key, if replaces { BorderStyle::Replacement } else { BorderStyle::Insertion }, 1.0);
+            }
+            if side_panel.is_some() {
+                borders.show(SIDE_SLOT_KEY, BorderStyle::Insertion, 0.6);
             }
         }
 
@@ -1989,10 +2022,36 @@ fn run_inner(
                             // A host call needs the capability named before its dot (`agent.stop`: "agent").
                             CommandKind::Host { name, .. } if !modules.granted(module, &host_capability(name)) => CommandResult::Denied(host_capability(name)),
                             CommandKind::Host { name, args_json } => {
-                                let r = if name == "audio.watch_devices" {
+                                let r = if crate::pages::Pages::handles(name) {
+                                    pages.call(name, args_json)
+                                } else if name == "audio.watch_devices" {
                                     audio.call(name, args_json)
                                 } else if name.starts_with("audio.") {
                                     volume.call(name, args_json)
+                                } else if name == "anchor.grab" {
+                                    let hand = if args_json.contains("left") { 0 } else { 1 };
+                                    match (head, hands[hand].aim, anchor) {
+                                        (Some((hp, _)), Some(a), Some((ap, _))) => {
+                                            swing = Some(crate::input::swing::Swing::start(hand, to_quat(a.orientation) * Vec3::NEG_Z, hp, ap));
+                                            Ok(String::new())
+                                        }
+                                        _ => Err("no head, aim or anchor".to_string()),
+                                    }
+                                } else if name == "anchor.release" {
+                                    swing = None;
+                                    Ok(String::new())
+                                } else if name == "system.quit" {
+                                    // The rail's Power entry, confirmed by a second press.
+                                    log::info!("quit requested from the dashboard");
+                                    QUIT.store(true, Ordering::SeqCst);
+                                    Ok(String::new())
+                                } else if name == "system.batteries" {
+                                    match &batteries {
+                                        Some(b) => Ok(serde_json::to_string(&b.latest()).unwrap_or_default()),
+                                        // Canned values with the fake bridge, so the status row can be checked headless.
+                                        None if args.fake_bridge => Ok(r#"[{"role":"head","percent":68,"charging":false},{"role":"left","percent":90,"charging":false},{"role":"right","percent":14,"charging":false},{"role":"tracker","percent":52,"charging":false}]"#.into()),
+                                        None => Ok("[]".into()),
+                                    }
                                 } else if name == "games.quit" {
                                     games.as_ref().ok_or_else(|| "no games watcher in this mode".to_string()).and_then(|g| g.quit(args_json))
                                 } else {
@@ -2316,6 +2375,9 @@ fn run_inner(
                 if visible {
                     windows.occluders(shown_panels, &mut scene.occluders);
                     borders.draw(shown_panels, &mut scene.borders);
+                    if let Some(p) = &side_panel {
+                        borders.draw(std::slice::from_ref(p), &mut scene.borders);
+                    }
                     buttons.draw(shown_panels, &mut scene.buttons);
                     mpanels.occluders(&mut scene.occluders, OCCLUDER_BEHIND);
                 }
@@ -3140,6 +3202,9 @@ fn send_bridge(cmd_tx: Option<&mpsc::Sender<CommandReq>>, stage: &mut Stage, now
 
 /// Carries out what the window grip gestures ask for: `SetPin` on the extension (in order, on
 /// the command worker; the result goes nowhere) and haptic cues.
+/// Border key of the empty side slot shown while a window is carried (not a window's panel).
+const SIDE_SLOT_KEY: &str = "side-slot|";
+
 fn window_grab_actions(acts: Vec<window_grab::Action>, cmd_tx: Option<&mpsc::Sender<CommandReq>>, haptics: &mut Haptics, stage: &mut Stage, now: f64) {
     for a in acts {
         match a {
@@ -3152,6 +3217,10 @@ fn window_grab_actions(acts: Vec<window_grab::Action>, cmd_tx: Option<&mpsc::Sen
                 }
                 None => log::warn!("[window-grab] no GNOME extension: cannot pin {window} ({mode:?})"),
             },
+            window_grab::Action::Lock { window, slot } => {
+                let args_json = serde_json::json!([window, slot]).to_string();
+                send_bridge(cmd_tx, stage, now, "LockWindow", &args_json);
+            }
             window_grab::Action::Hover(h) => haptics.pulse(h, Haptic::Hover),
             window_grab::Action::Click(h) => haptics.pulse(h, Haptic::Click),
         }
