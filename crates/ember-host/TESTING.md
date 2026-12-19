@@ -36,7 +36,7 @@ From now on Envision can start it: enable "Ember (host)" in the plugin list.
 ## 2. The dock looks like the reference
 
 Put the headset on. Below the (empty) window area, about 35 cm in front of the anchor and
-47 cm lower: the smoked island (`CONCEPT/design/launcher-smoked-island-ref.png`).
+47 cm lower: the smoked island (`CONCEPT/old/launcher-smoked-island-ref.png`).
 
 - [ ] Favorite apps with their real icons; apps without an icon show their initial on a tile.
 - [ ] A separator, the Ember flame, the clock (24 h, local time).
