@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Build ember-host, emberctl and both WASM modules into target/host (run from anywhere).
 # Speech backend: ROCm/HIP when ROCm is installed, else Vulkan. Override with
-# EMBER_VOICE_BACKEND=hip|vulkan|cpu. Extra arguments go to the host `cargo build`.
+# EMBER_VOICE_BACKEND=hip|vulkan|cpu. SteamVR (OpenVR) support is built in; --no-openvr leaves it
+# out (Monado only). Extra arguments go to the host `cargo build`.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -17,7 +18,7 @@ fi
 case "$backend" in
   hip)
     [ -d /opt/rocm/bin ] && export PATH="/opt/rocm/bin:$PATH"
-    flags=()
+    features=(voice-hip)
     ;;
   vulkan)
     missing=()
@@ -32,10 +33,10 @@ case "$backend" in
       echo "Install them, or build CPU-only (slow dictation) with EMBER_VOICE_BACKEND=cpu." >&2
       exit 1
     fi
-    flags=(--no-default-features --features voice-vulkan)
+    features=(voice-vulkan)
     ;;
   cpu)
-    flags=(--no-default-features)
+    features=()
     ;;
   *)
     echo "build-host: EMBER_VOICE_BACKEND must be hip, vulkan or cpu (got '$backend')" >&2
@@ -44,15 +45,21 @@ case "$backend" in
 esac
 
 extra=()
+openvr=1
 for arg in "$@"; do
-  if [[ "$arg" == --openvr ]]; then
-    flags+=(--features openvr)
-  else
-    extra+=("$arg")
-  fi
+  case "$arg" in
+    --no-openvr) openvr=0 ;;
+    --openvr) ;; # the default now; kept so older instructions still work
+    *) extra+=("$arg") ;;
+  esac
 done
+[ "$openvr" = 1 ] && features+=(openvr)
+flags=(--no-default-features)
+if [ ${#features[@]} -gt 0 ]; then
+  flags+=(--features "$(IFS=,; echo "${features[*]}")")
+fi
 
-echo "build-host: speech backend = $backend"
+echo "build-host: speech backend = $backend, OpenVR $([ "$openvr" = 1 ] && echo on || echo off)"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target/host}"
 cargo build --release -p ember-host "${flags[@]}" "${extra[@]}"
 for m in dashboard agent; do

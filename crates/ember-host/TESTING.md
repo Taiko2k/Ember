@@ -170,7 +170,7 @@ read `lasers[1].widget` in `emberctl context` while moving the aim.
 ## SteamVR headset checks
 
 These checks need a headset and an already running SteamVR session. Build from
-the repository root with `tools/build-host.sh --openvr`. For the first pass use
+the repository root with `tools/build-host.sh`. For the first pass use
 `target/host/release/ember-host --runtime openvr --fake-bridge`. Repeat with the
 real GNOME extension by omitting `--fake-bridge`.
 
@@ -185,5 +185,5 @@ real GNOME extension by omitting `--fake-bridge`.
 - [ ] With both runtimes available, confirm auto prefers Monado. With `--runtime openxr`, repeat the Monado checks above, including Home and OverGame transitions, system toggle, lasers, haptics, play-space grab, games and input blocking.
 
 The independent Vulkan check needs a Vulkan 1.3 device and no headset. Run
-`cargo test -p ember-host --features openvr vulkan_transfer_and_layer_order -- --ignored`
+`cargo test -p ember-host vulkan_transfer_and_layer_order -- --ignored`
 with the Khronos validation layer installed.

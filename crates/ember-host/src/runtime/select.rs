@@ -41,7 +41,7 @@ fn decide(f: Facts) -> Result<RuntimeKind> {
         _ => {}
     }
     if !f.feature_openvr {
-        bail!("built without the openvr feature");
+        bail!("built without SteamVR support (--no-openvr); rebuild with tools/build-host.sh");
     }
     if !f.vrserver_running {
         bail!("SteamVR is not running; start it first");

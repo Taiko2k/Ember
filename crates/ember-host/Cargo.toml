@@ -16,7 +16,8 @@ path = "src/bin/emberctl.rs"
 
 [features]
 openvr = ["dep:ember-openvr-sys", "dep:ab_glyph"]
-default = ["voice-hip"]
+# SteamVR support through OpenVR overlays; libopenvr_api.so is loaded only when SteamVR is picked.
+default = ["voice-hip", "openvr"]
 # Speech backend (whisper.cpp). Enable at most one; neither = CPU-only dictation.
 voice-hip = ["ember-voice/hip"]
 voice-vulkan = ["ember-voice/vulkan"]

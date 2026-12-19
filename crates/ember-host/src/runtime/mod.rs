@@ -73,7 +73,7 @@ impl Runtime {
                 Ok((vk, Self::OpenVr(Box::new(x))))
             }
             #[cfg(not(feature = "openvr"))]
-            RuntimeKind::OpenVr => anyhow::bail!("built without the openvr feature"),
+            RuntimeKind::OpenVr => anyhow::bail!("built without SteamVR support (--no-openvr); rebuild with tools/build-host.sh"),
         }
     }
     pub fn kind(&self) -> RuntimeKind {

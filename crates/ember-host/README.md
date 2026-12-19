@@ -12,11 +12,12 @@ Design: `CONCEPT/PLAN.md` (3, 4, 6.3 to 6.6, 9, 12), `CONCEPT/FEATURES.md` (2, 3
 Build from the repository root. With SteamVR already running under the same user, run
 
 ```sh
-tools/build-host.sh --openvr
-target/host/release/ember-host --runtime openvr
+tools/build-host.sh
+target/host/release/ember-host
 ```
 
-The feature is optional. `--runtime auto` prefers a Monado socket, then a running
+OpenVR support is built in by default (`tools/build-host.sh --no-openvr` leaves it out);
+`libopenvr_api.so` is loaded only when SteamVR is picked. `--runtime auto` prefers a Monado socket, then a running
 SteamVR server, and otherwise waits for OpenXR. Use `--runtime openxr` to force
 OpenXR. The flag overrides `EMBER_RUNTIME`. Headless mode skips both runtimes.
 Set `EMBER_OPENVR_LIB` if the system loader and standard Steam directories

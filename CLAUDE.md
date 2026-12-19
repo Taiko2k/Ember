@@ -13,7 +13,7 @@ The GNOME extension in `gnome-extension/` is the user's own code and may be used
 - `crates/` — the real app (from phase 1)
 
 ## Testing
-Monado is the only target runtime. Never stop or restart a monado-service you did not start.
+Monado is the primary runtime. SteamVR is also supported, through OpenVR overlays (built in by default; the host picks whichever runtime is running, Monado first). Never start, stop or restart a monado-service or SteamVR you did not start.
 
 ## Privacy: nothing personal in the project folder
 The project folder is meant to be shared. Never write private information into it: no personal data, window titles, transcripts, conversation content, screenshots or eye captures, logs, tokens, and no absolute paths to the user's home directory or files (use paths relative to the repository, or `$HOME`/XDG variables in code and docs).
