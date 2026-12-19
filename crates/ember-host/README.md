@@ -7,6 +7,48 @@ full pointer input on windows and module panels. It also offers a local dev cont
 Design: `CONCEPT/PLAN.md` (3, 4, 6.3 to 6.6, 9, 12), `CONCEPT/FEATURES.md` (2, 3) and
 `CONCEPT/DBUS.md`. Headset checks: [TESTING.md](TESTING.md).
 
+## SteamVR (OpenVR overlay)
+
+Build from the repository root. With SteamVR already running under the same user, run
+
+```sh
+tools/build-host.sh --openvr
+target/host/release/ember-host --runtime openvr
+```
+
+The feature is optional. `--runtime auto` prefers a Monado socket, then a running
+SteamVR server, and otherwise waits for OpenXR. Use `--runtime openxr` to force
+OpenXR. The flag overrides `EMBER_RUNTIME`. Headless mode skips both runtimes.
+Set `EMBER_OPENVR_LIB` if the system loader and standard Steam directories
+cannot find `libopenvr_api.so`. The client needs the interfaces listed in the
+[checked-in bindings](../ember-openvr-sys/README.md).
+
+Ember starts hidden on SteamVR. Select its dashboard tab and dismiss the SteamVR
+dashboard, press Enter in the host terminal, or run `target/host/release/emberctl toggle`.
+The system button stays with SteamVR. Rebind **Toggle Ember** in SteamVR Input
+if the default is unsuitable. A short press toggles Ember. Holding for 0.8 seconds
+takes a screenshot when the shortcut is enabled and Ember is visible.
+
+| Controller | Left-hand toggle |
+| --- | --- |
+| Index | Thumbstick click |
+| Touch | Menu |
+| Vive wand | Application menu |
+| Windows Mixed Reality | Menu |
+
+Registration lasts for this session. Ember writes the application manifest,
+actions and default bindings under `$XDG_DATA_HOME/ember/openvr/` (default
+`$HOME/.local/share/ember/openvr/`). It leaves SteamVR autostart unchanged.
+The game input block uses action-set priority for shared controls. Valve's SDK
+requires **Experimental overlay input overrides** under SteamVR Developer settings
+for this to take effect. Ember leaves that setting alone.
+
+SteamVR supplies the background. Ember uses neutral glass lighting and skips its
+sky, floor, play-space movement and orb. Each panel has its own overlay.
+Lasers and rings draw over other panels. Projection-only window borders and
+button graphics are absent. Eye captures show Ember's local composition and
+exclude the game and SteamVR dashboard. See the [headset checklist](TESTING.md#steamvr-headset-checks).
+
 ## Architecture
 
 ```

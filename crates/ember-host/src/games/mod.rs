@@ -1,6 +1,6 @@
 //! Running VR games for the dashboard's games sub-dock (TODO "Running VR games in a sub-dock").
 //!
-//! A poller thread lists Monado's clients once a second through its own read-only libmonado
+//! A poller receives SteamVR scene updates or lists Monado's clients through its own libmonado
 //! connection ([`MonadoClients`]), keeps the active non-overlay sessions (not Ember, not
 //! libmonado connections), finds the process that owns each one ([`matching`]), and the Steam
 //! game behind it ([`steam`]: name, icon). The result goes to modules as the `Games` bus signal:
@@ -12,8 +12,10 @@
 //!
 //! `quit` is true only for a reliable match (the owning process is known and is a Steam game).
 //! The `games.quit {"id": 7}` host call then sends SIGTERM to that process (never Steam itself),
-//! after checking that it is still the same process. Modules never see or send process ids.
+//! after checking that it is still the same process. SteamVR uses the scene pid as session id.
 
+mod source;
+pub use source::{SessionSource, SourceSession};
 pub mod matching;
 pub mod procs;
 pub mod steam;
@@ -42,7 +44,7 @@ const RECONNECT_MAX: Duration = Duration::from_secs(60);
 /// One running game, as the dashboard module gets it.
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct GameSession {
-    /// The Monado client id (stable while the client is connected).
+    /// The Monado client id or SteamVR scene pid.
     pub id: u32,
     /// The Steam game's name, else the OpenXR application name.
     pub name: String,
@@ -89,19 +91,29 @@ pub fn state_of(flags: u32) -> &'static str {
     }
 }
 
+trait SessionState {
+    fn state_for(&self, id: u32) -> Option<&'static str>;
+}
+impl SessionState for SourceSession {
+    fn state_for(&self, id: u32) -> Option<&'static str> { (id == self.id).then_some(self.state) }
+}
+impl SessionState for MonadoClient {
+    fn state_for(&self, id: u32) -> Option<&'static str> { (id == self.id).then(|| state_of(self.flags)) }
+}
+
 /// The module's list from sessions and their matches.
-fn describe(clients: &[MonadoClient], sessions: &[Session], matches: &[Match], lib: &mut steam::Library) -> Vec<GameSession> {
+fn describe(clients: &[impl SessionState], sessions: &[Session], matches: &[Match], lib: &mut steam::Library) -> Vec<GameSession> {
     sessions
         .iter()
         .zip(matches)
         .map(|(s, m)| {
-            let flags = clients.iter().find(|c| c.id == s.id).map_or(0, |c| c.flags);
+            let state = clients.iter().find_map(|c| c.state_for(s.id)).unwrap_or("active");
             let steam_name = m.app_id.and_then(|id| lib.name(id));
             let icon_ok = m.app_id.is_some_and(|id| lib.icon(id).is_some());
             GameSession {
                 id: s.id,
                 name: steam_name.unwrap_or_else(|| s.name.clone()),
-                state: state_of(flags),
+                state,
                 app_id: m.app_id,
                 icon: m.app_id.map(|id| format!("steam:{id}")).unwrap_or_default(),
                 icon_ok,
@@ -144,10 +156,14 @@ pub struct Games {
 
 impl Games {
     pub fn start() -> Self {
+        Self::start_with(Box::new(source::MonadoSource::new()))
+    }
+
+    pub fn start_with(source: Box<dyn SessionSource>) -> Self {
         let shared = Arc::new(Mutex::new(Snapshot::default()));
         let stop = Arc::new(AtomicBool::new(false));
         let (sh, st) = (shared.clone(), stop.clone());
-        let thread = std::thread::Builder::new().name("games".into()).spawn(move || poll_loop(&sh, &st)).ok();
+        let thread = std::thread::Builder::new().name("games".into()).spawn(move || poll_loop(&sh, &st, source)).ok();
         if thread.is_none() {
             log::error!("[games] could not start the poller thread");
         }
@@ -172,6 +188,10 @@ impl Games {
 
     /// The `games.quit` host call: `{"id": <client id>}`.
     pub fn quit(&self, args_json: &str) -> Result<String, String> {
+        self.quit_checked(args_json, None)
+    }
+
+    pub fn quit_checked(&self, args_json: &str, scene: Option<u32>) -> Result<String, String> {
         let v: serde_json::Value = serde_json::from_str(args_json).map_err(|e| e.to_string())?;
         let id = v["id"].as_u64().and_then(|i| u32::try_from(i).ok()).ok_or("missing id")?;
         let (owner, name) = {
@@ -182,7 +202,12 @@ impl Games {
             }
             (*s.owners.get(&id).ok_or("no owner process")?, game.name.clone())
         };
-        verify(owner, &procs::runtime_lib_names())?;
+        if let Some(pid) = scene {
+            if pid != id || pid != owner.pid as u32 { return Err("the SteamVR scene changed".into()); }
+            verify_process(owner)?;
+        } else {
+            verify(owner, &procs::runtime_lib_names())?;
+        }
         terminate(owner.pid)?;
         log::info!("[games] sent SIGTERM to the process of '{name}' (client {id})");
         Ok(String::new())
@@ -198,9 +223,8 @@ impl Drop for Games {
     }
 }
 
-/// The owner is still the process that was matched: same start time, ours, still an OpenXR
-/// client of Monado, not Steam, not us.
-fn verify(o: Owner, runtime_libs: &[String]) -> Result<(), String> {
+/// Both backends recheck process identity and exclude the host and runtime.
+fn verify_process(o: Owner) -> Result<(), String> {
     if o.pid <= 1 || o.pid == std::process::id() as i32 {
         return Err("refusing to signal this process".into());
     }
@@ -209,9 +233,14 @@ fn verify(o: Owner, runtime_libs: &[String]) -> Result<(), String> {
     if p.start_time != o.start_time {
         return Err("the game's process changed".into());
     }
-    if p.comm == "steam" || p.exe.as_deref().is_some_and(|e| procs::stem(e) == "steam") {
-        return Err("refusing to signal Steam".into());
+    if source::protected(&p) {
+        return Err("refusing to signal Steam or a runtime process".into());
     }
+    Ok(())
+}
+
+fn verify(o: Owner, runtime_libs: &[String]) -> Result<(), String> {
+    verify_process(o)?;
     if !procs::proc_maps_has(o.pid, runtime_libs) {
         return Err("the process is no longer an OpenXR client".into());
     }
@@ -229,13 +258,9 @@ fn terminate(_pid: i32) -> Result<(), String> {
     Err("quitting games is disabled in tests".into())
 }
 
-fn poll_loop(shared: &Mutex<Snapshot>, stop: &AtomicBool) {
-    let mut conn: Option<MonadoClients> = None;
-    let mut next_connect = Instant::now();
-    let mut warned = false;
-    let mut backoff = RECONNECT;
+fn poll_loop(shared: &Mutex<Snapshot>, stop: &AtomicBool, mut source: Box<dyn SessionSource>) {
     let mut lib = steam::Library::from_env();
-    let runtime_libs = procs::runtime_lib_names();
+    let mut runtime_libs = None;
     // What the last /proc scan was for, and when.
     let mut scanned: Option<(Vec<Session>, Instant)> = None;
     let mut matches: Vec<Match> = Vec::new();
@@ -243,36 +268,12 @@ fn poll_loop(shared: &Mutex<Snapshot>, stop: &AtomicBool) {
     let mut last: Vec<GameSession> = Vec::new();
     while !stop.load(Ordering::SeqCst) {
         let now = Instant::now();
-        if conn.is_none() && now >= next_connect {
-            match MonadoClients::connect() {
-                Ok(c) => {
-                    log::info!("[games] watching Monado's clients");
-                    conn = Some(c);
-                    warned = false;
-                    backoff = RECONNECT;
-                }
-                Err(e) => {
-                    if !warned {
-                        log::warn!("[games] libmonado unavailable, no games sub-dock for now: {e:#}");
-                        warned = true;
-                    }
-                    next_connect = now + backoff;
-                    backoff = (backoff * 2).min(RECONNECT_MAX);
-                }
-            }
-        }
-        let clients = match conn.as_mut().map(|c| c.list()) {
-            Some(Ok(c)) => c,
-            Some(Err(e)) => {
-                log::warn!("[games] {e:#}; reconnecting");
-                conn = None;
-                next_connect = now + RECONNECT;
-                Vec::new()
-            }
-            None => Vec::new(),
-        };
-        let sessions = game_sessions(&clients);
-        let overlays: Vec<String> = clients.iter().filter(|c| c.flags & MND_CLIENT_OVERLAY != 0).map(|c| c.name.clone()).collect();
+        let rows = source.poll().unwrap_or_else(|e| {
+            log::warn!("[games] {e:#}");
+            Vec::new()
+        });
+        let sessions: Vec<_> = rows.iter().map(|s| Session { id: s.id, name: s.name.clone() }).collect();
+        let overlays = source.overlays();
         let owner_gone = matches.iter().filter_map(|m| m.pid).any(|pid| procs::start_time(pid) != starts.get(&pid).copied());
         let unsure = matches.iter().any(|m| !m.reliable);
         let rescan = match &scanned {
@@ -285,15 +286,20 @@ fn poll_loop(shared: &Mutex<Snapshot>, stop: &AtomicBool) {
             scanned = Some((sessions.clone(), now));
         } else if rescan {
             lib.forget_misses();
-            let (ps, st) = procs_for(&sessions, &overlays, &runtime_libs, &mut lib);
-            matches = matching::match_sessions(&sessions, &overlays, &ps);
-            starts = st;
+            if rows.iter().all(|s| s.pid.is_some()) {
+                (matches, starts) = source::known_owners(&rows, &procs::scan());
+            } else {
+                let libs = runtime_libs.get_or_insert_with(procs::runtime_lib_names);
+                let (ps, st) = procs_for(&sessions, overlays, libs, &mut lib);
+                matches = matching::match_sessions(&sessions, overlays, &ps);
+                starts = st;
+            }
             scanned = Some((sessions.clone(), now));
             for (s, m) in sessions.iter().zip(&matches) {
                 log::info!("[games] session {} '{}': app {:?}, {}", s.id, s.name, m.app_id, if m.reliable { "owner found" } else { "no reliable owner" });
             }
         }
-        let list = describe(&clients, &sessions, &matches, &mut lib);
+        let list = describe(&rows, &sessions, &matches, &mut lib);
         if list != last {
             let owners = sessions
                 .iter()

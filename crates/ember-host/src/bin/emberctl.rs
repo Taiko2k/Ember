@@ -4,6 +4,7 @@
 //!   emberctl screenshot       Screenshot: Ember's own view into $XDG_PICTURES_DIR/Ember, prints the path
 //!   emberctl reload           ReloadModules
 //!   emberctl list             ListModules
+//!   emberctl toggle           Show or hide the dashboard
 //!   emberctl stats            GetStats
 //!   emberctl context          GetContext
 //!   emberctl snapshot [LABEL] SnapshotContext, prints the id
@@ -44,6 +45,7 @@ fn run() -> Result<()> {
         Some("screenshot") => println!("{}", s("Screenshot")?),
         Some("reload") => println!("{}", s("ReloadModules")?),
         Some("list") => println!("{}", s("ListModules")?),
+        Some("toggle") => { proxy.call_method("Toggle", &()).context("Toggle")?; }
         Some("stats") => println!("{}", s("GetStats")?),
         Some("context") => println!("{}", s("GetContext")?),
         Some("snapshot") => {
@@ -69,7 +71,7 @@ fn run() -> Result<()> {
             let r: String = proxy.call("Voice", &(a.as_str(), arg.as_str())).context("Voice")?;
             println!("{r}");
         }
-        _ => bail!("usage: emberctl voice ACTION [ARG] |  emberctl capture [DIR] | screenshot | reload | list | stats | context | snapshot [LABEL] | get-snapshot [ID] | aim TARGET | click [left|right]"),
+        _ => bail!("usage: emberctl voice ACTION [ARG] |  emberctl capture [DIR] | screenshot | reload | list | toggle | stats | context | snapshot [LABEL] | get-snapshot [ID] | aim TARGET | click [left|right]"),
     }
     Ok(())
 }

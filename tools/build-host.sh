@@ -43,9 +43,18 @@ case "$backend" in
     ;;
 esac
 
+extra=()
+for arg in "$@"; do
+  if [[ "$arg" == --openvr ]]; then
+    flags+=(--features openvr)
+  else
+    extra+=("$arg")
+  fi
+done
+
 echo "build-host: speech backend = $backend"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target/host}"
-cargo build --release -p ember-host "${flags[@]}" "$@"
+cargo build --release -p ember-host "${flags[@]}" "${extra[@]}"
 for m in dashboard agent; do
   cargo build --release --target wasm32-unknown-unknown \
     --manifest-path "crates/ember-host/modules/$m/Cargo.toml"

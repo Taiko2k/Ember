@@ -30,12 +30,18 @@ pub struct Chain {
     pub acquired: Option<usize>,
     /// Index of the image released last (what the compositor shows).
     pub last: Option<usize>,
+    pub generation: u64,
+    /// Last generation transitioned for OpenVR. A weak reference disambiguates recycled VkImage handles.
+    #[cfg(feature = "openvr")]
+    pub exported: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 /// Where swapchains come from.
 pub enum Factory<'a> {
     Xr(&'a xr::Session<xr::Vulkan>),
     Local,
+    #[cfg(feature = "openvr")]
+    OpenVr,
 }
 
 impl Chain {
@@ -76,16 +82,16 @@ impl Chain {
                         )
                     })
                     .collect::<Result<Vec<_>, _>>()?;
-                Ok(Self { backing: Backing::Xr(handle), images, views, extent, format, layers, acquired: None, last: None })
+                Ok(Self { backing: Backing::Xr(handle), images, views, extent, format, layers, acquired: None, last: None, generation: 0, #[cfg(feature = "openvr")] exported: Default::default() })
             }
-            Factory::Local => {
+            _ => {
                 let usage = if depth {
                     vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT
                 } else {
                     vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_SRC
                 };
                 let img = GpuImage::with_layers(vkc, format, extent, layers, usage)?;
-                Ok(Self { images: vec![img.image], views: vec![img.view], backing: Backing::Local(img), extent, format, layers, acquired: None, last: None })
+                Ok(Self { images: vec![img.image], views: vec![img.view], backing: Backing::Local(img), extent, format, layers, acquired: None, last: None, generation: 0, #[cfg(feature = "openvr")] exported: Default::default() })
             }
         }
     }
@@ -105,6 +111,7 @@ impl Chain {
                 instance::release(h)?;
             }
             self.last = Some(i);
+            self.generation = self.generation.wrapping_add(1);
         }
         Ok(())
     }

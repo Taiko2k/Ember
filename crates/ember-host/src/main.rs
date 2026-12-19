@@ -14,9 +14,12 @@ mod input;
 mod keymap;
 mod logging;
 mod modules;
+#[cfg(feature = "openvr")]
+mod openvr;
 mod orb;
 mod pages;
 mod panels;
+mod runtime;
 mod screenshot;
 mod sound;
 mod stats;

@@ -42,6 +42,8 @@ pub struct Snapshot {
     pub mode: String,
     pub fps: f32,
     pub hidden_frames: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frame_sync_timeouts: Option<u64>,
     pub period_ms: f32,
     pub cpu_ms: Summary,
     pub gpu_ms: Summary,
