@@ -13,7 +13,8 @@ pub const USAGE: &str = "\
 ember-host [options]
   --direct               Mutter ScreenCast RecordVirtual (1920x1080, scale 1); no extension, no input
   --no-stream            XR without a dashboard stream (no extension, no Mutter): env, lasers, module panels
-  --headless             no OpenXR: standalone Vulkan, fixed head, no stream (dev control + modules only)
+  --runtime auto|openxr|openvr  VR backend (default auto, overrides EMBER_RUNTIME)
+  --headless             no VR runtime: standalone Vulkan, fixed head, no stream (dev control + modules only)
   --show APP_ID          ask the extension to show an app once the stream runs
   --size WxH  --scale S  --stream-fps N
   --distance M           anchor distance in front of the head (1.2)
@@ -30,7 +31,7 @@ ember-host [options]
                          (crates/ember-host/modules/dashboard, built for wasm32)
   --no-modules
   --module-deadline-ms N CPU limit per module call (250)
-  --block-game-input     block the game's controller input while you point at Ember (default on; libmonado)
+  --block-game-input     block the game's controller input while you point at Ember (default on)
   --no-block-game-input  never block the game's input (this session)
   --no-system-buttons-ext
   --no-voice             do not load the speech model (B hold only logs)
@@ -62,6 +63,7 @@ ember-host [options]
 ";
 
 pub struct Args {
+    pub runtime: crate::runtime::select::Request,
     pub direct: bool,
     pub headless: bool,
     pub no_stream: bool,
@@ -140,7 +142,9 @@ pub fn parse() -> Result<Args> {
     let raw: Vec<String> = std::env::args().skip(1).collect();
     let direct = raw.iter().any(|a| a == "--direct");
     let repo_shaders = crate::gfx::shaders::repo_dir();
+    let mut runtime = std::env::var("EMBER_RUNTIME").unwrap_or_else(|_| "auto".into());
     let mut a = Args {
+        runtime: crate::runtime::select::Request::Auto,
         direct,
         headless: false,
         no_stream: false,
@@ -199,6 +203,7 @@ pub fn parse() -> Result<Args> {
     while let Some(arg) = it.next() {
         let mut val = |n: &str| it.next().with_context(|| format!("{arg} needs {n}"));
         match arg.as_str() {
+            "--runtime" => runtime = val("auto|openxr|openvr")?,
             "--direct" => {}
             "--headless" => a.headless = true,
             "--no-stream" => a.no_stream = true,
@@ -290,6 +295,7 @@ pub fn parse() -> Result<Args> {
             other => bail!("unknown argument {other}\n{USAGE}"),
         }
     }
+    a.runtime = runtime.parse()?;
     // Self-tests (no headset, or a fixed aim) stay silent unless asked.
     // The settings file decides unless a flag (or a self-test mode) does.
     a.overrides.sounds = sounds.or((a.headless || a.fake_aim).then_some(false));

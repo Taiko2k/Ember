@@ -10,7 +10,7 @@
 //! The Khronos validation layer is enabled when installed (`EMBER_NO_VALIDATION=1` turns it
 //! off); its messages are logged and counted.
 
-use std::ffi::{CStr, c_char, c_void};
+use std::ffi::{CStr, CString, c_char, c_void};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::{Context, Result, bail};
@@ -34,6 +34,22 @@ pub const DMABUF_DEVICE_EXTENSIONS: [&CStr; 6] = [
     ash::khr::external_semaphore_fd::NAME,
     ash::khr::image_format_list::NAME,
 ];
+
+pub type PhysicalPick<'a> = &'a dyn Fn(vk::Instance) -> Option<vk::PhysicalDevice>;
+pub type DeviceExtensions<'a> = &'a dyn Fn(vk::PhysicalDevice) -> Result<Vec<CString>>;
+
+#[derive(Default)]
+pub struct DeviceReq<'a> {
+    pub extra_instance_exts: Vec<CString>,
+    pub pick: Option<PhysicalPick<'a>>,
+    pub extra_device_exts: Option<DeviceExtensions<'a>>,
+}
+
+fn extension_ptrs(mut names: Vec<&CStr>) -> Vec<*const c_char> {
+    names.sort_unstable();
+    names.dedup();
+    names.into_iter().map(CStr::as_ptr).collect()
+}
 
 pub struct VkContext {
     /// Keeps the Vulkan loader library loaded for the lifetime of the context.
@@ -264,6 +280,10 @@ impl VkContext {
     /// Picks the first discrete GPU (else the first GPU); enables the dmabuf import extensions
     /// when present.
     pub fn standalone() -> Result<Self> {
+        Self::custom(DeviceReq::default())
+    }
+
+    pub fn custom(req: DeviceReq<'_>) -> Result<Self> {
         let entry = unsafe { ash::Entry::load()? };
         let app_info = vk::ApplicationInfo::default()
             .application_name(c"ember-host-headless")
@@ -272,7 +292,9 @@ impl VkContext {
         let validation = std::env::var_os("EMBER_NO_VALIDATION").is_none()
             && available_layers.iter().any(|l| l.layer_name_as_c_str() == Ok(VALIDATION_LAYER));
         let layers: Vec<*const c_char> = if validation { vec![VALIDATION_LAYER.as_ptr()] } else { vec![] };
-        let inst_exts: Vec<*const c_char> = if validation { vec![ash::ext::debug_utils::NAME.as_ptr()] } else { vec![] };
+        let mut names: Vec<_> = req.extra_instance_exts.iter().map(CString::as_c_str).collect();
+        if validation { names.push(ash::ext::debug_utils::NAME); }
+        let inst_exts = extension_ptrs(names);
         let instance = unsafe {
             entry.create_instance(
                 &vk::InstanceCreateInfo::default().application_info(&app_info).enabled_layer_names(&layers).enabled_extension_names(&inst_exts),
@@ -293,11 +315,13 @@ impl VkContext {
             None
         };
         let pds = unsafe { instance.enumerate_physical_devices()? };
-        let physical_device = *pds
+        let requested = req.pick.and_then(|pick| pick(instance.handle()));
+        let physical_device = *pds.iter().find(|&&p| Some(p) == requested).or_else(|| pds
             .iter()
-            .find(|&&p| unsafe { instance.get_physical_device_properties(p) }.device_type == vk::PhysicalDeviceType::DISCRETE_GPU)
+            .find(|&&p| unsafe { instance.get_physical_device_properties(p) }.device_type == vk::PhysicalDeviceType::DISCRETE_GPU))
             .or(pds.first())
             .context("no Vulkan GPU")?;
+        if requested.is_some_and(|p| p != physical_device) { bail!("runtime requested an unknown Vulkan GPU"); }
         let props = unsafe { instance.get_physical_device_properties(physical_device) };
         log::info!("standalone GPU: {}", props.device_name_as_c_str().unwrap_or(c"?").to_string_lossy());
         let qf_props = unsafe { instance.get_physical_device_queue_family_properties(physical_device) };
@@ -308,12 +332,18 @@ impl VkContext {
         let dev_exts = unsafe { instance.enumerate_device_extension_properties(physical_device)? };
         let has = |n: &CStr| dev_exts.iter().any(|e| e.extension_name_as_c_str() == Ok(n));
         let dmabuf = DMABUF_DEVICE_EXTENSIONS.iter().all(|n| has(n));
-        let ext_ptrs: Vec<*const c_char> = if dmabuf { DMABUF_DEVICE_EXTENSIONS.iter().map(|n| n.as_ptr()).collect() } else { vec![] };
+        let extra = req.extra_device_exts.map(|query| query(physical_device)).transpose()?.unwrap_or_default();
+        let mut names: Vec<_> = extra.iter().map(CString::as_c_str).collect();
+        if dmabuf { names.extend(DMABUF_DEVICE_EXTENSIONS); }
+        let ext_ptrs = extension_ptrs(names);
         let prio = [1.0f32];
         let queue_ci = [vk::DeviceQueueCreateInfo::default().queue_family_index(queue_family).queue_priorities(&prio)];
         let mut en11 = vk::PhysicalDeviceVulkan11Features::default().multiview(true);
         let mut en12 = vk::PhysicalDeviceVulkan12Features::default().timeline_semaphore(true);
-        let mut en13 = vk::PhysicalDeviceVulkan13Features::default().dynamic_rendering(true).synchronization2(true);
+        let mut supported = vk::PhysicalDeviceVulkan13Features::default();
+        unsafe { instance.get_physical_device_features2(physical_device, &mut vk::PhysicalDeviceFeatures2::default().push_next(&mut supported)) };
+        let mut en13 = vk::PhysicalDeviceVulkan13Features::default().dynamic_rendering(true).synchronization2(true)
+            .shader_demote_to_helper_invocation(supported.shader_demote_to_helper_invocation != 0);
         let mut en10 = vk::PhysicalDeviceFeatures2::default().features(vk::PhysicalDeviceFeatures::default().sampler_anisotropy(true));
         let device = unsafe {
             instance.create_device(

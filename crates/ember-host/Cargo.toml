@@ -15,12 +15,15 @@ name = "emberctl"
 path = "src/bin/emberctl.rs"
 
 [features]
+openvr = ["dep:ember-openvr-sys", "dep:ab_glyph"]
 default = ["voice-hip"]
 # Speech backend (whisper.cpp). Enable at most one; neither = CPU-only dictation.
 voice-hip = ["ember-voice/hip"]
 voice-vulkan = ["ember-voice/vulkan"]
 
 [dependencies]
+ab_glyph = { version = "0.2", optional = true }
+ember-openvr-sys = { path = "../ember-openvr-sys", optional = true }
 # The desktop keymap's legends for the VR keyboard (links the system libxkbcommon).
 xkbcommon = { version = "0.9", default-features = false }
 ash = { workspace = true }

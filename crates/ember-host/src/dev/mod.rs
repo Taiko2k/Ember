@@ -73,6 +73,7 @@ impl<T> Future for Reply<T> {
 
 /// Requests handled by the frame thread.
 pub enum Request {
+    Toggle,
     CaptureEyes { dir: std::path::PathBuf, reply: ReplyTx<Result<Vec<String>, String>> },
     /// Screenshot of Ember's own view into the Pictures folder; answers with the file path.
     Screenshot { reply: ReplyTx<Result<String, String>> },
@@ -126,6 +127,10 @@ impl Dev {
         let (tx, rx) = oneshot();
         self.send(Request::SetAim { target, reply: tx })?;
         rx.await.map_err(fdo::Error::Failed)
+    }
+
+    async fn toggle(&self) -> fdo::Result<()> {
+        self.send(Request::Toggle)
     }
 
     async fn click(&self, button: String) -> fdo::Result<()> {

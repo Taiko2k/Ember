@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use ash::vk;
 use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 use openxr as xr;
@@ -44,7 +44,7 @@ use crate::gfx::image::{GpuImage, HostBuffer, image_barrier, range, write_png};
 use crate::gfx::ui::UiGfx;
 use crate::gfx::scene::{FrameUniforms, LaserLayer, LaserScene};
 use crate::gfx::shaders;
-use crate::input::actions::{HANDS, HandState, Input, InputEvent};
+use crate::input::actions::{HANDS, HandState, InputEvent};
 use crate::input::gestures::{Action, Recogniser};
 use crate::input::monado::PlaySpace;
 use crate::input::pointer::{ClickHold, Hit, HoldCfg, OneEuro};
@@ -68,11 +68,10 @@ use crate::watch::{self, Change};
 use crate::xr::layers::{self, Layer};
 use crate::xr::math::{place_by_yaw, proto_pose, to_quat, to_vec3, view_proj};
 use crate::xr::swapchain::{Chain, Factory};
-use crate::xr::{info, instance};
+use crate::runtime::{FrameInfo, RtEvent, Runtime, RuntimeKind, select};
 
 pub static QUIT: AtomicBool = AtomicBool::new(false);
 
-const VIEW_TYPE: xr::ViewConfigurationType = xr::ViewConfigurationType::PRIMARY_STEREO;
 /// The pointer ring floats this far (m) in front of what it is on.
 const RING_LIFT: f32 = 0.001;
 const RING_RADIUS_MM: f32 = 6.0;
@@ -109,18 +108,6 @@ impl Drop for DashboardGuard {
     }
 }
 
-struct XrCtx {
-    instance: xr::Instance,
-    session: xr::Session<xr::Vulkan>,
-    waiter: xr::FrameWaiter,
-    stream: xr::FrameStream<xr::Vulkan>,
-    space: xr::Space,
-    view_space: xr::Space,
-    input: Input,
-    use_depth: bool,
-    use_cylinder: bool,
-}
-
 /// Everything the dashboard stream needs (XR mode only).
 struct StreamCtx {
     importer: Importer,
@@ -150,6 +137,9 @@ pub fn run(args: Args) -> Result<()> {
         args.env_dir.display()
     );
 
+    let kind = if args.headless { None } else { Some(select::detect(args.runtime)?) };
+    log::info!("runtime selection: {kind:?}");
+
     // ------------------------------------------------------------ dev control + modules
     let snapshot = Arc::new(Mutex::new(Snapshot::default()));
     let (dev_tx, dev_rx) = mpsc::channel::<Request>();
@@ -175,7 +165,7 @@ pub fn run(args: Args) -> Result<()> {
         _ => None,
     };
     let connectors_before = conn.as_ref().map(|c| mutter::current_connectors(c).unwrap_or_default()).unwrap_or_default();
-    let result = run_inner(&args, conn.as_ref(), link, connector, icons, &mut modules, dev_rx, snapshot, ctx);
+    let result = run_inner(&args, kind, conn.as_ref(), link, connector, icons, &mut modules, dev_rx, snapshot, ctx);
     if let Some(c) = &conn {
         std::thread::sleep(Duration::from_millis(500));
         let after = mutter::current_connectors(c).unwrap_or_default();
@@ -193,6 +183,7 @@ pub fn run(args: Args) -> Result<()> {
 #[allow(clippy::too_many_arguments)]
 fn run_inner(
     args: &Args,
+    kind: Option<RuntimeKind>,
     conn: Option<&zbus::blocking::Connection>,
     mut link: Option<Link>,
     mut connector: Option<Connector>,
@@ -207,33 +198,28 @@ fn run_inner(
         _ => None,
     };
     // ------------------------------------------------------------ OpenXR + Vulkan
-    let (mut vkc, mut xrc) = if args.headless {
-        (VkContext::standalone()?, None)
+    let (mut vkc, mut rt) = if let Some(kind) = kind {
+        let (vkc, runtime) = Runtime::new(kind, args)?;
+        log::info!("runtime ready: {:?}, system button: {}", runtime.kind(), runtime.caps().system_button);
+        (vkc, Some(runtime))
     } else {
-        let (partial, system) = create_xr_parts(args)?;
-        let vkc = VkContext::new(&partial.instance, system)?;
-        let x = attach_session(partial, system, &vkc)?;
-        (vkc, Some(x))
+        (VkContext::standalone()?, None)
     };
+    let libmonado = rt.as_ref().is_some_and(|r| r.caps().libmonado) && !args.direct;
+    let projection_layers = rt.as_ref().is_none_or(|r| r.caps().projection_layers);
+    let steamvr = kind == Some(RuntimeKind::OpenVr);
     let device = vkc.device.clone();
 
     // ------------------------------------------------------------ formats, eye size
-    let (color_format, depth_format, eye_extent) = match &xrc {
-        Some(x) => {
-            let formats = x.session.enumerate_swapchain_formats()?;
-            let color = instance::pick_format(&formats, &[vk::Format::R8G8B8A8_SRGB, vk::Format::B8G8R8A8_SRGB]).context("no sRGB swapchain format")?;
-            let depth = instance::pick_format(&formats, &[vk::Format::D32_SFLOAT, vk::Format::D16_UNORM]).unwrap_or(vk::Format::D32_SFLOAT);
-            let system = x.instance.system(xr::FormFactor::HEAD_MOUNTED_DISPLAY)?;
-            let v = x.instance.enumerate_view_configuration_views(system, VIEW_TYPE)?;
-            (color, depth, vk::Extent2D { width: v[0].recommended_image_rect_width, height: v[0].recommended_image_rect_height })
-        }
+    let (color_format, depth_format, eye_extent) = match &rt {
+        Some(x) => x.formats_and_eye()?,
         None => (vk::Format::R8G8B8A8_SRGB, vk::Format::D32_SFLOAT, HEADLESS_EYE),
     };
     log::info!("eye {}x{}, color {color_format:?}, depth {depth_format:?}", eye_extent.width, eye_extent.height);
-    let mut env_color = Chain::new(&fact(&xrc), &vkc, color_format, eye_extent, 2, true)?;
-    let mut env_depth = Chain::new(&fact(&xrc), &vkc, depth_format, eye_extent, 2, false)?;
-    let mut laser_color = Chain::new(&fact(&xrc), &vkc, color_format, eye_extent, 2, true)?;
-    let mut laser_depth = Chain::new(&fact(&xrc), &vkc, depth_format, eye_extent, 2, false)?;
+    let mut env_color = Chain::new(&fact(&rt), &vkc, color_format, eye_extent, 2, true)?;
+    let mut env_depth = Chain::new(&fact(&rt), &vkc, depth_format, eye_extent, 2, false)?;
+    let mut laser_color = Chain::new(&fact(&rt), &vkc, color_format, eye_extent, 2, true)?;
+    let mut laser_depth = Chain::new(&fact(&rt), &vkc, depth_format, eye_extent, 2, false)?;
 
     // ------------------------------------------------------------ pipelines (runtime GLSL)
     let (shader_set, err) = shaders::compile_startup(args.shader_dir.as_deref());
@@ -250,7 +236,7 @@ fn run_inner(
     // Persistent settings (settings.toml) with the command line's session overrides.
     let mut settings = crate::panels::settings::Store::load(crate::panels::settings::default_path(), args.overrides);
     let mut env_cfg = EnvConfig::new(color_format, depth_format);
-    env_cfg.prepare_afterglow = true;
+    env_cfg.prepare_afterglow = projection_layers;
     env_cfg.view_count = 2;
     env_cfg.reverse_z = false;
     env_cfg.shader_dir = Some(args.env_dir.join("shaders"));
@@ -264,11 +250,12 @@ fn run_inner(
     env.set_mode(EnvMode::Home);
     settings.set_afterglow_available(env.has_afterglow());
     let mut ui = unsafe { UiGfx::new(&vkc, icons.clone())? };
-    ui.prepare_skies(&vkc, &mut env, settings.effective().afterglow);
+    if projection_layers { ui.prepare_skies(&vkc, &mut env, settings.effective().afterglow); }
     let mut theme_text = read_theme(&args.theme);
-    let can_curve = xrc.as_ref().is_none_or(|x| x.use_cylinder);
+    let can_curve = rt.as_ref().is_none_or(|x| x.caps().cylinder);
     let mut curve_radius = dashboard_curve_radius(&theme_text, can_curve);
-    let mut orb: Option<OrbHost> = if args.orb {
+    if steamvr { log::info!("[orb] disabled on SteamVR"); }
+    let mut orb: Option<OrbHost> = if args.orb && !steamvr {
         let octx = ember_orb::DeviceContext { instance: vkc.instance.clone(), physical_device: vkc.physical_device, device: vkc.device.clone() };
         match unsafe { OrbHost::new(&octx, color_format, depth_format, &args.orb_dir) } {
             Ok(o) => Some(o),
@@ -294,7 +281,7 @@ fn run_inner(
     let mut stream_ctx: Option<StreamCtx> = None;
     // --direct: the monitor is made here. Through the extension, the stream starts when the
     // connector has an approved bridge (in the loop).
-    if let (Some(_), Some(conn), None) = (&xrc, conn, &connector) {
+    if let (Some(_), Some(conn), None) = (&rt, conn, &connector) {
         let (importer, mods) = stream_importer(&vkc, args);
         let node_id = match &bridge {
             Some(b) => {
@@ -360,7 +347,7 @@ fn run_inner(
     });
 
     // ------------------------------------------------------------ loop state
-    let mut playspace = if xrc.is_some() && !args.direct {
+    let mut playspace = if libmonado && rt.as_ref().is_some_and(|r| r.caps().playspace) {
         match PlaySpace::connect() {
             Ok(mut p) => {
                 p.apply_saved();
@@ -374,8 +361,8 @@ fn run_inner(
     } else {
         None
     };
-    // Running VR games for the dashboard's games sub-dock (own libmonado connection, own thread).
-    let mut games = (xrc.is_some() && !args.direct).then(crate::games::Games::start);
+    // Running VR games for the dashboard's games sub-dock.
+    let mut games = rt.as_mut().filter(|_| !args.direct).map(Runtime::games);
     // Voice models load on voice's worker thread; the agent process starts on the first request.
     // In-headset download of missing speech models (offer on a dictate press, progress, reload).
     let mut model_flow = {
@@ -420,11 +407,11 @@ fn run_inner(
     let mut last_agent_json = String::new();
     let mut last_orb_json = String::new();
     let mut stats = Stats::new(snapshot);
-    let mut visible = true;
-    let mut running = xrc.is_none();
-    let mut focused = xrc.is_none();
+    let mut visible = !steamvr;
+    let mut running = rt.is_none();
+    let mut focused = rt.is_none();
     let mut exit_requested = false;
-    let mut event_buf = xr::EventDataBuffer::new();
+    let mut rt_events = Vec::new();
     let start = Instant::now();
     let mut frame_no: u64 = 0;
     let mut anchor: Option<(Vec3, Quat)> = None;
@@ -437,7 +424,6 @@ fn run_inner(
     let mut last_motion: Option<(f64, f64)> = None;
     let mut scroll_acc = 0.0f64;
     let mut input_events: Vec<InputEvent> = Vec::new();
-    let mut last_profile_refresh = Instant::now();
     let mut last_frame_time = Instant::now();
     let mut borders = Borders::default();
     let mut buttons = Buttons::default();
@@ -475,7 +461,7 @@ fn run_inner(
     let mut last_layers;
     // Blocking the game's input while a hand is engaged with Ember (input/block.rs).
     let mut block_machine = crate::input::block::BlockMachine::default();
-    let mut block_worker = (xrc.is_some() && !args.direct).then(|| crate::input::block::BlockWorker::spawn(PlaySpace::connect, crate::input::block::RESCAN));
+    let mut block_worker = libmonado.then(|| crate::input::block::BlockWorker::spawn(PlaySpace::connect, crate::input::block::RESCAN));
     let mut btn_down = 0u32;
     let mut last_ids: Vec<String> = Vec::new();
     let module_names: HashMap<u32, String> = modules.ids().into_iter().map(|(id, n)| (id.0, n)).collect();
@@ -488,7 +474,11 @@ fn run_inner(
         args.drag_deg,
         if args.smooth { "ON" } else { "off" }
     );
-    log::info!("running. Toggle with the menu/system button or <Enter> on stdin; q<Enter> / Ctrl+C quits.");
+    if steamvr {
+        log::info!("running. Open Ember with the SteamVR dashboard tab, bound toggle, emberctl toggle or <Enter>. q<Enter> / Ctrl+C quits.");
+    } else {
+        log::info!("running. Toggle with the menu/system button or <Enter> on stdin; q<Enter> / Ctrl+C quits.");
+    }
 
     'main: loop {
         // ---- quit / stdin
@@ -504,8 +494,8 @@ fn run_inner(
         if quit && !exit_requested {
             exit_requested = true;
             log::info!("shutting down");
-            match &xrc {
-                Some(x) if running => x.session.request_exit()?,
+            match &mut rt {
+                Some(x) if running => x.request_exit()?,
                 _ => break 'main,
             }
         }
@@ -605,6 +595,7 @@ fn run_inner(
                         }
                     }
                 }
+                Request::Toggle => toggles.push("emberctl".into()),
                 Request::Click { button, reply } => {
                     let pair = |press: InputEvent, release: InputEvent| [(frame_no + 1, press), (frame_no + 6, release)];
                     let evs = match button.as_str() {
@@ -688,7 +679,7 @@ fn run_inner(
                         settings.set_afterglow_available(true);
                         modules.broadcast(Topic::Bridge, Event::BusSignal { name: crate::panels::settings::SIGNAL.into(), body: settings.to_json() });
                     }
-                    ui.prepare_skies(&vkc, &mut env, settings.effective().afterglow);
+                    if projection_layers { ui.prepare_skies(&vkc, &mut env, settings.effective().afterglow); }
                     mpanels.mark_all_dirty();
                 }
                 Some(Err(e)) => log::error!("[env] reload FAILED (previous version stays in use): {e}"),
@@ -713,43 +704,23 @@ fn run_inner(
             }
         }
 
-        // ---- OpenXR events
-        if let Some(x) = xrc.as_mut() {
-            while let Some(event) = x.instance.poll_event(&mut event_buf)? {
-                use xr::Event::*;
+        // ---- runtime events
+        if let Some(x) = rt.as_mut() {
+            x.poll_events(&mut rt_events)?;
+            for event in rt_events.drain(..) {
                 match event {
-                    SessionStateChanged(e) => {
-                        log::info!("session state -> {:?}", e.state());
-                        focused = e.state() == xr::SessionState::FOCUSED;
-                        match e.state() {
-                            xr::SessionState::READY => {
-                                x.session.begin(VIEW_TYPE)?;
-                                running = true;
-                            }
-                            xr::SessionState::STOPPING => {
-                                x.session.end()?;
-                                running = false;
-                            }
-                            xr::SessionState::EXITING | xr::SessionState::LOSS_PENDING => break 'main,
-                            _ => {}
-                        }
-                    }
-                    InteractionProfileChanged(_) => x.input.refresh_profiles(&x.session, true),
-                    MainSessionVisibilityChangedEXTX(e) => {
-                        let over = e.visible();
+                    RtEvent::Running(on) => running = on,
+                    RtEvent::Focused(on) => focused = on,
+                    RtEvent::Exit => break 'main,
+                    RtEvent::Toggle(source) => if !visible { toggles.push(source); },
+                    RtEvent::OverGame(over) => {
                         env.set_mode(if over { EnvMode::OverGame } else { EnvMode::Home });
                         modules.broadcast(Topic::Overlay, Event::OverGame(over));
                         log::info!("main session visible: {over} -> env mode {:?}; dashboard {}", env.mode(), if visible { "shown" } else { "hidden" });
                     }
-                    InstanceLossPending(_) => break 'main,
-                    EventsLost(e) => log::warn!("lost {} events", e.lost_event_count()),
-                    _ => {}
                 }
             }
-            if running && last_profile_refresh.elapsed() > Duration::from_secs(2) {
-                last_profile_refresh = Instant::now();
-                x.input.refresh_profiles(&x.session, false);
-            }
+            x.periodic(running);
         }
         if !running {
             if let Some((_, reply)) = capture_req.take() {
@@ -761,12 +732,8 @@ fn run_inner(
 
         // ---- frame begin
         let t_wait = Instant::now();
-        let (time, should_render, period_ms) = match xrc.as_mut() {
-            Some(x) => {
-                let fs = x.waiter.wait()?;
-                x.stream.begin()?;
-                (fs.predicted_display_time, fs.should_render, fs.predicted_display_period.as_nanos() as f32 / 1e6)
-            }
+        let frame = match rt.as_mut() {
+            Some(x) => x.begin_frame()?,
             None => {
                 next_headless += Duration::from_micros(11_111);
                 let now = Instant::now();
@@ -775,9 +742,10 @@ fn run_inner(
                 } else {
                     next_headless = now;
                 }
-                (xr::Time::from_nanos(start.elapsed().as_nanos() as i64), true, 11.111)
+                FrameInfo { time: xr::Time::from_nanos(start.elapsed().as_nanos() as i64), should_render: true, period_ms: 11.111 }
             }
         };
+        let FrameInfo { time, should_render, period_ms } = frame;
         let wait_ms = t_wait.elapsed().as_secs_f32() * 1e3;
         let t_cpu = Instant::now();
         stats.w.period_ms = period_ms;
@@ -788,23 +756,17 @@ fn run_inner(
         let now_i = Instant::now();
 
         // ---- views, head, input
-        let views: [xr::View; 2] = match &xrc {
-            Some(x) => {
-                let (_, v) = x.session.locate_views(VIEW_TYPE, time, &x.space)?;
-                [v[0], v[1]]
-            }
+        let views: [xr::View; 2] = match &rt {
+            Some(x) => x.views(&frame)?,
             None => headless_views(),
         };
-        let head: Option<(Vec3, Quat)> = match &xrc {
-            Some(x) => x.view_space.locate(&x.space, time).ok().and_then(|l| {
-                let ok = xr::SpaceLocationFlags::POSITION_VALID | xr::SpaceLocationFlags::ORIENTATION_VALID;
-                l.location_flags.contains(ok).then(|| (to_vec3(l.pose.position), to_quat(l.pose.orientation)))
-            }),
+        let head: Option<(Vec3, Quat)> = match &rt {
+            Some(x) => x.head(&frame),
             None => Some((Vec3::new(0.0, 1.6, 0.0), Quat::IDENTITY)),
         };
         input_events.clear();
-        let mut hands = match xrc.as_mut() {
-            Some(x) if focused => x.input.sync(&x.session, &x.space, time, &mut input_events)?,
+        let mut hands = match rt.as_mut() {
+            Some(x) if focused => x.sync_input(&frame, &mut input_events)?,
             _ => [HandState::default(); 2],
         };
         while fake_events.front().is_some_and(|(f, _)| *f <= frame_no) {
@@ -1065,6 +1027,7 @@ fn run_inner(
 
         // ---- lasers + hits
         let mut scene = LaserScene::default();
+        let mut pointers = [crate::runtime::Pointer::default(); 2];
         let mut orb_hit = [None; 2];
         let mut raw: [Option<(Hit, usize)>; 2] = [None, None];
         let mut mhit: [Option<(Key, (f32, f32), Vec3, Quat)>; 2] = [None, None];
@@ -1127,6 +1090,7 @@ fn run_inner(
                 (_, true) => LASER_AMBER_HIT,
             };
             if len > 0.0 {
+                pointers[h].beam = Some((origin, dir, len, color.truncate()));
                 scene.beams.push((Mat4::from_scale_rotation_translation(Vec3::new(0.0015, 0.0015, len * 0.5), rot, mid), color));
             }
             if let Some(hit) = orb_hit[h] {
@@ -1580,9 +1544,11 @@ fn run_inner(
                 || dragging_keyboard.contains(&true)
                 || voice.as_ref().is_some_and(|v| v.active());
             let engaged = overlay && (holding || ember_hit.contains(&true));
-            let want = block_machine.update(crate::input::block::Frame { now, enabled: settings.effective().block_game_input && block_worker.is_some(), engaged, down: btn_down });
+            let want = block_machine.update(crate::input::block::Frame { now, enabled: settings.effective().block_game_input && (block_worker.is_some() || steamvr), engaged, down: btn_down });
             if let Some(w) = block_worker.as_mut() {
                 w.set(want);
+            } else if let Some(r) = rt.as_mut() {
+                r.set_input_block(want);
             }
         }
 
@@ -1600,6 +1566,7 @@ fn run_inner(
                             Vec4::new(1.0, 1.0, 1.0, RING_RADIUS_MM)
                         };
                         let s = RING_RADIUS_MM / 1000.0;
+                        pointers[h].ring = Some((p + rot * Vec3::Z * RING_LIFT, rot, col));
                         scene.rings.push((Mat4::from_scale_rotation_translation(Vec3::new(s, s, 1.0), rot, p + rot * Vec3::Z * RING_LIFT), col));
                     }
                 }
@@ -1608,6 +1575,7 @@ fn run_inner(
                 let Some(m) = m else { continue };
                 let s = RING_RADIUS_MM / 1000.0;
                 let col = if h == 1 && rec_hand_red { RING_RED } else { Vec4::new(1.0, 1.0, 1.0, RING_RADIUS_MM) };
+                pointers[h].ring = Some((m.2 + m.3 * Vec3::Z * RING_LIFT, m.3, col));
                 scene.rings.push((Mat4::from_scale_rotation_translation(Vec3::new(s, s, 1.0), m.3, m.2 + m.3 * Vec3::Z * RING_LIFT), col));
             }
         }
@@ -1750,6 +1718,7 @@ fn run_inner(
                         Ok(()) => grab_hand = Some(hand),
                         Err(e) => log::error!("[playspace] grab failed: {e:#}"),
                     },
+                    (None, _) if steamvr => log::warn!("[playspace] play-space move is not available on SteamVR"),
                     (None, _) => log::error!("[playspace] grab gesture but libmonado is unavailable"),
                     (_, None) => log::warn!("[playspace] grab gesture but {} has no aim pose", HANDS[hand]),
                 },
@@ -1994,7 +1963,7 @@ fn run_inner(
                                 } else if name.starts_with("audio.") {
                                     volume.call(name, args_json)
                                 } else if name == "games.quit" {
-                                    games.as_ref().ok_or_else(|| "no games watcher in this mode".to_string()).and_then(|g| g.quit(args_json))
+                                    games.as_ref().zip(rt.as_ref()).ok_or_else(|| "no games watcher in this mode".to_string()).and_then(|(g, r)| r.quit_game(g, args_json))
                                 } else {
                                     host_call(name, args_json, agent.as_mut())
                                 };
@@ -2192,7 +2161,7 @@ fn run_inner(
         }
         let new_pixels = copy.is_some() || fake_upload;
         let (jobs, job_surfaces) = match stream_ext {
-            Some(ext) => windows.sync(&fact(&xrc), &vkc, &win_panels, logical, ext, new_pixels || rescaled, visible && (has_content || new_pixels))?,
+            Some(ext) => windows.sync(&fact(&rt), &vkc, &win_panels, logical, ext, new_pixels || rescaled, visible && (has_content || new_pixels))?,
             None => (Vec::new(), Vec::new()),
         };
         if !jobs.is_empty() {
@@ -2204,11 +2173,11 @@ fn run_inner(
         let redraws_before = mpanels.redraws;
         mpanels.set_views(eye_extent, views.map(|v| v.fov));
         mpanels.dashboard_curve = dashboard_module.filter(|_| curve_radius > 0.0).map(|id| (id, curve_radius));
-        mpanels.sync(&fact(&xrc), &vkc, &retained, &frames, &mut ui, over_game, capture_now, render && visible, now_i)?;
+        mpanels.sync(&fact(&rt), &vkc, &retained, &frames, &mut ui, over_game, capture_now, render && visible, now_i)?;
         {
             let wanted: Vec<String> = windows.icon_slots.iter().map(|s| s.icon.clone()).collect();
             let format = windows.format;
-            windows.icons.sync(&fact(&xrc), &vkc, &mut ui, format, &wanted, capture_now)?;
+            windows.icons.sync(&fact(&rt), &vkc, &mut ui, format, &wanted, capture_now)?;
         }
         if mpanels.redraws != redraws_before {
             stats.w.ui_ms.push(t_ui.elapsed().as_secs_f32() * 1e3);
@@ -2218,9 +2187,9 @@ fn run_inner(
         {
             let mut due = haptics.take();
             due.retain(|(hand, _, _)| !keyboard_input_blocked[*hand]);
-            if let Some(x) = &xrc {
+            if let Some(x) = &mut rt {
                 for (h, strength, ms) in due {
-                    x.input.pulse(&x.session, h, strength, ms);
+                    x.pulse(h, strength, ms);
                 }
             } else if !due.is_empty() {
                 log::debug!("[haptic] (headless) {due:?}");
@@ -2273,7 +2242,7 @@ fn run_inner(
                 };
                 let b = [color_barrier(env_color.image()), depth_barrier(env_depth.image()), color_barrier(laser_color.image()), depth_barrier(laser_depth.image())];
                 device.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().image_memory_barriers(&b));
-                let use_depth = xrc.as_ref().is_some_and(|x| x.use_depth);
+                let use_depth = rt.as_ref().is_some_and(|x| x.caps().depth);
                 let pass = |color: &Chain, depth: &Chain, store_depth: bool, f: &dyn Fn()| {
                     let ca = [vk::RenderingAttachmentInfo::default()
                         .image_view(color.view())
@@ -2329,7 +2298,7 @@ fn run_inner(
                 });
                 device.cmd_write_timestamp2(cmd, vk::PipelineStageFlags2::BOTTOM_OF_PIPE, query_pool, 3);
                 if eyes_now {
-                    let ls = build_layers(over_game, &env_color, xrc.as_ref().filter(|x| x.use_depth).map(|_| &env_depth), &laser_color, &windows, shown_panels, &mpanels, visible, layers::eye_midpoint(&views));
+                    let ls = build_layers(over_game, &env_color, rt.as_ref().filter(|x| x.caps().depth).map(|_| &env_depth), &laser_color, &windows, shown_panels, &mpanels, visible, layers::eye_midpoint(&views));
                     compositor.record(cmd, vps, &layers::for_composite(&ls))?;
                 }
             } else {
@@ -2391,7 +2360,7 @@ fn run_inner(
                                 lasers.record_pointers(cmd, &scene);
                             },
                         );
-                        let ls = build_layers(over_game, &rig.env_color, xrc.as_ref().filter(|x| x.use_depth).map(|_| &rig.env_depth), &rig.laser_color, &windows, shown_panels, &mpanels, visible, pos);
+                        let ls = build_layers(over_game, &rig.env_color, rt.as_ref().filter(|x| x.caps().depth).map(|_| &rig.env_depth), &rig.laser_color, &windows, shown_panels, &mpanels, visible, pos);
                         rig.compositor.record(cmd, [vp, vp], &layers::for_composite(&ls))?;
                         device.end_command_buffer(cmd)?;
                         let cmds = [vk::CommandBufferSubmitInfo::default().command_buffer(cmd)];
@@ -2490,18 +2459,18 @@ fn run_inner(
         }
 
         // ---- layers
-        if let Some(x) = &xrc {
+        if let Some(x) = &mut rt {
             if render {
-                let ls = build_layers(over_game, &env_color, x.use_depth.then_some(&env_depth), &laser_color, &windows, shown_panels, &mpanels, visible, layers::eye_midpoint(&views));
+                let ls = build_layers(over_game, &env_color, x.caps().depth.then_some(&env_depth), &laser_color, &windows, shown_panels, &mpanels, visible, layers::eye_midpoint(&views));
                 last_layers = ls.len();
-                layers::submit(&x.session, &x.space, time, &views, &ls)?;
+                x.submit(&vkc, &frame, &views, &ls, &pointers)?;
                 let q = layers::quad_count(&ls);
                 if q > 0 && frame_no % 900 == 1 {
                     log::info!("layers: {} (quads {q})", ls.len());
                 }
             } else {
                 last_layers = 0;
-                layers::submit(&x.session, &x.space, time, &views, &[])?;
+                x.submit(&vkc, &frame, &views, &[], &pointers)?;
                 stats.w.hidden += 1;
             }
         } else {
@@ -2527,7 +2496,8 @@ fn run_inner(
                 .map(|s| (s.capture.shared.frames_received.load(Ordering::Relaxed), s.capture.shared.superseded.load(Ordering::Relaxed), s.stats.imports_total))
                 .unwrap_or_default();
             stats.roll(Snapshot {
-                mode: if xrc.is_none() {
+                frame_sync_timeouts: rt.as_ref().and_then(Runtime::frame_timeouts),
+                mode: if rt.is_none() {
                     "headless".into()
                 } else if args.no_stream {
                     "xr-no-stream".into()
@@ -2647,6 +2617,8 @@ fn run_inner(
     }
     unsafe {
         device.device_wait_idle()?;
+        // OpenVR must release all overlays before the Vulkan images they reference.
+        if steamvr { drop(rt.take()); }
         if let Some(mut s) = stream_ctx.take() {
             for (_, c) in s.cache.drain() {
                 import::drop_cached(&s.importer, c);
@@ -2674,7 +2646,7 @@ fn run_inner(
         device.destroy_fence(fence, None);
         device.destroy_command_pool(cmd_pool, None);
     }
-    if let Some(x) = xrc.take() {
+    if let Some(x) = rt.take() {
         drop(x);
         log::info!("XR session destroyed");
     }
@@ -2682,9 +2654,9 @@ fn run_inner(
     Ok(())
 }
 
-fn fact(x: &Option<XrCtx>) -> Factory<'_> {
+fn fact(x: &Option<Runtime>) -> Factory<'_> {
     match x {
-        Some(x) => Factory::Xr(&x.session),
+        Some(x) => x.factory(),
         None => Factory::Local,
     }
 }
@@ -2755,14 +2727,6 @@ fn headless_views() -> [xr::View; 2] {
     [-0.032f32, 0.032].map(|x| xr::View { pose: crate::xr::math::to_posef(Vec3::new(x, 1.6, 0.0), Quat::IDENTITY), fov })
 }
 
-/// Instance + system + actions (before the Vulkan device exists).
-pub struct PartialXr {
-    instance: xr::Instance,
-    input: Input,
-    use_depth: bool,
-    use_cylinder: bool,
-}
-
 /// The dmabuf importer and the modifiers it accepts per pixel format.
 fn stream_importer(vkc: &VkContext, args: &Args) -> (Importer, HashMap<PixFmt, Vec<ModifierInfo>>) {
     if !vkc.dmabuf_ok {
@@ -2779,55 +2743,6 @@ fn stream_importer(vkc: &VkContext, args: &Args) -> (Importer, HashMap<PixFmt, V
 fn start_stream(args: &Args, importer: Importer, mods: HashMap<PixFmt, Vec<ModifierInfo>>, node_id: u32) -> Result<StreamCtx> {
     let capture = Capture::start(node_id, args.size, mods, importer.opaque_fd_timeline_ok)?;
     Ok(StreamCtx { importer, capture, cache: Cache::new(), copy: None, stats: ImportStats::default(), implicit_warned: false, logged_first: false })
-}
-
-fn create_xr_parts(args: &Args) -> Result<(PartialXr, xr::SystemId)> {
-    let entry = unsafe { xr::Entry::load()? };
-    let ext_list = info::runtime_extensions(&entry)?;
-    let has_ext = |n: &str| ext_list.iter().any(|(e, _)| e == n);
-    let available = entry.enumerate_extensions()?;
-    if !available.khr_vulkan_enable2 || !available.extx_overlay {
-        bail!("runtime lacks XR_KHR_vulkan_enable2 or XR_EXTX_overlay");
-    }
-    let mut required = xr::ExtensionSet::default();
-    required.khr_vulkan_enable2 = true;
-    required.extx_overlay = true;
-    required.khr_composition_layer_depth = available.khr_composition_layer_depth;
-    required.khr_composition_layer_cylinder = available.khr_composition_layer_cylinder;
-    required.khr_generic_controller = available.khr_generic_controller;
-    let system_buttons = args.system_buttons_ext && has_ext("XR_MNDX_system_buttons");
-    if system_buttons {
-        required.other.push(b"XR_MNDX_system_buttons\0".to_vec());
-    }
-    log::info!(
-        "extensions: depth={} cylinder={} generic_controller={} XR_MNDX_system_buttons={system_buttons}",
-        required.khr_composition_layer_depth,
-        required.khr_composition_layer_cylinder,
-        required.khr_generic_controller
-    );
-    let instance = instance::create_instance(&entry, &required)?;
-    let system = instance::wait_for_system(&instance)?;
-    info::print_system(&instance, system)?;
-    let input = Input::new(&instance)?;
-    Ok((PartialXr { instance, input, use_depth: required.khr_composition_layer_depth, use_cylinder: required.khr_composition_layer_cylinder }, system))
-}
-
-fn attach_session(p: PartialXr, system: xr::SystemId, vkc: &VkContext) -> Result<XrCtx> {
-    let (session, waiter, stream) = instance::create_overlay_session(&p.instance, system, vkc)?;
-    let mut input = p.input;
-    input.attach(&session)?;
-    let spaces = session.enumerate_reference_spaces()?;
-    let (ty, y) = if spaces.contains(&xr::ReferenceSpaceType::STAGE) {
-        (xr::ReferenceSpaceType::STAGE, 0.0)
-    } else if spaces.contains(&xr::ReferenceSpaceType::LOCAL_FLOOR) {
-        (xr::ReferenceSpaceType::LOCAL_FLOOR, 0.0)
-    } else {
-        (xr::ReferenceSpaceType::LOCAL, -1.6)
-    };
-    log::info!("reference space {ty:?}");
-    let space = session.create_reference_space(ty, crate::xr::math::to_posef(Vec3::new(0.0, y, 0.0), Quat::IDENTITY))?;
-    let view_space = session.create_reference_space(xr::ReferenceSpaceType::VIEW, xr::Posef::IDENTITY)?;
-    Ok(XrCtx { instance: p.instance, session, waiter, stream, space, view_space, input, use_depth: p.use_depth, use_cylinder: p.use_cylinder })
 }
 
 /// The `--fake-bridge` stream: the test texture and its upload buffer.

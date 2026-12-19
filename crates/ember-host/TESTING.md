@@ -166,3 +166,24 @@ target/host/release/emberctl context
 
 `--headless --fake-bridge --fake-aim` does the same without OpenXR. Dock item x positions:
 read `lasers[1].widget` in `emberctl context` while moving the aim.
+
+## SteamVR headset checks
+
+These checks need a headset and an already running SteamVR session. Build from
+the repository root with `tools/build-host.sh --openvr`. For the first pass use
+`target/host/release/ember-host --runtime openvr --fake-bridge`. Repeat with the
+real GNOME extension by omitting `--fake-bridge`.
+
+- [ ] Confirm the log identifies SteamVR, the headset GPU and the expected eye size. Check that the validation layer is enabled.
+- [ ] Start hidden. Select the Ember tab, check its icon and message, then dismiss the SteamVR dashboard. Focus should return to Ember. Selecting the tab again while Ember is open should keep it open.
+- [ ] Check left Index stick click, Touch menu, Vive application menu or WMR menu, SteamVR rebinding, Enter and `emberctl toggle`. Turn and tilt your head before reopening. Placement should follow yaw only. Hiding should keep windows alive and hide every world overlay.
+- [ ] Check a flat panel and three curved tiles against the fake grid. Verify upright text, uncropped edges, aspect, curvature towards the viewer, popup order, transparency and sRGB brightness. Resize and reopen windows repeatedly. Watch for stale textures.
+- [ ] Aim at panel centres and edges with both hands. Check alignment of the ring, laser, held pointer and click on the curved surface. Check trigger and A/X, B/Y, scrolling, grip, drag, haptics and the 0.8 second hold. Verify the play-space gesture leaves room setup unchanged.
+- [ ] Check `emberctl stats`, including `frame_sync_timeouts`, and `emberctl context`. With Ember open, run `target/host/release/emberctl capture "${XDG_CACHE_HOME:-$HOME/.cache}/ember/steamvr-check"`. Verify both eyes and the local laser pass. Keep captures outside the checkout.
+- [ ] In a game, check the games sub-dock, scene name, icon and focus changes. SteamVR Home and runtime processes should be absent. Compare blocking on and off with SteamVR experimental overlay input overrides enabled. Check releases, including when the dashboard takes focus.
+- [ ] Exit Ember with `q` and Enter. Check overlay cleanup, restored windows and zero validation errors. When SteamVR itself next exits normally, verify Ember acknowledges quit and exits as well.
+- [ ] With both runtimes available, confirm auto prefers Monado. With `--runtime openxr`, repeat the Monado checks above, including Home and OverGame transitions, system toggle, lasers, haptics, play-space grab, games and input blocking.
+
+The independent Vulkan check needs a Vulkan 1.3 device and no headset. Run
+`cargo test -p ember-host --features openvr vulkan_transfer_and_layer_order -- --ignored`
+with the Khronos validation layer installed.
