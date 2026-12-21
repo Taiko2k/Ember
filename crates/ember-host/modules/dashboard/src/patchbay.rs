@@ -1,7 +1,7 @@
 //! The floating patch bay from the dashboard concept. All coordinates are in its 920 px design.
 use std::collections::{BTreeMap, BTreeSet};
 
-use ember_proto::display::{Fill, Primitive, Rect, Rgba};
+use ember_proto::display::{Fill, Primitive, Radii, Rect, Rgba};
 use ember_proto::{
     Button, Command, CommandId, CommandKind, Hand, Output, PanelDesc, PanelId, PanelUpdate, Placement, PointerKind, Pose,
 };
@@ -12,9 +12,20 @@ use serde_json::{Value, json};
 
 pub const PANEL: PanelId = PanelId(21);
 const SIZE: [f32; 2] = [920.0, 560.0];
-const CARD: [f32; 2] = [180.0, 91.0];
-/// The title section of a card (name and DEFAULT badge): the trigger drags the card from here.
-const TITLE_H: f32 = 31.0;
+const CARD: [f32; 2] = [172.0, 40.0];
+/// The title section of a card: the trigger drags the card from here.
+const TITLE_H: f32 = 21.0;
+/// Ports sit halfway down the sides of a card; an output arrow reaches this far past the edge.
+const PORT_Y: f32 = CARD[1] * 0.5;
+const ARROW: f32 = 8.0;
+/// Left edges of the source, through and output columns, and the distance between their rows.
+const COLUMNS: [f32; 3] = [40.0, 374.0, 708.0];
+const HEADINGS: [&str; 3] = ["Sources", "Through", "Outputs"];
+const ROW: f32 = 46.0;
+/// The scrolling part of the page, below the controls and the column headings.
+const VIEW: Rect = Rect { x: 0.0, y: 90.0, w: SIZE[0], h: SIZE[1] - 90.0 };
+const FIRST_ROW: f32 = VIEW.y + 4.0;
+const BOTTOM_GAP: f32 = 12.0;
 /// The "Default input" label, its box, and the add button clear of the box's right edge.
 const INPUT_X: f32 = 495.0;
 const INPUT_FIELD: f32 = 86.0;
@@ -24,6 +35,8 @@ const INK: Rgba = Rgba::new(233, 238, 245, 255);
 const CARD_FILL: Rgba = Rgba::new(20, 24, 32, 255);
 const BORDER: Rgba = Rgba::new(233, 238, 245, 45);
 const DEFAULT_BORDER: Rgba = Rgba::new(233, 238, 245, 132);
+/// What a wire fades from at its source.
+const WIRE_DIM: Rgba = Rgba::new(40, 47, 58, 255);
 const BLUE: Rgba = Rgba::new(113, 189, 247, 255);
 const AMBER: Rgba = Rgba::new(255, 179, 107, 255);
 
@@ -37,6 +50,27 @@ struct Node {
     ins: usize,
     outs: usize,
     volume: Option<u16>,
+}
+
+impl Node {
+    /// 0 for a source, 1 for a node sound passes through, 2 for a sink.
+    fn column(&self) -> usize {
+        match (self.ins, self.outs) {
+            (0, _) => 0,
+            (_, 0) => 2,
+            _ => 1,
+        }
+    }
+
+    fn icon(&self) -> &'static str {
+        match self.kind.as_str() {
+            "app" => "icon:apps",
+            "mic" => "icon:microphone",
+            "speaker" => "icon:volume",
+            "recorder" => "icon:record",
+            _ => "icon:patchbay",
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
@@ -114,16 +148,49 @@ impl Wire {
             .filter(|d| *d <= 8.0)
     }
 
+    /// The wire's colour at `t`: dim where sound leaves, full where it arrives.
+    fn shade(self, t: f32) -> Rgba {
+        mix(WIRE_DIM, self.color, 0.35 + 0.65 * t)
+    }
+
+    /// Evenly spaced arrowheads (tip, direction, position along the wire), at least one.
+    fn arrows(self) -> Vec<(Vec2, Vec2, f32)> {
+        let length: f32 = self.segments().map(|(a, b)| a.distance(b)).sum();
+        if length < 24.0 {
+            return Vec::new();
+        }
+        let count = (length / 120.0).round().max(1.0) as usize;
+        let mut arrows = Vec::with_capacity(count);
+        let mut walked = 0.0;
+        for (i, (a, b)) in self.segments().enumerate() {
+            let step = a.distance(b);
+            while arrows.len() < count {
+                let along = (arrows.len() as f32 + 0.5) / count as f32 * length;
+                if along > walked + step {
+                    break;
+                }
+                let part = (along - walked) / step.max(0.001);
+                let dir = (b - a).normalize_or(Vec2::X);
+                arrows.push((a.lerp(b, part) + dir * 3.5, dir, (i as f32 + part) / 24.0));
+            }
+            walked += step;
+        }
+        arrows
+    }
+
     fn draw(self, prims: &mut Vec<Primitive>) {
         let lines: &[f32] = if self.mono { &[0.0] } else { &[-2.15, 2.15] };
         for y in lines {
-            let offset = Vec2::Y * *y;
-            prims.extend(self.segments().map(|(a, b)| Primitive::Line {
-                from: (a + offset).to_array(),
-                to: (b + offset).to_array(),
-                width: 1.8,
-                color: self.color,
+            prims.extend(self.segments().enumerate().map(|(i, (a, b))| {
+                let offset = (b - a).normalize_or(Vec2::X).perp() * *y;
+                line(a + offset, b + offset, 1.8, self.shade((i as f32 + 0.5) / 24.0))
             }));
+        }
+        for (tip, dir, t) in self.arrows() {
+            let color = mix(self.shade(t), INK, 0.45);
+            for side in [-1.0, 1.0] {
+                prims.push(line(tip - dir * 7.0 + dir.perp() * 6.0 * side, tip, 2.2, color));
+            }
         }
     }
 }
@@ -137,6 +204,8 @@ pub struct Patchbay {
     kept: BTreeSet<String>,
     order: Vec<String>,
     positions: BTreeMap<String, Vec2>,
+    /// Where the last build put each card, scrolled, including cards outside the view.
+    placed: Vec<(Node, Vec2)>,
     targets: Vec<(Rect, Target)>,
     wires: Vec<Wire>,
     menu: Option<Menu>,
@@ -162,6 +231,7 @@ impl Patchbay {
             kept: BTreeSet::new(),
             order: Vec::new(),
             positions: BTreeMap::new(),
+            placed: Vec::new(),
             targets: Vec::new(),
             wires: Vec::new(),
             menu: None,
@@ -251,32 +321,40 @@ impl Patchbay {
             let Some(n) = self.graph.nodes.iter().find(|n| &n.key == key) else {
                 continue;
             };
-            let col = if n.ins == 0 {
-                0
-            } else if n.outs == 0 {
-                2
-            } else {
-                1
-            };
-            let i = columns[col];
+            let col = n.column();
+            let y = FIRST_ROW + columns[col] as f32 * ROW;
             columns[col] += 1;
-            let y = [100.0, 142.0, 112.0][col]
-                + i as f32 * [122.0, 120.0, 135.0][col]
-                + if i >= 2 { [28.0, 0.0, 10.0][col] } else { 0.0 };
-            let p = self
-                .positions
-                .get(key)
-                .copied()
-                .unwrap_or(Vec2::new([40.0, 368.0, 690.0][col], y));
-            self.scroll_max = self.scroll_max.max(p.y + CARD[1] + 12.0 - SIZE[1]);
+            let p = self.positions.get(key).copied().unwrap_or(Vec2::new(COLUMNS[col], y));
+            self.scroll_max = self.scroll_max.max(p.y + CARD[1] + BOTTOM_GAP - SIZE[1]);
             cards.push((n.clone(), p));
         }
         self.scroll = self.scroll.clamp(0.0, self.scroll_max);
         for (_, p) in &mut cards {
             p.y -= self.scroll;
         }
-        cards.retain(|(_, p)| p.y >= 72.0 && p.y + CARD[1] <= SIZE[1]);
         cards
+    }
+
+    /// Scrolls just far enough to show the whole card.
+    fn scroll_to(&mut self, id: u32) {
+        let Some((_, p)) = self.cards().into_iter().find(|(n, _)| n.id == id) else {
+            return;
+        };
+        let below = (p.y + CARD[1] + BOTTOM_GAP - SIZE[1]).max(0.0);
+        let above = (FIRST_ROW - p.y).max(0.0);
+        self.scroll = (self.scroll + below - above).clamp(0.0, self.scroll_max);
+    }
+
+    fn placed(&self, id: u32) -> Option<Vec2> {
+        self.placed.iter().find(|(n, _)| n.id == id).map(|(_, p)| *p)
+    }
+
+    /// Adds the part of a target that is inside the scrolling view.
+    fn view_target(&mut self, rect: Rect, target: Target) {
+        let rect = rect.intersect(&VIEW);
+        if rect.w > 0.0 && rect.h > 0.0 {
+            self.targets.push((rect, target));
+        }
     }
 
     fn dropdown(&mut self, root: Id, rect: Rect, label: &str, target: Target) {
@@ -296,7 +374,8 @@ impl Patchbay {
         self.targets.push((rect, target));
     }
 
-    fn slider(&mut self, root: Id, x: f32, y: f32, width: f32, node: u32, value: u16, color: Rgba) {
+    /// Draws a volume slider and returns its hit area.
+    fn slider(&mut self, root: Id, x: f32, y: f32, width: f32, node: u32, value: u16, color: Rgba) -> (Rect, Target) {
         let value = self
             .drag
             .and_then(|(_, _, drag)| match (drag, self.cursor) {
@@ -308,10 +387,10 @@ impl Patchbay {
         shape(&mut self.ui, root, Rect::new(x, y - 1.0, width, 2.0), 1.0, BORDER);
         shape(&mut self.ui, root, Rect::new(x, y - 1.0, fill, 2.0), 1.0, color);
         shape(&mut self.ui, root, Rect::new(x + fill - 5.0, y - 5.0, 10.0, 10.0), 5.0, INK);
-        self.targets.push((
+        (
             Rect::new(x - 8.0, y - 9.0, width + 16.0, 18.0),
             Target::Volume(node, x, width),
-        ));
+        )
     }
 
     fn build(&mut self) {
@@ -320,92 +399,63 @@ impl Patchbay {
         let root = self.ui.root();
         let canvas = self.ui.add(root, Div::new().size(SIZE[0], SIZE[1]).clip());
         let cards = self.cards();
-        let clip = self.ui.add(canvas, at(Rect::new(0.0, 0.0, SIZE[0], SIZE[1])));
+        let clip = self.ui.add(canvas, at(VIEW).clip());
+        // Children of the clipped view are placed relative to it.
+        let origin = Vec2::new(VIEW.x, VIEW.y);
 
         let glass = self.ui.theme().glass("patch_node", 0.0);
         let outline = self.ui.color("card_border");
         for (node, p) in &cards {
+            let card_rect = Rect::new(p.x, p.y, CARD[0], CARD[1]);
+            if card_rect.intersect(&VIEW).h <= 0.0 {
+                continue;
+            }
             let is_default = self.graph.defaults.contains(&Some(node.id));
             let border = if is_default { DEFAULT_BORDER } else { outline };
-            let card_rect = Rect::new(p.x, p.y, CARD[0], CARD[1]);
-            let card = self.ui.add(clip, at(card_rect).glass(glass.clone()).border(1.0, border));
-            let name = ember_ui::shorten(&node.name, if is_default { 15 } else { 23 });
-            label(&mut self.ui, card, &name, 11.0, 0.0, 158.0, 31.0, "patch_name");
-            shape(
-                &mut self.ui,
-                card,
-                Rect::new(1.0, 31.0, 178.0, 1.0),
-                0.0,
-                Rgba::new(233, 238, 245, 20),
+            let local = *p - origin;
+            let card = self.ui.add(
+                clip,
+                at(Rect::new(local.x, local.y, CARD[0], CARD[1]))
+                    .glass(glass.clone())
+                    .border(1.0, border),
             );
+            // Without a volume row the title has the whole card.
+            let title_h = if node.volume.is_some() { TITLE_H + 1.0 } else { CARD[1] };
+            let icon = self.ui.add(card, at(Rect::new(10.0, 0.0, 13.0, title_h)).center());
+            self.ui.icon(icon, node.icon(), 12.0, Some("text_variant"));
+            let name = ember_ui::shorten(&node.name, if is_default { 19 } else { 21 });
+            let name_w = if is_default { 122.0 } else { 134.0 };
+            label(&mut self.ui, card, &name, 28.0, 0.0, name_w, title_h, "patch_title");
             if is_default {
-                let badge = self.ui.add(
-                    card,
-                    at(Rect::new(111.0, 8.0, 58.0, 16.0))
-                        .center()
-                        .radius(4.0)
-                        .fill(Fill::Solid(INK)),
-                );
-                self.ui.label(badge, "DEFAULT", "patch_default");
+                shape(&mut self.ui, card, Rect::new(155.0, title_h * 0.5 - 3.0, 6.0, 6.0), 3.0, INK);
             }
+            // A strip down each side with a port: sound arrives on the left, leaves on the right.
             if node.ins > 0 {
-                if node.ins == 2 {
-                    stereo_marker(&mut self.ui, card, 39.0);
-                }
-                label(&mut self.ui, card, channels(node.ins), 12.0, 33.0, 54.0, 30.0, "patch_detail");
-                port(
-                    &mut self.ui,
-                    clip,
-                    *p + Vec2::new(0.0, 48.0),
-                    node.ins == 1,
-                    if node.ins == 1 { AMBER } else { BLUE },
-                    false,
-                );
+                let color = port_color(node.ins);
+                shape(&mut self.ui, card, Rect::new(1.0, 8.0, 3.0, CARD[1] - 16.0), 1.5, color);
+                socket(&mut self.ui, clip, local + Vec2::Y * PORT_Y, node.ins);
             }
             if node.outs > 0 {
-                if node.outs == 2 {
-                    stereo_marker(&mut self.ui, card, 129.0);
-                }
-                let x = if node.outs == 1 { 132.0 } else { 150.0 };
-                label(&mut self.ui, card, channels(node.outs), x, 33.0, 46.0, 30.0, "patch_detail");
-                port(
-                    &mut self.ui,
-                    clip,
-                    *p + Vec2::new(CARD[0], 48.0),
-                    node.outs == 1,
-                    if node.outs == 1 { AMBER } else { BLUE },
-                    true,
-                );
+                let color = port_color(node.outs);
+                shape(&mut self.ui, card, Rect::new(CARD[0] - 4.0, 8.0, 3.0, CARD[1] - 16.0), 1.5, color);
             }
-            self.targets.push((card_rect, Target::Card(node.id)));
+            self.view_target(card_rect, Target::Card(node.id));
             if node.outs > 0 {
-                self.targets.push((
-                    Rect::new(p.x + CARD[0] - 13.0, p.y + 35.0, 28.0, 26.0),
+                self.view_target(
+                    Rect::new(p.x + CARD[0] - 13.0, p.y + PORT_Y - 13.0, 28.0, 26.0),
                     Target::Output(node.id),
-                ));
+                );
             }
             if let Some(value) = node.volume {
-                let icon = self.ui.add(card, at(Rect::new(11.0, 63.0, 13.0, 19.0)).center());
-                self.ui.icon(icon, "icon:volume", 12.0, Some("text_variant"));
-                self.slider(
-                    clip,
-                    p.x + 33.0,
-                    p.y + 73.0,
-                    104.0,
-                    node.id,
-                    value,
-                    if node.ins.max(node.outs) == 1 { AMBER } else { INK },
+                let color = if node.ins.max(node.outs) == 1 { AMBER } else { INK };
+                let (rect, target) = self.slider(clip, local.x + 16.0, local.y + 30.0, 114.0, node.id, value, color);
+                // The slider is drawn in the view's coordinates but aimed at in the page's.
+                let Target::Volume(id, x, width) = target else { unreachable!() };
+                self.view_target(
+                    Rect::new(rect.x + origin.x, rect.y + origin.y, rect.w, rect.h),
+                    Target::Volume(id, x + origin.x, width),
                 );
-                label(
-                    &mut self.ui,
-                    card,
-                    &value.to_string(),
-                    151.0,
-                    63.0,
-                    24.0,
-                    20.0,
-                    "patch_detail",
-                );
+                label(&mut self.ui, card, &value.to_string(), 142.0, 20.0, 24.0, 19.0, "patch_detail");
             }
         }
 
@@ -419,8 +469,8 @@ impl Patchbay {
                 let (b, q) = find(input)?;
                 let mono = a.outs == 1 || b.ins == 1;
                 Some(Wire {
-                    from: *p + Vec2::new(CARD[0], 48.0),
-                    to: *q + Vec2::Y * 48.0,
+                    from: output_port(*p),
+                    to: *q + Vec2::Y * PORT_Y,
                     out,
                     input,
                     mono,
@@ -428,6 +478,22 @@ impl Patchbay {
                 })
             })
             .collect();
+        // An error takes the headings' line.
+        if self.graph.error.is_none() {
+            for (col, heading) in HEADINGS.into_iter().enumerate() {
+                if cards.iter().any(|(node, _)| node.column() == col) {
+                    label(&mut self.ui, canvas, heading, COLUMNS[col], 70.0, CARD[0], 18.0, "patch_detail");
+                }
+            }
+        }
+        if self.scroll_max > 0.0 {
+            let track = VIEW.h - 16.0;
+            let thumb = track * VIEW.h / (VIEW.h + self.scroll_max);
+            let y = VIEW.y + 8.0 + (track - thumb) * self.scroll / self.scroll_max;
+            shape(&mut self.ui, canvas, Rect::new(911.0, VIEW.y + 8.0, 3.0, track), 1.5, Rgba::new(233, 238, 245, 20));
+            shape(&mut self.ui, canvas, Rect::new(911.0, y, 3.0, thumb), 1.5, DEFAULT_BORDER);
+        }
+        self.placed = cards;
 
         let profile = self.profile().to_string();
         label(&mut self.ui, canvas, "Profile", 20.0, 32.0, 48.0, 30.0, "patch_label");
@@ -441,7 +507,8 @@ impl Patchbay {
             if let Some(node) = id.and_then(|id| self.graph.nodes.iter().find(|n| n.id == id))
                 && let Some(volume) = node.volume
             {
-                self.slider(canvas, x + 28.0, 19.0, field + w - 56.0, node.id, volume, INK);
+                let target = self.slider(canvas, x + 28.0, 19.0, field + w - 56.0, node.id, volume, INK);
+                self.targets.push(target);
             }
         }
         let plus = Rect::new(ADD_X, 31.0, 32.0, 32.0);
@@ -624,6 +691,7 @@ impl Patchbay {
                         self.order.push(node.key.clone());
                     }
                 }
+                self.scroll_to(id);
                 self.menu = None;
             }
             Target::Remove(a, b) if self.editable() => {
@@ -651,7 +719,10 @@ impl Patchbay {
                 match self.drag.map(|(_, _, drag)| drag) {
                     Some(Drag::Card(id, offset)) => {
                         if let Some(node) = self.graph.nodes.iter().find(|n| n.id == id) {
-                            let pos = (p - offset).clamp(Vec2::new(18.0, 74.0), Vec2::new(722.0, 456.0));
+                            let pos = (p - offset).clamp(
+                                Vec2::new(18.0, FIRST_ROW),
+                                Vec2::new(SIZE[0] - CARD[0] - 18.0, SIZE[1] - CARD[1] - BOTTOM_GAP),
+                            );
                             self.positions.insert(node.key.clone(), pos + Vec2::Y * self.scroll);
                             self.dirty = true;
                         }
@@ -685,10 +756,10 @@ impl Patchbay {
                     }
                     Some(Target::Card(id))
                         if button == Button::Grip
-                            || self.targets.iter().any(|(r, t)| *t == Target::Card(id) && p.y - r.y < TITLE_H) =>
+                            || self.placed.iter().any(|(n, at)| n.id == id && (n.volume.is_none() || p.y - at.y < TITLE_H)) =>
                     {
-                        if let Some(r) = self.targets.iter().find_map(|(r, t)| (*t == Target::Card(id)).then_some(r)) {
-                            self.drag = Some((hand, button, Drag::Card(id, p - Vec2::new(r.x, r.y))));
+                        if let Some(at) = self.placed(id) {
+                            self.drag = Some((hand, button, Drag::Card(id, p - at)));
                         }
                     }
                     Some(target) if button == Button::Primary => self.pressed = Some((hand, button, target)),
@@ -699,7 +770,7 @@ impl Patchbay {
                             .filter_map(|w| w.hit(p).map(|d| (d, *w)))
                             .min_by(|a, b| a.0.total_cmp(&b.0))
                             .map(|(_, w)| w)
-                            .filter(|_| self.editable())
+                            .filter(|_| self.editable() && VIEW.contains(p.x, p.y))
                         {
                             self.menu(Menu::Wire(wire.out, wire.input, p));
                         } else {
@@ -752,7 +823,7 @@ impl Patchbay {
                         self.menu_scroll.saturating_sub(1)
                     };
                 } else {
-                    self.scroll = (self.scroll + dy.signum() * 45.0).clamp(0.0, self.scroll_max);
+                    self.scroll = (self.scroll + dy).clamp(0.0, self.scroll_max);
                 }
                 self.dirty = true;
             }
@@ -787,32 +858,40 @@ impl Patchbay {
             let Some(mut display) = self.ui.current().cloned() else {
                 return;
             };
-            let mut wiring = Vec::new();
+            let mut wiring = vec![Primitive::PushClip { rect: VIEW, radii: Radii::default() }];
             for wire in &self.wires {
                 wire.draw(&mut wiring);
             }
-            if let (Some((_, _, Drag::Cable(out))), Some(to)) = (self.drag, self.cursor) {
-                if let Some((r, _)) = self.targets.iter().find(|(_, t)| *t == Target::Output(out)) {
-                    let mono = self.graph.nodes.iter().any(|n| n.id == out && n.outs == 1);
-                    let from = Vec2::new(r.x + 13.0, r.y + 13.0);
-                    Wire {
-                        from,
-                        to,
-                        mono,
-                        color: if mono { AMBER } else { BLUE },
-                        out,
-                        input: 0,
-                    }
-                    .draw(&mut wiring);
+            if let (Some((_, _, Drag::Cable(out))), Some(to)) = (self.drag, self.cursor)
+                && let Some((node, p)) = self.placed.iter().find(|(n, _)| n.id == out)
+            {
+                let mono = node.outs == 1;
+                Wire {
+                    from: output_port(*p),
+                    to,
+                    mono,
+                    color: if mono { AMBER } else { BLUE },
+                    out,
+                    input: 0,
                 }
+                .draw(&mut wiring);
             }
+            for (node, p) in self.placed.iter().filter(|(n, _)| n.outs > 0) {
+                output_arrow(&mut wiring, *p + Vec2::new(CARD[0], PORT_Y), node.outs);
+            }
+            wiring.push(Primitive::PopClip);
             wiring.append(&mut display.prims);
             wiring.extend(self.targets.iter().map(|(rect, _)| Primitive::InputRegion(*rect)));
+            if self.scroll_max > 0.0 {
+                // The stick scrolls from anywhere on the graph, not only from cards and wires.
+                wiring.push(Primitive::InputRegion(VIEW));
+            }
             for wire in &self.wires {
-                wiring.extend(wire.segments().map(|(a, b)| {
+                wiring.extend(wire.segments().filter_map(|(a, b)| {
                     let min = a.min(b) - Vec2::splat(8.0);
                     let size = (b - a).abs() + Vec2::splat(16.0);
-                    Primitive::InputRegion(Rect::new(min.x, min.y, size.x, size.y))
+                    let region = Rect::new(min.x, min.y, size.x, size.y).intersect(&VIEW);
+                    (region.w > 0.0 && region.h > 0.0).then_some(Primitive::InputRegion(region))
                 }));
             }
             display.prims = wiring;
@@ -839,17 +918,38 @@ impl Patchbay {
     }
 }
 
-fn stereo_marker(ui: &mut Ui, parent: Id, x: f32) {
-    let item = ui.add(parent, at(Rect::new(x, 40.0, 12.0, 16.0)).center());
-    ui.icon(item, "icon:stereo-pair", 10.0, Some("text_variant"));
+fn line(from: Vec2, to: Vec2, width: f32, color: Rgba) -> Primitive {
+    Primitive::Line {
+        from: from.to_array(),
+        to: to.to_array(),
+        width,
+        color,
+    }
 }
 
-fn channels(n: usize) -> &'static str {
-    match n {
-        1 => "MONO",
-        2 => "L R",
-        _ => "MULTI",
-    }
+fn mix(a: Rgba, b: Rgba, t: f32) -> Rgba {
+    Rgba(std::array::from_fn(|i| {
+        (f32::from(a.0[i]) + (f32::from(b.0[i]) - f32::from(a.0[i])) * t).round() as u8
+    }))
+}
+
+fn port_color(channels: usize) -> Rgba {
+    if channels == 1 { AMBER } else { BLUE }
+}
+
+/// Where a wire leaves a card at `p`: under its output arrow.
+fn output_port(p: Vec2) -> Vec2 {
+    p + Vec2::new(CARD[0] + ARROW * 0.5, PORT_Y)
+}
+
+/// A solid arrow pointing out of a card's right edge at `base`.
+fn output_arrow(prims: &mut Vec<Primitive>, base: Vec2, channels: usize) {
+    let half = if channels == 1 { 4.0 } else { 6.0 };
+    let tip = base + Vec2::X * ARROW;
+    prims.extend((-3..=3).map(|i| {
+        let from = base + Vec2::new(1.0, half * i as f32 / 3.0);
+        line(from, tip, 2.4, port_color(channels))
+    }));
 }
 fn at(r: Rect) -> Div {
     Div::new().abs(Some(r.x), Some(r.y), None, None).size(r.w, r.h)
@@ -864,14 +964,13 @@ fn label(ui: &mut Ui, root: Id, text: &str, x: f32, y: f32, w: f32, h: f32, styl
     ui.label(row, text, style);
 }
 
-fn port(ui: &mut Ui, root: Id, p: Vec2, mono: bool, color: Rgba, output: bool) {
-    let h = if mono { 10.0 } else { 14.0 };
-    let marker = at(Rect::new(p.x - 5.0, p.y - h / 2.0, 10.0, h)).radius(5.0);
-    let marker = if output {
-        marker.fill(Fill::Solid(color))
-    } else {
-        marker.fill(Fill::Solid(CARD_FILL)).border(1.0, color)
-    };
+/// A hollow input socket on a card's left edge.
+fn socket(ui: &mut Ui, root: Id, p: Vec2, channels: usize) {
+    let h = if channels == 1 { 10.0 } else { 14.0 };
+    let marker = at(Rect::new(p.x - 5.0, p.y - h / 2.0, 10.0, h))
+        .radius(5.0)
+        .fill(Fill::Solid(CARD_FILL))
+        .border(1.5, port_color(channels));
     ui.add(root, marker);
 }
 
@@ -974,11 +1073,13 @@ mod tests {
         bay.set_graph(&graph(false));
         bay.click(Target::Reveal(4), &mut 0, &mut Output::default());
         bay.build();
+        let port = output_port(bay.placed(1).unwrap());
+        let headset = bay.placed(4).unwrap() + Vec2::new(60.0, 12.0);
         let mut next = 1;
         let mut out = Output::default();
         let mut pointer = |bay: &mut Patchbay, p: Vec2, kind| bay.pointer(Hand::Right, p.x, p.y, kind, &mut next, &mut out);
-        pointer(&mut bay, Vec2::new(220.0, 148.0), PointerKind::Down(Button::Primary));
-        pointer(&mut bay, Vec2::new(750.0, 290.0), PointerKind::Up(Button::Primary));
+        pointer(&mut bay, port, PointerKind::Down(Button::Primary));
+        pointer(&mut bay, headset, PointerKind::Up(Button::Primary));
         let wire = bay.wires[0].point(0.5);
         pointer(&mut bay, wire, PointerKind::Down(Button::Primary));
         assert!(matches!(bay.menu, Some(Menu::Wire(1, 2, _))));
@@ -1008,5 +1109,118 @@ mod tests {
         let rect = |t: Target| bay.targets.iter().find(|(_, x)| *x == t).unwrap().0;
         let (input, add) = (rect(Target::Devices(1)), rect(Target::AddNode));
         assert!(add.x >= input.x + input.w + 8.0 && add.x + add.w <= SIZE[0]);
+    }
+
+    /// `count` active apps, all playing to one pair of speakers.
+    fn crowded(count: u32) -> Patchbay {
+        let mut nodes: Vec<_> = (1..=count)
+            .map(|id| json!({"id":id,"key":format!("app{id}"),"name":format!("App {id}"),"kind":"app","active":true,"ins":0,"outs":2,"volume":80}))
+            .collect();
+        nodes.push(json!({"id":100,"key":"speakers","name":"Speakers","kind":"speaker","active":true,"ins":2,"outs":0,"volume":72}));
+        nodes.push(json!({"id":101,"key":"idle","name":"Idle","kind":"app","active":false,"ins":0,"outs":2,"volume":null}));
+        let links: Vec<_> = (1..=count).map(|id| (id, 100)).collect();
+        let mut bay = Patchbay::new();
+        bay.set_graph(&json!({"nodes":nodes,"links":links,"defaults":[100,null],"profile":"VR","profiles":["VR"]}).to_string());
+        bay.build();
+        bay
+    }
+
+    fn fully_visible(p: Vec2) -> bool {
+        p.y >= VIEW.y && p.y + CARD[1] <= SIZE[1]
+    }
+
+    #[test]
+    fn ten_nodes_fit_in_a_column_without_scrolling() {
+        let bay = crowded(10);
+        assert_eq!(bay.scroll_max, 0.0);
+        assert!((1..=10).all(|id| fully_visible(bay.placed(id).unwrap())));
+        assert!(crowded(11).scroll_max > 0.0);
+    }
+
+    #[test]
+    fn scrolling_reaches_the_last_node_and_keeps_every_wire() {
+        let mut bay = crowded(16);
+        assert!(!fully_visible(bay.placed(16).unwrap()));
+        let (mut next, mut out) = (1, Output::default());
+        // Over empty canvas, in stick-sized steps.
+        for _ in 0..60 {
+            bay.pointer(Hand::Right, 300.0, 500.0, PointerKind::Scroll { dx: 0.0, dy: 10.0 }, &mut next, &mut out);
+        }
+        bay.build();
+        assert!(fully_visible(bay.placed(16).unwrap()));
+        assert!(bay.placed(1).unwrap().y < VIEW.y);
+        assert_eq!(bay.wires.len(), 16, "wires to scrolled-off cards stay");
+        let graph_targets = |t: &Target| matches!(t, Target::Card(_) | Target::Output(_));
+        assert!(bay.targets.iter().filter(|(_, t)| graph_targets(t)).all(|(r, _)| r.y >= VIEW.y));
+        bay.output(true, &crate::model::MainFrame::default(), &mut out);
+        let PanelUpdate::Set { desc, .. } = &out.panels[0] else {
+            panic!("patch bay must set its panel")
+        };
+        assert!(desc.display.prims.contains(&Primitive::InputRegion(VIEW)), "empty canvas takes the stick");
+    }
+
+    #[test]
+    fn an_added_node_is_scrolled_into_view() {
+        let mut bay = crowded(16);
+        bay.click(Target::Reveal(101), &mut 1, &mut Output::default());
+        bay.build();
+        assert!(fully_visible(bay.placed(101).unwrap()));
+    }
+
+    #[test]
+    fn a_half_scrolled_card_is_dragged_from_where_it_was_taken() {
+        let mut bay = crowded(16);
+        bay.scroll = 15.0;
+        bay.build();
+        let before = bay.placed(1).unwrap();
+        assert!(before.y < VIEW.y);
+        let grab = Vec2::new(before.x + 60.0, VIEW.y + 2.0);
+        let (mut next, mut out) = (1, Output::default());
+        bay.pointer(Hand::Right, grab.x, grab.y, PointerKind::Down(Button::Grip), &mut next, &mut out);
+        bay.pointer(Hand::Right, grab.x + 50.0, grab.y + 100.0, PointerKind::Move, &mut next, &mut out);
+        bay.build();
+        assert!((bay.placed(1).unwrap() - (before + Vec2::new(50.0, 100.0))).length() < 0.01);
+    }
+
+    #[test]
+    fn arrowheads_point_from_output_to_input() {
+        let wire = |from, to| Wire { from, to, out: 1, input: 2, mono: false, color: BLUE };
+        for (from, to) in [
+            (Vec2::new(212.0, 100.0), Vec2::new(708.0, 400.0)),
+            (Vec2::new(212.0, 100.0), Vec2::new(260.0, 100.0)),
+        ] {
+            let arrows = wire(from, to).arrows();
+            assert!(!arrows.is_empty());
+            assert!(arrows.iter().all(|(_, dir, _)| dir.x > 0.0));
+        }
+        assert!(wire(Vec2::ZERO, Vec2::new(600.0, 0.0)).arrows().len() > 2);
+        // A cable that has not been pulled out yet.
+        assert!(wire(Vec2::ZERO, Vec2::ZERO).arrows().iter().all(|(tip, dir, _)| tip.is_finite() && dir.is_finite()));
+        let w = wire(Vec2::ZERO, Vec2::new(600.0, 0.0));
+        assert!(w.shade(0.0).0[2] < w.shade(1.0).0[2], "brighter where sound arrives");
+    }
+
+    #[test]
+    fn node_kinds_have_their_role_and_icon() {
+        let node = |kind: &str, ins, outs| Node {
+            id: 1,
+            key: "k".into(),
+            name: "n".into(),
+            kind: kind.into(),
+            active: true,
+            ins,
+            outs,
+            volume: None,
+        };
+        for (kind, ins, outs, column, icon) in [
+            ("app", 0, 2, 0, "icon:apps"),
+            ("mic", 0, 1, 0, "icon:microphone"),
+            ("other", 2, 2, 1, "icon:patchbay"),
+            ("speaker", 2, 0, 2, "icon:volume"),
+            ("recorder", 1, 0, 2, "icon:record"),
+        ] {
+            let node = node(kind, ins, outs);
+            assert_eq!((node.column(), node.icon()), (column, icon));
+        }
     }
 }

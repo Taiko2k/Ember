@@ -1,4 +1,8 @@
 //! PipeWire graph, routing commands and the desktop and VR audio profiles.
+//!
+//! The desktop's state is noted at startup and put back on exit. While Ember has something
+//! changed, `$XDG_STATE_HOME/ember/patchbay-recovery.json` holds the original values and what
+//! Ember set ([`Recovery`]); one found at startup is left from a crash, or from a device that was away at exit.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -7,6 +11,8 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+use crate::panels::audio::{RunError, Runner, Slot};
 
 // ---------------------------------------------------------------- audio graph
 
@@ -332,20 +338,68 @@ impl Default for Profiles {
     }
 }
 
+/// One value Ember changed: the desktop's own, and what Ember made it.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+struct Change<T> {
+    original: T,
+    set: T,
+}
+
+/// What Ember has changed and not yet put back. Written before each change is made.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+struct Recovery {
+    defaults: [Option<Change<String>>; 2],
+    volumes: BTreeMap<String, Change<u16>>,
+    /// Whether each route was, and is now, connected.
+    routes: Vec<(Route, Change<bool>)>,
+}
+
+impl Recovery {
+    fn is_empty(&self) -> bool {
+        self.defaults.iter().all(Option::is_none) && self.volumes.is_empty() && self.routes.is_empty()
+    }
+
+    /// Takes over a default the settings page's recovery could not restore (`slot`).
+    fn adopt(&mut self, kind: usize, slot: &Slot) {
+        let (Some(noted), Some(set)) = (&slot.noted, &slot.set) else { return };
+        match &mut self.defaults[kind] {
+            // The settings page had replaced the patch bay's own choice.
+            Some(change) if change.set == *noted => change.set = set.clone(),
+            Some(_) => {}
+            none => {
+                *none = Some(Change {
+                    original: noted.clone(),
+                    set: set.clone(),
+                })
+            }
+        }
+    }
+}
+
+/// `pactl` with the time limit of [`command`], for recovery on the startup path.
+struct TimedPactl;
+
+impl Runner for TimedPactl {
+    fn run(&mut self, args: &[&str]) -> Result<String, RunError> {
+        command("pactl", args).map_err(RunError::Failed)
+    }
+}
+
 #[derive(Default)]
 struct Backend {
     demo: Option<(Graph, Defaults)>,
 }
 
 impl Backend {
-    fn dump(&self) -> Result<(Graph, Value), String> {
+    fn dump(&self) -> Result<Graph, String> {
         if let Some((graph, _)) = &self.demo {
-            return Ok((graph.clone(), Value::Null));
+            return Ok(graph.clone());
         }
         let raw = command("pw-dump", &[])?;
         let value: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
         let objects = value.as_array().ok_or("PipeWire returned an invalid graph")?;
-        Ok((graph_from_objects(objects), value))
+        Ok(graph_from_objects(objects))
     }
 
     fn defaults(&self) -> Defaults {
@@ -361,7 +415,10 @@ impl Backend {
     }
 
     fn set_default(&mut self, kind: usize, key: &str) -> Result<(), String> {
-        if let Some((_, defaults)) = &mut self.demo {
+        if let Some((graph, defaults)) = &mut self.demo {
+            if !graph.nodes.iter().any(|n| n.key == key) {
+                return Err("No such entity".into());
+            }
             defaults[kind] = Some(key.to_string());
         } else {
             command("pactl", &[["set-default-sink", "set-default-source"][kind], key])?;
@@ -472,6 +529,10 @@ struct Session {
     backend: Backend,
     desktop: Option<(Graph, Defaults)>,
     config: Option<PathBuf>,
+    recovery_file: Option<PathBuf>,
+    recovery: Recovery,
+    /// A crashed session's changes, until the desktop's state can be read.
+    crashed: Option<Recovery>,
     profiles: Profiles,
     activated: bool,
     pending_profile: Profile,
@@ -487,19 +548,35 @@ impl Session {
         let backend = Backend {
             demo: simulated.then(demo),
         };
-        let defaults = backend.defaults();
-        let result = backend.dump();
-        let desktop = result.ok().map(|(graph, raw)| {
-            if !simulated && let Some(path) = user_file("XDG_STATE_HOME", ".local/state", "patchbay-desktop.json") {
-                if let Err(e) = write_private(&path, &json!({"graph": raw, "defaults": defaults})) {
-                    log::warn!("[patchbay] saving the desktop profile: {e}");
-                }
+        if simulated {
+            return Self::open(backend, None, None, None);
+        }
+        Self::open(
+            backend,
+            user_file("XDG_CONFIG_HOME", ".config", "patchbay-profiles.json"),
+            user_file("XDG_STATE_HOME", ".local/state", "patchbay-recovery.json"),
+            // The settings page's changes go first: each notes what it replaced, down to the
+            // default the patch bay had set.
+            crate::panels::audio::recover_session(TimedPactl, crate::panels::audio::session_file_path()),
+        )
+    }
+
+    /// `settings`: what the settings page's crash recovery could not restore, if it ran.
+    fn open(backend: Backend, config: Option<PathBuf>, recovery_file: Option<PathBuf>, settings: Option<[Slot; 2]>) -> Self {
+        let mut crashed = recovery_file
+            .as_ref()
+            .and_then(|path| Some((path, std::fs::read(path).ok()?)))
+            .and_then(|(path, bytes)| {
+                serde_json::from_slice::<Recovery>(&bytes)
+                    .map_err(|e| log::warn!("[patchbay] ignoring an unreadable {}: {e}", path.display()))
+                    .ok()
+            });
+        if let Some(slots) = &settings {
+            let crashed = crashed.get_or_insert_default();
+            for (kind, slot) in slots.iter().enumerate() {
+                crashed.adopt(kind, slot);
             }
-            (graph, defaults.clone())
-        });
-        let config = (!simulated)
-            .then(|| user_file("XDG_CONFIG_HOME", ".config", "patchbay-profiles.json"))
-            .flatten();
+        }
         let mut profiles: Profiles = config
             .as_ref()
             .and_then(|path| std::fs::read(path).ok())
@@ -509,34 +586,160 @@ impl Session {
         if profiles.selected != "Desktop" && !profiles.saved.contains_key(&profiles.selected) {
             profiles.selected = "VR".into();
         }
-        let last_graph = desktop.as_ref().map(|(graph, _)| graph.clone()).unwrap_or_default();
-        Self {
+        let mut session = Self {
             backend,
-            desktop,
+            desktop: None,
             config,
+            recovery_file,
+            recovery: Recovery::default(),
+            crashed,
             profiles,
-            last_graph,
-            defaults,
+            last_graph: Graph::default(),
+            defaults: Defaults::default(),
             activated: false,
             pending_profile: Profile::default(),
             routes_to_restore: BTreeMap::new(),
             volumes_to_restore: BTreeMap::new(),
             changed_defaults: BTreeSet::new(),
+        };
+        if let Err(e) = session.refresh() {
+            log::warn!("[patchbay] cannot read the graph at startup: {e}");
+        }
+        session
+    }
+
+    /// Undoes what a crashed session left changed, where it is still as Ember set it. What
+    /// cannot be undone yet (a missing device) is carried over to this session's exit.
+    fn recover(&mut self, crashed: Recovery) -> Result<(), String> {
+        log::info!("[patchbay] undoing audio changes an earlier session left behind");
+        for (kind, change) in crashed.defaults.into_iter().enumerate() {
+            let Some(change) = change else { continue };
+            let current = self.defaults[kind].as_ref();
+            let set_is_gone = !self.last_graph.nodes.iter().any(|n| n.key == change.set);
+            let undo = match current {
+                None => false,
+                Some(now) if *now == change.set => true,
+                // Only standing in while Ember's device is unplugged: choose it for good.
+                Some(now) if *now == change.original && set_is_gone => true,
+                Some(_) => continue, // chosen since the crash
+            };
+            if undo {
+                match self.backend.set_default(kind, &change.original) {
+                    Ok(()) => continue,
+                    Err(e) => log::warn!("[patchbay] recovering a desktop default: {e}"),
+                }
+            }
+            self.recovery.defaults[kind] = Some(change);
+        }
+        for (key, change) in crashed.volumes {
+            let node = self.last_graph.nodes.iter().find(|n| n.key == key);
+            let failed = match node {
+                Some(node) if node.volume.is_some_and(|v| v.abs_diff(change.set) <= 1) => {
+                    self.backend.volume(node.id, change.original).is_err()
+                }
+                Some(_) => false,
+                // Keys with an object id in them mean nothing after PipeWire restarts.
+                None => !key.contains('#'),
+            };
+            if failed {
+                self.volumes_to_restore.insert(key.clone(), change.original);
+                self.recovery.volumes.insert(key, change);
+            }
+        }
+        // Setting a default moves streams, so look at the links afterwards.
+        self.settle();
+        self.last_graph = self.backend.dump()?;
+        let links = self.last_graph.route_map();
+        for (route, change) in crashed.routes {
+            let link = links.get(&route);
+            if link.is_some() != change.set || change.set == change.original {
+                continue;
+            }
+            // `connect` does nothing when an end no longer exists.
+            let result = match link {
+                Some(&link) => self.backend.disconnect(link),
+                None => self.backend.connect(&self.last_graph, &route),
+            };
+            if let Err(e) = result {
+                log::warn!("[patchbay] recovering a desktop connection: {e}");
+                self.routes_to_restore.insert(route.clone(), change.original);
+                self.recovery.routes.push((route, change));
+            }
+        }
+        Ok(())
+    }
+
+    /// Gives the session manager time to move streams to a new default.
+    fn settle(&self) {
+        if self.backend.demo.is_none() {
+            std::thread::sleep(Duration::from_millis(500));
         }
     }
 
+    /// Notes the desktop's own state, after undoing a crashed session's changes.
+    fn note_desktop(&mut self) -> Result<(), String> {
+        if let Some(crashed) = self.crashed.take() {
+            if let Err(e) = self.recover(crashed.clone()) {
+                self.crashed = Some(crashed);
+                self.recovery = Recovery::default();
+                return Err(e);
+            }
+            self.last_graph = self.backend.dump()?;
+            self.defaults = self.backend.defaults();
+            self.save_recovery();
+        }
+        let mut defaults = self.defaults.clone();
+        for (default, change) in defaults.iter_mut().zip(&self.recovery.defaults) {
+            if let Some(change) = change {
+                *default = Some(change.original.clone());
+            }
+        }
+        self.desktop = Some((self.last_graph.clone(), defaults));
+        Ok(())
+    }
+
+    /// The recovery file exists exactly while something is left to put back.
+    fn save_recovery(&self) {
+        let Some(path) = &self.recovery_file else { return };
+        let result = if self.recovery.is_empty() {
+            match std::fs::remove_file(path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+                _ => Ok(()),
+            }
+        } else {
+            write_private(path, &self.recovery)
+        };
+        if let Err(e) = result {
+            log::warn!("[patchbay] saving the recovery file: {e}");
+        }
+    }
+
+    /// Records a change on disk, makes it, and forgets it again if it failed.
+    fn recorded(
+        &mut self,
+        record: impl FnOnce(&mut Recovery),
+        change: impl FnOnce(&mut Self) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let before = self.recovery.clone();
+        record(&mut self.recovery);
+        let recorded = self.recovery != before;
+        if recorded {
+            self.save_recovery();
+        }
+        let result = change(self);
+        if result.is_err() && recorded {
+            self.recovery = before;
+            self.save_recovery();
+        }
+        result
+    }
+
     fn refresh(&mut self) -> Result<(), String> {
-        let (graph, raw) = self.backend.dump()?;
+        let graph = self.backend.dump()?;
         self.defaults = self.backend.defaults();
         if self.desktop.is_none() {
-            if self.backend.demo.is_none()
-                && let Some(path) = user_file("XDG_STATE_HOME", ".local/state", "patchbay-desktop.json")
-            {
-                if let Err(e) = write_private(&path, &json!({"graph": raw, "defaults": self.defaults})) {
-                    log::warn!("[patchbay] saving the desktop profile: {e}");
-                }
-            }
-            self.desktop = Some((graph.clone(), self.defaults.clone()));
+            self.last_graph = graph;
+            return self.note_desktop();
         }
         if self.activated
             && let Some(profile) = self.profiles.saved.get(&self.profiles.selected)
@@ -572,11 +775,19 @@ impl Session {
             }
         });
         self.routes_to_restore.entry(route.clone()).or_insert(baseline);
-        if let Some(link) = current {
-            self.backend.disconnect(link)
-        } else {
-            self.backend.connect(&self.last_graph, &route)
-        }
+        let original = self.routes_to_restore[&route];
+        self.recorded(
+            |recovery| {
+                recovery.routes.retain(|(old, _)| *old != route);
+                if original != connected {
+                    recovery.routes.push((route.clone(), Change { original, set: connected }));
+                }
+            },
+            |session| match current {
+                Some(link) => session.backend.disconnect(link),
+                None => session.backend.connect(&session.last_graph, &route),
+            },
+        )
     }
 
     fn set_default(&mut self, kind: usize, key: &str) -> Result<(), String> {
@@ -584,7 +795,16 @@ impl Session {
             return Ok(());
         }
         let before = self.last_graph.route_map();
-        self.backend.set_default(kind, key)?;
+        let original = self.desktop.as_ref().and_then(|(_, defaults)| defaults[kind].clone());
+        self.recorded(
+            |recovery| {
+                recovery.defaults[kind] = original.filter(|original| original != key).map(|original| Change {
+                    original,
+                    set: key.to_string(),
+                });
+            },
+            |session| session.backend.set_default(kind, key),
+        )?;
         self.changed_defaults.insert(kind);
         self.refresh()?;
         let after = self.last_graph.route_map();
@@ -603,10 +823,19 @@ impl Session {
         let Some(node) = self.last_graph.nodes.iter().find(|n| n.key == key) else {
             return Ok(());
         };
+        let id = node.id;
         if let Some(volume) = node.volume {
             self.volumes_to_restore.entry(key.to_string()).or_insert(volume);
         }
-        self.backend.volume(node.id, value)
+        let original = self.volumes_to_restore.get(key).copied();
+        self.recorded(
+            |recovery| {
+                if let Some(original) = original {
+                    recovery.volumes.insert(key.to_string(), Change { original, set: value });
+                }
+            },
+            |session| session.backend.volume(id, value),
+        )
     }
 
     fn restore(&mut self) {
@@ -626,11 +855,12 @@ impl Session {
         for (kind, key) in defaults.iter().enumerate() {
             if let Some(key) = key
                 && self.defaults[kind].as_ref() != Some(key)
+                && let Err(e) = self.backend.set_default(kind, key)
             {
-                if let Err(e) = self.backend.set_default(kind, key) {
-                    log::warn!("[patchbay] restoring desktop default: {e}");
-                }
+                log::warn!("[patchbay] restoring desktop default: {e}");
+                continue;
             }
+            self.recovery.defaults[kind] = None;
         }
         if !changed_defaults.is_empty() || self.defaults != defaults {
             let _ = self.refresh();
@@ -667,8 +897,14 @@ impl Session {
                     self.volumes_to_restore.insert(key, volume);
                     log::warn!("[patchbay] restoring desktop volume: {e}");
                 }
+            } else if !key.contains('#') {
+                self.volumes_to_restore.insert(key, volume); // unplugged or closed for now
             }
         }
+        // Whatever is still to be restored stays on disk for the next start.
+        self.recovery.volumes.retain(|key, _| self.volumes_to_restore.contains_key(key));
+        self.recovery.routes.retain(|(route, _)| self.routes_to_restore.contains_key(route));
+        self.save_recovery();
     }
 
     fn apply_profile(&mut self) -> Result<(), String> {
@@ -1093,5 +1329,163 @@ mod profile_tests {
         next.restore();
         next.refresh().unwrap();
         assert!(!linked(&next.last_graph, 1, 6));
+    }
+
+    struct Files(PathBuf);
+
+    impl Files {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("ember-patchbay-test-{}-{name}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            Self(dir)
+        }
+        fn recovery(&self) -> PathBuf {
+            self.0.join("patchbay-recovery.json")
+        }
+        /// Starts a session on `backend` as it was left.
+        fn open(&self, backend: Backend) -> Session {
+            Session::open(backend, None, Some(self.recovery()), None)
+        }
+        fn first(&self) -> Session {
+            self.open(Backend { demo: Some(demo()) })
+        }
+    }
+
+    impl Drop for Files {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn volume(g: &Graph, key: &str) -> Option<u16> {
+        g.nodes.iter().find(|n| n.key == key)?.volume
+    }
+
+    fn remove_node(backend: &mut Backend, key: &str) -> Node {
+        let graph = &mut backend.demo.as_mut().unwrap().0;
+        let i = graph.nodes.iter().position(|n| n.key == key).unwrap();
+        let node = graph.nodes.remove(i);
+        graph.links.retain(|l| l.out_node != node.id && l.in_node != node.id);
+        node
+    }
+
+    #[test]
+    fn a_clean_exit_leaves_no_recovery_file() {
+        let files = Files::new("clean");
+        let mut session = files.first();
+        assert!(!files.recovery().exists());
+        session.run(Request::Default(0, 6)).unwrap();
+        session.run(Request::Volume(1, 30)).unwrap();
+        session.run(Request::Route(1, 6, true)).unwrap();
+        assert!(files.recovery().exists());
+        session.restore();
+        assert!(!files.recovery().exists());
+    }
+
+    #[test]
+    fn the_start_after_a_crash_restores_the_desktop_first() {
+        let files = Files::new("crash");
+        let mut session = files.first();
+        session.run(Request::Default(0, 9)).unwrap();
+        session.run(Request::Default(0, 6)).unwrap();
+        session.run(Request::Volume(1, 30)).unwrap();
+        session.run(Request::Route(1, 6, true)).unwrap();
+        session.run(Request::Route(2, 6, false)).unwrap();
+        // The process dies here: no restore.
+        let mut next = files.open(session.backend);
+        let (graph, defaults) = next.desktop.as_ref().unwrap();
+        assert_eq!(defaults[0].as_deref(), Some("Headset"));
+        assert_eq!(next.defaults[0].as_deref(), Some("Headset"));
+        assert_eq!(volume(graph, "Firefox"), Some(80));
+        assert!(!linked(graph, 1, 6) && linked(graph, 2, 6));
+        assert!(!files.recovery().exists());
+        // The new session's own changes end at the same desktop.
+        next.run(Request::Default(0, 6)).unwrap();
+        next.restore();
+        next.refresh().unwrap();
+        assert_eq!(next.defaults[0].as_deref(), Some("Headset"));
+    }
+
+    #[test]
+    fn choices_made_after_the_crash_stand() {
+        let files = Files::new("since");
+        let mut session = files.first();
+        session.run(Request::Default(0, 6)).unwrap();
+        session.run(Request::Volume(1, 30)).unwrap();
+        let mut backend = session.backend;
+        backend.set_default(0, "HDMI display").unwrap();
+        backend.volume(1, 55).unwrap();
+        let next = files.open(backend);
+        let (graph, defaults) = next.desktop.as_ref().unwrap();
+        assert_eq!(defaults[0].as_deref(), Some("HDMI display"));
+        assert_eq!(volume(graph, "Firefox"), Some(55));
+        assert!(!files.recovery().exists());
+    }
+
+    #[test]
+    fn a_missing_original_device_is_remembered_until_it_returns() {
+        let files = Files::new("missing");
+        let mut session = files.first();
+        session.run(Request::Default(0, 6)).unwrap();
+        session.run(Request::Volume(5, 20)).unwrap();
+        let mut backend = session.backend;
+        let mut headset = remove_node(&mut backend, "Headset");
+        let mut next = files.open(backend);
+        assert_eq!(next.desktop.as_ref().unwrap().1[0].as_deref(), Some("Headset"));
+        // Still away at exit: kept for the next start.
+        next.restore();
+        assert!(files.recovery().exists());
+        let mut last = files.open(next.backend);
+        headset.volume = Some(20);
+        last.backend.demo.as_mut().unwrap().0.nodes.push(headset);
+        last.restore();
+        last.refresh().unwrap();
+        assert_eq!(last.defaults[0].as_deref(), Some("Headset"));
+        assert_eq!(volume(&last.last_graph, "Headset"), Some(72));
+        assert!(!files.recovery().exists());
+    }
+
+    /// `pactl` on a demo backend, for the settings page's side of recovery.
+    struct DemoPactl<'a>(&'a mut Backend);
+
+    impl Runner for DemoPactl<'_> {
+        fn run(&mut self, args: &[&str]) -> Result<String, RunError> {
+            let kind = usize::from(args[0].ends_with("source"));
+            match args {
+                [_] => Ok(self.0.defaults()[kind].clone().unwrap_or_default()),
+                [_, key] => self.0.set_default(kind, key).map(|()| String::new()).map_err(RunError::Failed),
+                _ => Err(RunError::Failed("unexpected".into())),
+            }
+        }
+    }
+
+    #[test]
+    fn both_audio_systems_unwind_to_the_desktop_default() {
+        // (patch bay's choice, settings page's note and choice, the default at the crash)
+        for (name, bay, noted, set, now) in [
+            ("bay-last", Some(6), "Headset", "HDMI display", "Desktop speakers"),
+            ("page-last", Some(6), "Desktop speakers", "HDMI display", "HDMI display"),
+            ("page-only", None, "Headset", "HDMI display", "HDMI display"),
+        ] {
+            for unplugged in [false, true] {
+                let files = Files::new(&format!("{name}-{unplugged}"));
+                let mut session = files.first();
+                if let Some(id) = bay {
+                    session.run(Request::Default(0, id)).unwrap();
+                }
+                let mut backend = session.backend;
+                backend.set_default(0, now).unwrap();
+                let page = files.0.join("audio-session.json");
+                write_private(&page, &json!({"output": {"noted": noted, "set": set}, "input": {}})).unwrap();
+                if unplugged {
+                    remove_node(&mut backend, "Headset");
+                }
+                let slots = crate::panels::audio::recover_session(DemoPactl(&mut backend), Some(page.clone()));
+                assert!(slots.is_some() && !page.exists());
+                let next = Session::open(backend, None, Some(files.recovery()), slots);
+                assert_eq!(next.desktop.as_ref().unwrap().1[0].as_deref(), Some("Headset"), "{name} {unplugged}");
+                assert_eq!(files.recovery().exists(), unplugged, "{name}");
+            }
+        }
     }
 }

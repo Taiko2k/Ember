@@ -469,9 +469,9 @@ shadow_dy = 8
 shadow_blur = 14
 shadow_spread = -1
 
-# The same material in the patch bay's own drawing scale, where 10 px comes out as 16 mm.
+# The same material in the patch bay's own drawing scale, where 10 px comes out as 16 mm (a compact card takes a tighter corner).
 [glass.patch_node]
-radius = 10
+radius = 8
 tint = "card"
 opacity_base = 0.66
 opacity_smoke = 0.0
@@ -534,10 +534,10 @@ weight = 400
 color = "#9AA4B2"
 tabular = true
 
-[text.patch_default]
-size = 10
+[text.patch_title]
+size = 11
 weight = 500
-color = "#11141A"
+color = "#E9EEF5"
 
 # ---- Glass per sky -----------------------------------------------------------------------
 # `[sky.<name>]` holds the same tables as this file and is applied over it while that sky is

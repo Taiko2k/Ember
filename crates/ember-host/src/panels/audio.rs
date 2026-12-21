@@ -11,7 +11,8 @@
 //!   it is still the one Ember set, so a change made elsewhere during the session stands. The
 //!   same decision ([`restore_target`]) is used when the user picks "Desktop default".
 //! * While a slot holds something, `$XDG_DATA_HOME/ember/audio-session.json` records both slots.
-//!   The next start restores from it first (after a crash) and deletes it.
+//!   The next start restores from it first (after a crash) and deletes it. The patch bay runs
+//!   that recovery ([`recover_session`]) before it notes the desktop's own defaults.
 //! * A preferred device that is not connected is applied when it shows up: the worker re-reads
 //!   the devices every [`MISSING_POLL`] while one is missing, and every [`WATCH_POLL`] while the
 //!   Audio page is open (`audio.watch_devices {"on": bool}`); otherwise it sleeps.
@@ -262,24 +263,38 @@ impl<R: Runner> Engine<R> {
 
     /// Crash recovery, then the preferences.
     pub fn startup(&mut self) {
-        if let Some(p) = self.file.clone() {
-            if let Ok(text) = std::fs::read_to_string(&p) {
-                match serde_json::from_str::<SessionFile>(&text) {
-                    Ok(f) => {
-                        log::info!("[audio] restoring the desktop defaults from an earlier session");
-                        self.read_defaults();
-                        self.slot = [f.output, f.input];
-                        for k in KINDS {
-                            self.restore(k);
-                        }
-                    }
-                    Err(e) => log::warn!("[audio] ignoring an unreadable {}: {e}", p.display()),
-                }
-                let _ = std::fs::remove_file(&p);
-            }
-        }
-        self.slot = Default::default();
+        self.recover();
         self.refresh();
+    }
+
+    /// Puts back what a crashed session left changed and deletes its file. `None` without a
+    /// file; otherwise the slots whose noted device could not be made the default again.
+    /// The file stays when the current defaults cannot be read.
+    fn recover(&mut self) -> Option<[Slot; 2]> {
+        let p = self.file.clone()?;
+        let text = std::fs::read_to_string(&p).ok()?;
+        let mut failed = <[Slot; 2]>::default();
+        match serde_json::from_str::<SessionFile>(&text) {
+            Ok(f) => {
+                log::info!("[audio] restoring the desktop defaults from an earlier session");
+                self.read_defaults();
+                self.slot = [f.output, f.input];
+                if KINDS.iter().any(|k| self.slot[k.idx()].set.is_some() && self.cur[k.idx()].is_none()) {
+                    log::warn!("[audio] cannot read the current defaults; keeping {}", p.display());
+                    self.slot = Default::default();
+                    return None;
+                }
+                for k in KINDS {
+                    let slot = self.slot[k.idx()].clone();
+                    if !self.restore(k) {
+                        failed[k.idx()] = slot;
+                    }
+                }
+            }
+            Err(e) => log::warn!("[audio] ignoring an unreadable {}: {e}", p.display()),
+        }
+        let _ = std::fs::remove_file(&p);
+        Some(failed)
     }
 
     /// Re-reads devices and defaults; applies a preferred device that has (re)appeared.
@@ -455,15 +470,21 @@ impl<R: Runner> Engine<R> {
     }
 
     /// Puts the noted default back when Ember still owns the current one; forgets the slot.
-    fn restore(&mut self, kind: Kind) {
+    /// `false` when the device could not be made the default.
+    fn restore(&mut self, kind: Kind) -> bool {
         let i = kind.idx();
+        let mut ok = true;
         if let Some(t) = restore_target(&self.slot[i], self.cur[i].as_deref()).map(str::to_string) {
             match self.run.run(&[kind.set_default(), &t]) {
                 Ok(_) => self.cur[i] = Some(t),
-                Err(e) => log::warn!("[audio] restoring {t}: {e:?}"),
+                Err(e) => {
+                    log::warn!("[audio] restoring {t}: {e:?}");
+                    ok = false;
+                }
             }
         }
         self.slot[i] = Slot::default();
+        ok
     }
 
     /// The crash file exists exactly while Ember holds a changed default.
@@ -478,6 +499,12 @@ impl<R: Runner> Engine<R> {
             log::warn!("[audio] writing {}: {e}", p.display());
         }
     }
+}
+
+/// Undoes what a crashed session's preferences left changed, before anything notes the
+/// desktop's defaults. See [`Engine::recover`] for the result.
+pub fn recover_session<R: Runner>(run: R, file: Option<PathBuf>) -> Option<[Slot; 2]> {
+    Engine::new(run, file, None, None).recover()
 }
 
 // ---------------------------------------------------------------- the worker and its handle

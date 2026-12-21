@@ -107,8 +107,8 @@ fn body(id: &str) -> Option<&'static str> {
         "icon:grid" => {
             "<rect x='4' y='4' width='6.5' height='6.5' rx='1.6' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/><rect x='13.5' y='4' width='6.5' height='6.5' rx='1.6' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/><rect x='4' y='13.5' width='6.5' height='6.5' rx='1.6' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/><rect x='13.5' y='13.5' width='6.5' height='6.5' rx='1.6' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/>"
         }
-        "icon:stereo-pair" => {
-            "<rect x='5' y='11' width='14' height='10' rx='2' fill='none' stroke='#fff' stroke-width='1.7'/><path d='M8 11V8a4 4 0 0 1 8 0v3' fill='none' stroke='#fff' stroke-width='1.7'/>"
+        "icon:record" => {
+            "<circle cx='12' cy='12' r='9' fill='none' stroke='#fff' stroke-width='1.7'/><circle cx='12' cy='12' r='3.2' fill='none' stroke='#fff' stroke-width='1.7'/>"
         }
         "icon:patchbay" => {
             "<rect x='3' y='4' width='5.5' height='4.5' rx='1' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/><rect x='3' y='15.5' width='5.5' height='4.5' rx='1' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/><rect x='15.5' y='9.75' width='5.5' height='4.5' rx='1' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/><path d='M8.5 6.25h2.5a2 2 0 012 2v3.75h2.5M8.5 17.75h2.5a2 2 0 002-2V12' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/>"
