@@ -20,3 +20,5 @@ captures/
 /crates/ember-orb/preview/
 /crates/ember-env/preview/
 /crates/ember-ui/preview/
+# Artwork still in progress (the images already tracked for the README stay tracked)
+/data/branding/*
