@@ -6,7 +6,7 @@ Windows can be placed from your desktop into the VR environment and moved indepe
 
 This project is a vibe coded research concept and is alpha quality. Run at your own risk.
 
-![Ember in the headset: a terminal window above the dock, over the Afterglow sky](data/branding/ember-xr-screenshot.webp)
+![The Ember dashboard with the Files app open above the dock, over the Afterglow sky](data/branding/ember-xr-files.webp)
 
 ## Features
 
