@@ -48,6 +48,8 @@ pub struct Visual {
     pub press: Option<Fill>,
     pub clip: bool,
     pub interactive: bool,
+    /// How far the node rises while hovered, px (it moves with the hover fade).
+    pub lift: f32,
 }
 
 fn lp(v: f32) -> LengthPercentage {
@@ -189,6 +191,9 @@ impl Div {
     }
     pub fn radius(mut self, r: f32) -> Self {
         self.vis.radii = Radii::all(r);
+        if let Some(glass) = &mut self.vis.glass {
+            glass.radii = self.vis.radii;
+        }
         self
     }
     pub fn radii(mut self, r: [f32; 4]) -> Self {
@@ -208,6 +213,12 @@ impl Div {
         self.vis.glass = Some(g);
         self
     }
+    /// The dashboard's one floating material (`glass.card`) with its hairline edge: cards,
+    /// menus, tooltips, notices and the keyboard tray. `smoke` is 1 over a game, else 0.
+    pub fn card(self, theme: &Theme, smoke: f32) -> Self {
+        self.glass(theme.glass("card", smoke))
+            .border(1.0, theme.color("card_border"))
+    }
     /// A themed flat surface: see [`Theme::surface`].
     pub fn surface(self, theme: &Theme, name: &str) -> Self {
         let (fill, radii, shadow) = theme.surface(name);
@@ -224,6 +235,11 @@ impl Div {
     pub fn press(mut self, f: Fill) -> Self {
         self.vis.press = Some(f);
         self.vis.interactive = true;
+        self
+    }
+    /// Rise by `px` while hovered. Only what is drawn moves; the hit area stays.
+    pub fn lift(mut self, px: f32) -> Self {
+        self.vis.lift = px;
         self
     }
     pub fn clip(mut self) -> Self {
@@ -308,6 +324,12 @@ enum Kind {
         bar: Rgba,
         content: Id,
     },
+    /// A history line, newest value at the right edge.
+    Graph {
+        values: Vec<f32>,
+        capacity: usize,
+        color: Rgba,
+    },
 }
 
 struct Node {
@@ -337,6 +359,9 @@ pub struct Ui {
     last: Option<DisplayList>,
     pointer: (f32, f32),
     hover: Option<Id>,
+    /// Hover strength of the node under the pointer when the tree was cleared: what the pointer
+    /// rests on after the rebuild carries on from there.
+    settle_hover: Option<f32>,
     pressed: Option<Id>,
     drag: Option<Id>,
     animate: bool,
@@ -362,6 +387,7 @@ impl Ui {
             last: None,
             pointer: (-1.0, -1.0),
             hover: None,
+            settle_hover: None,
             pressed: None,
             drag: None,
             animate: false,
@@ -532,6 +558,10 @@ impl Ui {
 
     /// Drop everything under the root (use before rebuilding after a theme change).
     pub fn clear(&mut self) {
+        self.settle_hover = self
+            .hover
+            .and_then(|id| self.nodes[id.0 as usize].as_ref())
+            .map(|n| n.hover_amount);
         let r = self.root;
         self.remove_children(r);
     }
@@ -769,6 +799,20 @@ impl Ui {
         }
     }
 
+    /// A history graph of 0..=1 values, oldest first. `capacity` values fill the width; a shorter
+    /// history sits against the right edge.
+    pub fn graph(&mut self, parent: Id, div: Div, values: &[f32], capacity: usize, color: Rgba) -> Id {
+        self.alloc(
+            div,
+            Kind::Graph {
+                values: values.to_vec(),
+                capacity: capacity.max(2),
+                color,
+            },
+            Some(parent),
+        )
+    }
+
     /// Vertical scroll list. Returns `(scroll_node, content_node)`; add rows to the content.
     pub fn scroll_list(&mut self, parent: Id, div: Div) -> (Id, Id) {
         let bar = self.color("scrollbar");
@@ -855,7 +899,7 @@ impl Ui {
                     &mut n.hover_amount,
                     n.hovered,
                     hover_ms,
-                    n.vis.hover.is_some(),
+                    n.vis.hover.is_some() || n.vis.lift != 0.0,
                 ),
                 (
                     &mut n.press_amount,
@@ -951,6 +995,9 @@ impl Ui {
         self.layout_dirty = false;
         self.paint_dirty = true;
         self.refresh_hover();
+        if let (Some(amount), Some(id)) = (self.settle_hover.take(), self.hover) {
+            self.node_mut(id).hover_amount = amount;
+        }
     }
 
     fn assign_rects(&mut self, id: Id, px: f32, py: f32) {
@@ -1037,6 +1084,7 @@ impl Ui {
                 press_amount,
             )
         };
+        let first = out.len();
         if let Some(g) = &vis.glass {
             out.push(Primitive::Glass {
                 rect,
@@ -1078,6 +1126,11 @@ impl Ui {
                         .map(Primitive::Text),
                 );
             }
+            Kind::Graph {
+                values,
+                capacity,
+                color,
+            } => paint_graph(rect, values, *capacity, *color, out),
             Kind::Icon { id: icon, tint } => {
                 let s = rect.w.min(rect.h);
                 let r = Rect::new(
@@ -1175,6 +1228,7 @@ impl Ui {
                 });
             }
         }
+        let lift = vis.lift * hover_amount * (1.0 - press_amount);
         let hover_amount = if vis.press.is_some() {
             hover_amount * (1.0 - press_amount)
         } else {
@@ -1236,6 +1290,9 @@ impl Ui {
         }
         if clip {
             out.push(Primitive::PopClip);
+        }
+        if lift != 0.0 {
+            crate::motion::shift_y(&mut out[first..], -lift);
         }
     }
 
@@ -1407,6 +1464,43 @@ impl Ui {
             return self.scroll_offset(s) != o;
         }
         false
+    }
+}
+
+fn paint_graph(rect: Rect, values: &[f32], capacity: usize, color: Rgba, out: &mut Vec<Primitive>) {
+    const LINE: f32 = 2.0;
+    const COLUMN: f32 = 3.0;
+    let values = &values[values.len().saturating_sub(capacity)..];
+    if values.len() < 2 || rect.w <= 0.0 || rect.h <= LINE {
+        return;
+    }
+    let step = rect.w / (capacity - 1) as f32;
+    let left = rect.right() - step * (values.len() - 1) as f32;
+    let y = |v: f32| rect.bottom() - LINE * 0.5 - v.clamp(0.0, 1.0) * (rect.h - LINE);
+    // The area under the line, in narrow columns.
+    let columns = ((rect.right() - left) / COLUMN).ceil().max(1.0) as usize;
+    let width = (rect.right() - left) / columns as f32;
+    for c in 0..columns {
+        let x = c as f32 * width;
+        let at = (x + width * 0.5) / step;
+        let i = (at as usize).min(values.len() - 2);
+        let top = y(values[i] + (values[i + 1] - values[i]) * (at - i as f32));
+        out.push(Primitive::Rect {
+            rect: Rect::new(left + x, top, width, rect.bottom() - top),
+            radii: Radii::default(),
+            fill: Fill::Solid(color.with_alpha(0.12)),
+            border: None,
+            shadow: None,
+        });
+    }
+    for (i, pair) in values.windows(2).enumerate() {
+        let x = left + step * i as f32;
+        out.push(Primitive::Line {
+            from: [x, y(pair[0])],
+            to: [x + step, y(pair[1])],
+            width: LINE,
+            color,
+        });
     }
 }
 

@@ -18,6 +18,7 @@ const MODE_RING: u32 = 3;
 const MODE_OCCLUDER: u32 = 4;
 const MODE_BORDER: u32 = 5;
 const MODE_BUTTON: u32 = 6;
+const MODE_BACKDROP: u32 = 7;
 
 /// Must match `Frame` in shaders/common.glsl (std140).
 #[repr(C)]
@@ -42,7 +43,7 @@ struct PushConstants {
 pub struct LaserScene {
     /// (panel model, (half width, half height, corner radius, cylinder half-angle)).
     pub occluders: Vec<(Mat4, Vec4)>,
-    /// (unit cube model, linear colour).
+    /// (model whose z axis spans the beam, -z = far end; linear colour, alpha = strength left there).
     pub beams: Vec<(Mat4, Vec4)>,
     /// (unit quad scaled to the outer radius, linear colour with alpha = outer radius in mm).
     pub rings: Vec<(Mat4, Vec4)>,
@@ -227,6 +228,22 @@ impl LaserLayer {
         }
     }
 
+    /// Dims the sky behind the dashboard, so text without a panel reads against bright parts of
+    /// it. Inside the environment's own pass, after the environment.
+    pub fn record_backdrop(&self, cmd: vk::CommandBuffer, extent: vk::Extent2D, model: Mat4, opacity: f32) {
+        let d = &self.device;
+        unsafe {
+            d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, self.pipes.blend);
+            d.cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::GRAPHICS, self.layout, 0, &[self.set], &[]);
+            d.cmd_set_viewport(cmd, 0, &[vk::Viewport { x: 0.0, y: 0.0, width: extent.width as f32, height: extent.height as f32, min_depth: 0.0, max_depth: 1.0 }]);
+            d.cmd_set_scissor(cmd, 0, &[vk::Rect2D { offset: vk::Offset2D::default(), extent }]);
+            d.cmd_set_depth_test_enable(cmd, false);
+            d.cmd_set_depth_write_enable(cmd, false);
+            self.push(cmd, model, Vec4::new(0.0, 0.0, 0.0, opacity), MODE_BACKDROP);
+            d.cmd_draw(cmd, 6, 1, 0, 0);
+        }
+    }
+
     /// Draw the pointers after windows and the orb have populated depth.
     pub fn record_pointers(&self, cmd: vk::CommandBuffer, scene: &LaserScene) {
         let d = &self.device;
@@ -247,7 +264,7 @@ impl LaserLayer {
             }
             for (m, c) in &scene.beams {
                 self.push(cmd, *m, *c, MODE_LASER);
-                d.cmd_draw(cmd, 36, 1, 0, 0);
+                d.cmd_draw(cmd, 6, 1, 0, 0);
             }
             for (m, c) in &scene.rings {
                 self.push(cmd, *m, *c, MODE_RING);

@@ -23,7 +23,11 @@ row_text = "#2B3A44"
 sidebar_tint = "#FFFFFF66"
 hover_fill = "accent@0.10"
 hover_fill_strong = "accent@0.18"
-selected_fill = "accent@0.16"
+selected_fill = "primary@0.14"
+selected_border = "primary@0.6"
+card = "#F4F9FC"
+card_border = "#17232B26"
+card_rule = "#17232B26"
 press_fill = "accent@0.28"
 switch_track_off = "#B8C4CC"
 switch_knob_off = "#FFFFFF"
@@ -89,6 +93,13 @@ weight = 600
 color = "text_variant"
 [text.tab_selected]
 color = "tertiary"
+
+[glass.card]
+glow = "transparent"
+opacity_base = 0.78
+env_gain = [0.20, 0.22, 0.24]
+top_light = "#FFFFFF40"
+highlight = "#FFFFFFA0"
 
 [glass.default]
 radius = 52

@@ -8,7 +8,7 @@ layout(location = 0) out vec4 outColor;
 layout(std430, set = 0, binding = 0) readonly buffer Inst { vec4 d[]; } inst;
 layout(set = 0, binding = 1) uniform sampler2D atlas;
 layout(set = 0, binding = 2) uniform sampler2D env;
-layout(push_constant) uniform PC { vec2 target; float text_gamma; float pad; vec4 r0; vec4 r1; vec4 r2; vec4 panel; } pc;
+layout(push_constant) uniform PC { vec2 target; float text_gamma; float opacity; vec4 r0; vec4 r1; vec4 r2; vec4 panel; } pc;
 const uint S = 16u;
 const uint CLIPS = 16384u * S;
 const float PI = 3.14159265;
@@ -90,6 +90,24 @@ vec3 envLookup(vec3 dl) {
     return textureLod(env, uv, 0.0).rgb;
 }
 
+// Glass lit from beneath: a dark body that lets a little of the sky through, light rising from
+// the bottom edge (strongest in the middle), a lit line along that edge and a soft rim.
+vec4 litGlass(uint b, vec2 uv, float height, float depth, vec2 n, vec3 behind, float gainScale) {
+    vec4 g = inst.d[b + 14u];          // near strength, near px, far strength, far px
+    vec4 m = inst.d[b + 6u];           // body lift, px scale
+    vec3 rim = inst.d[b + 12u].rgb;
+    float up = (1.0 - uv.y) * height;
+    float across = 1.0 - pow(abs(uv.x * 2.0 - 1.0), 2.5);
+    float line = 1.0 - smoothstep(0.6 * m.y, 1.7 * m.y, depth);
+    float opacity = inst.d[b + 13u].x;
+    vec3 c = inst.d[b + 8u].rgb * opacity * (1.0 + m.x * (1.0 - uv.y));
+    c += behind * inst.d[b + 11u].xyz * gainScale / (1.0 + 4.0 * lum(behind));
+    c += inst.d[b + 9u].rgb * (g.x * exp(-up / g.y) + g.z * exp(-up / g.w)) * (0.35 + 0.65 * across);
+    c += inst.d[b + 10u].rgb * line * smoothstep(0.1, 1.0, -n.y) * (0.25 + 0.65 * across);
+    c += rim * line * (0.33 + clamp(n.y, 0.0, 1.0));
+    return vec4(c, clamp(opacity, 0.0, 1.0));
+}
+
 vec4 glass(uint b, vec2 p, vec4 box, vec4 radii, float d) {
     vec4 tint = inst.d[b + 8u];
     vec4 topc = inst.d[b + 9u];
@@ -128,6 +146,8 @@ vec4 glass(uint b, vec2 p, vec4 box, vec4 radii, float d) {
     float fres = g1.w + (1.0 - g1.w) * pow(1.0 - cosT, 5.0);
 
     vec3 behind = envLookup(Tr);
+    if (!dome && inst.d[b + 6u].z > 0.5)
+        return litGlass(b, uv, box.w, depth, outward, behind, 1.0 - envg.w * smoke);
     vec3 refl = envLookup(R);
     vec3 lit = behind * envg.xyz * (1.0 - envg.w * smoke);
     vec3 spec = refl * fres * g3.x;
@@ -237,7 +257,7 @@ void main() {
         o = glass(b, p, box, radii, d) * cov(d, width);
         dither = true;
     }
-    o *= clipCoverage;
+    o *= clipCoverage * pc.opacity;
     if (dither) o.rgb += (ign(gl_FragCoord.xy) - 0.5) * (1.0 / 255.0) * (0.04 + 1.5 * max(o.r, max(o.g, o.b))) * o.a;
     outColor = vec4(clamp(o.rgb, vec3(0.0), vec3(o.a)), o.a);
 }

@@ -49,7 +49,7 @@ fn one_window_is_flat_and_fills_the_main_area() {
     approx(t.size.x, 1888.0 * mpp);
     approx(t.size.y, 1048.0 * mpp);
     approx3(t.pose.normal(), a.normal());
-    assert!(t.corner_radius > 0.0 && t.corner_radius <= 12.0 * mpp + 1e-6);
+    assert!(t.corner_radius > 0.0 && t.corner_radius <= 15.0 * mpp + 1e-6);
 }
 
 #[test]

@@ -160,6 +160,15 @@ pub struct Saved {
     last_interaction_ns: Option<u64>,
 }
 
+/// A key pressed while the keyboard types into the dashboard itself (`Keyboard::set_capture`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Typed {
+    Text(String),
+    Backspace,
+    Enter,
+    Escape,
+}
+
 /// Where the launcher is, in the dashboard anchor's frame (metres): the island's left edge,
 /// centre x and bottom edge, and the dock's plane.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -186,6 +195,11 @@ pub struct Keyboard {
     /// Key held down by the trigger (code, hand): sent pressed, released on Up.
     held: Option<(u32, Hand)>,
     latched: Vec<(Mod, u32)>,
+    /// Keys go to `typed` instead of the desktop.
+    capture: bool,
+    typed: Vec<Typed>,
+    /// Opened by the search field: closes again with it.
+    search_opened: bool,
     caps: bool,
     over_game: bool,
     scale: f32,
@@ -222,6 +236,9 @@ impl Keyboard {
             btn_hovered: false,
             held: None,
             latched: Vec::new(),
+            capture: false,
+            typed: Vec::new(),
+            search_opened: false,
             caps: false,
             over_game: false,
             scale: 1.0,
@@ -267,6 +284,9 @@ impl Keyboard {
         if !changed {
             return;
         }
+        self.keys.clear();
+        self.btn_target = None;
+        self.btn_tip = None;
         let t = self.kb_ui.theme();
         let s = if t.has_dim("keyboard.scale") { t.dim("keyboard.scale") } else { 1.0 };
         self.scale = if s.is_finite() && s > 0.1 { s } else { 1.0 };
@@ -298,6 +318,59 @@ impl Keyboard {
     }
 
     // ------------------------------------------------------------ input
+
+    /// Fade the key highlights.
+    pub fn advance_motion(&mut self, dt_ms: f32) {
+        self.kb_ui.advance_motion(dt_ms);
+    }
+
+    /// Sends typing to the dashboard (`take_typed`) while `on`, instead of to the desktop. Keys
+    /// held in the desktop are let go first.
+    pub fn set_capture(&mut self, on: bool, out: &mut Output) {
+        if on == self.capture {
+            return;
+        }
+        self.release_all(out);
+        self.capture = on;
+        self.typed.clear();
+        if !on && std::mem::take(&mut self.search_opened) {
+            self.close(out);
+        }
+    }
+
+    pub fn take_typed(&mut self) -> Vec<Typed> {
+        std::mem::take(&mut self.typed)
+    }
+
+    /// Shows the keyboard for the dashboard's own search field.
+    pub fn open_for_search(&mut self) {
+        if !self.saved.open {
+            self.open(false);
+            self.search_opened = true;
+        }
+    }
+
+    /// A key to the desktop, unless the dashboard is taking the keys.
+    fn send(&self, code: u32, pressed: bool, out: &mut Output) {
+        if !self.capture {
+            out.commands.push(Self::key_cmd(code, pressed));
+        }
+    }
+
+    /// What key `i` types with the modifiers as they are.
+    fn typed_by(&self, def: &KeyDef) -> Option<Typed> {
+        if self.latched.iter().any(|(m, _)| matches!(m, Mod::Ctrl | Mod::Alt)) {
+            return None;
+        }
+        match (def.code, def.cap) {
+            (14, _) => Some(Typed::Backspace),
+            (28, _) => Some(Typed::Enter),
+            (1, _) => Some(Typed::Escape),
+            (_, Cap::Space) => Some(Typed::Text(" ".into())),
+            (_, Cap::Char) => Some(self.legends(def).0).filter(|t| !t.is_empty()).map(Typed::Text),
+            _ => None,
+        }
+    }
 
     fn key_cmd(code: u32, pressed: bool) -> Command {
         Command {
@@ -344,6 +417,8 @@ impl Keyboard {
         self.saved.auto_opened = false;
         self.saved.last_interaction_ns = None;
         self.hovered = None;
+        self.kb_ui.pointer_leave();
+        self.search_opened = false;
         self.rebuild_btn = true;
     }
 
@@ -373,10 +448,10 @@ impl Keyboard {
     pub fn release_all(&mut self, out: &mut Output) {
         self.grab = None;
         if let Some((code, _)) = self.held.take() {
-            out.commands.push(Self::key_cmd(code, false));
+            self.send(code, false, out);
         }
-        for (_, code) in self.latched.drain(..) {
-            out.commands.push(Self::key_cmd(code, false));
+        for (_, code) in std::mem::take(&mut self.latched) {
+            self.send(code, false, out);
         }
         self.rebuild_kb = true;
     }
@@ -430,18 +505,17 @@ impl Keyboard {
             PointerKind::Enter | PointerKind::Move => {
                 self.pointer[h] = (x, y);
                 let k = self.key_at(x, y);
+                self.kb_ui.pointer_move(x, y);
                 if k != self.hovered {
                     self.hovered = k;
-                    self.rebuild_kb = true;
                     if k.is_some() && crate::settings::hover_haptics() {
                         Self::haptic(out, hand, 0.12, 10);
                     }
                 }
             }
             PointerKind::Leave => {
-                if self.hovered.take().is_some() {
-                    self.rebuild_kb = true;
-                }
+                self.kb_ui.pointer_leave();
+                self.hovered = None;
             }
             PointerKind::Down(Button::Primary) => {
                 let Some(i) = self.key_at(x, y) else { return };
@@ -474,10 +548,10 @@ impl Keyboard {
             // Tap a modifier: it stays down for the next key (or until tapped again).
             if let Some(pos) = self.latched.iter().position(|(lm, _)| *lm == m) {
                 let (_, code) = self.latched.remove(pos);
-                out.commands.push(Self::key_cmd(code, false));
+                self.send(code, false, out);
             } else {
                 self.latched.push((m, def.code));
-                out.commands.push(Self::key_cmd(def.code, true));
+                self.send(def.code, true, out);
             }
             self.rebuild_kb = true;
             return;
@@ -488,18 +562,22 @@ impl Keyboard {
         if def.code == CAPS_LOCK {
             self.caps = !self.caps;
         }
-        out.commands.push(Self::key_cmd(def.code, true));
+        if self.capture {
+            let typed = self.typed_by(&def);
+            self.typed.extend(typed);
+        }
+        self.send(def.code, true, out);
         self.held = Some((def.code, hand));
         self.rebuild_kb = true;
     }
 
     fn release_held(&mut self, out: &mut Output) {
         let Some((code, _)) = self.held.take() else { return };
-        out.commands.push(Self::key_cmd(code, false));
+        self.send(code, false, out);
         // One-shot modifiers: released after the key they modified (not after Caps Lock).
         if code != CAPS_LOCK {
-            for (_, m) in self.latched.drain(..) {
-                out.commands.push(Self::key_cmd(m, false));
+            for (_, m) in std::mem::take(&mut self.latched) {
+                self.send(m, false, out);
             }
         }
         self.rebuild_kb = true;
@@ -547,8 +625,7 @@ impl Keyboard {
     fn build_button(&mut self) {
         let ui = &mut self.btn_ui;
         ui.clear();
-        // Light, clear glass (concept2): the keyboard keeps the glass material.
-        let glass = ui.theme().glass("clear", if self.over_game { 1.0 } else { 0.0 });
+        let glass = ui.theme().glass("card", if self.over_game { 1.0 } else { 0.0 });
         let root = ui.root();
         let outer = ui.add(root, Div::new().col().pad_ltrb(BTN_GUTTER, 0.0, BTN_GUTTER, BTN_GUTTER));
         let mut island = Div::new().size(BTN, BTN).center().glass(glass).radius(BTN / 2.0).interactive();
@@ -569,20 +646,8 @@ impl Keyboard {
         // Tooltip below (7.1).
         self.btn_tip = None;
         if self.btn_hovered {
-            let bg = Fill::Solid(ui.color("raised").with_alpha(0.92));
-            let border = ui.color("outline");
-            let tip = ui.add(
-                root,
-                Div::new()
-                    .abs(Some(BTN_GUTTER - 20.0), Some(BTN + 6.0), None, None)
-                    .h(30.0)
-                    .w(BTN + 40.0)
-                    .center()
-                    .radius(ui.dim("radius.md"))
-                    .fill(bg)
-                    .border(1.0, border),
-            );
-            ui.label(tip, "Keyboard", "tooltip");
+            let place = Div::new().abs(Some(BTN_GUTTER - 20.0), Some(BTN + 6.0), None, None).w(BTN + 40.0);
+            let tip = crate::tooltip(ui, root, place, "Keyboard");
             self.btn_tip = Some(tip);
         }
         self.rebuild_btn = false;
@@ -626,20 +691,14 @@ impl Keyboard {
         let latched: Vec<u32> = self.latched.iter().map(|(_, c)| *c).collect();
         let held = self.held.map(|(c, _)| c);
         let caps = self.caps;
-        let hovered = self.hovered;
+        let smoke = if self.over_game { 1.0 } else { 0.0 };
         let name = self.keymap.name.clone();
         let ui = &mut self.kb_ui;
         ui.clear();
         self.keys.clear();
-        // Light, clear glass (concept2): the keyboard keeps the glass material.
-        let mut glass = ui.theme().glass("clear", if self.over_game { 1.0 } else { 0.0 });
-        glass.opacity_base *= 0.45;
-        glass.env_gain = glass.env_gain.map(|gain| gain * 0.3);
-        glass.reflect_gain *= 0.35;
-        glass.shadow = None;
         let root = ui.root();
         let outer = ui.add(root, Div::new().col().pad(KB_GUTTER));
-        let tray = ui.add(outer, Div::new().col().pad(14.0).glass(glass).radius(22.0));
+        let tray = ui.add(outer, Div::new().col().pad(14.0).card(ui.theme(), smoke).radius(ui.dim("radius.xl")));
         let style = |ui: &Ui, size: f32, weight: u16, color: Rgba| {
             let mut s = ui.text_style("label");
             s.size = size;
@@ -647,14 +706,12 @@ impl Keyboard {
             s.color = color;
             s
         };
-        let mut index = 0usize;
         for (r, row) in defs.iter().enumerate() {
             let line = ui.add(tray, Div::new().row());
             for (k, def) in row.iter().enumerate() {
-                let hover = hovered == Some(index);
                 let on = latched.contains(&def.code) || (def.code == CAPS_LOCK && caps);
                 let down = held == Some(def.code);
-                let (fill, border, text) = if hover || on {
+                let (fill, border, text) = if on {
                     (Fill::Solid(Self::scaled(accent, 0.28)), Self::scaled(accent, 0.55), accent)
                 } else {
                     let stops = vec![Stop { at: 0.0, color: cap_top }, Stop { at: 1.0, color: cap_bottom }];
@@ -662,38 +719,40 @@ impl Keyboard {
                 };
                 let (bw, bc) = if down { (2.5, accent) } else { (1.0, border) };
                 let cell = ui.add(line, Div::new().size(unit * def.units, unit).pad(3.0).no_shrink());
-                let key = ui.add(cell, Div::new().grow(1.0).center().radius(11.0).fill(fill).border(bw, bc).interactive());
+                let key = ui.add(cell, Div::new().grow(1.0).center().radius(10.0).fill(fill).border(bw, bc).hover(Fill::Solid(accent.with_alpha(0.16))));
                 match def.cap {
                     Cap::Char => {
                         let (main, sh, alt) = &legends[r][k];
-                        let dim = Rgba([text.0[0], text.0[1], text.0[2], (text.0[3] as f32 * 0.62) as u8]);
-                        let st = style(ui, 20.0, 500, text);
-                        ui.label_styled(key, main, st, 0.5, false);
+                        let dim = Rgba([text.0[0], text.0[1], text.0[2], (text.0[3] as f32 * 0.78) as u8]);
+                        let st = style(ui, 21.0, 500, text);
+                        // Clear of the corner symbol, unless a third one needs the opposite corner.
+                        let nudge = if !sh.is_empty() && alt.is_empty() { 14.0 } else { 0.0 };
+                        let centre = ui.add(key, Div::new().margin_ltrb(nudge, nudge, 0.0, 0.0));
+                        ui.label_styled(centre, main, st, 0.5, false);
                         if !sh.is_empty() {
-                            let b = ui.add(key, Div::new().abs(Some(7.0), Some(3.0), None, None));
-                            let st = style(ui, 15.0, 500, dim);
+                            let b = ui.add(key, Div::new().abs(Some(7.0), Some(1.0), None, None));
+                            let st = style(ui, 18.0, 500, dim);
                             ui.label_styled(b, sh, st, 0.0, false);
                         }
                         if !alt.is_empty() {
-                            let b = ui.add(key, Div::new().abs(None, None, Some(7.0), Some(3.0)));
-                            let st = style(ui, 15.0, 500, dim);
+                            let b = ui.add(key, Div::new().abs(None, None, Some(7.0), Some(1.0)));
+                            let st = style(ui, 18.0, 500, dim);
                             ui.label_styled(b, alt, st, 1.0, false);
                         }
                     }
                     Cap::Named(n) => {
-                        let st = style(ui, 15.0, 500, if hover || on { accent } else { named_c });
+                        let st = style(ui, 16.0, 500, if on { accent } else { named_c });
                         ui.label_styled(key, n, st, 0.5, false);
                     }
                     Cap::Icon(i) => {
-                        ui.icon(key, i, 24.0, Some(if hover || on { "accent" } else { "text_variant" }));
+                        ui.icon(key, i, 24.0, Some(if on { "accent" } else { "text_variant" }));
                     }
                     Cap::Space => {
-                        let st = style(ui, 15.0, 500, if hover { accent } else { Self::scaled(named_c, 0.75) });
+                        let st = style(ui, 15.0, 500, Self::scaled(named_c, 0.8));
                         ui.label_styled(key, &name, st, 0.5, false);
                     }
                 }
                 self.keys.push((cell, *def));
-                index += 1;
             }
         }
         self.rebuild_kb = false;

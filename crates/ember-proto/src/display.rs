@@ -22,7 +22,7 @@
 
 use serde::{Deserialize, Serialize};
 
-pub const DISPLAY_LIST_VERSION: u32 = 2;
+pub const DISPLAY_LIST_VERSION: u32 = 3;
 pub const MAX_GRADIENT_STOPS: usize = 4;
 pub const MAX_CLIP_DEPTH: usize = 32;
 
@@ -204,6 +204,21 @@ pub struct Image {
     pub tint: Option<Rgba>,
 }
 
+/// Light shining up into a glass body from its bottom edge. Distances are in logical px.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Underglow {
+    /// Light inside the body, and the lit line along the bottom edge.
+    pub color: Rgba,
+    pub edge: Rgba,
+    /// Two falloffs added together: a bright one at the edge and a faint one reaching further up.
+    pub near: f32,
+    pub near_px: f32,
+    pub far: f32,
+    pub far_px: f32,
+    /// How much brighter the body tint is at the top than at the bottom (0 = even).
+    pub lift: f32,
+}
+
 /// Smoked-glass material parameters (FEATURES 9). All colours/gains come from the theme.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct GlassParams {
@@ -236,6 +251,9 @@ pub struct GlassParams {
     /// Strength of the reflected environment (before Fresnel).
     pub reflect_gain: f32,
     pub saturation: f32,
+    /// Lit-from-below glass. It replaces `top_light`, `pool` and the reflection; `highlight`
+    /// then colours the whole rim, brightest along the top.
+    pub glow: Option<Underglow>,
     /// Soft shadow under the island, drawn first (spill colour is just another shadow).
     pub shadow: Option<Shadow>,
 }

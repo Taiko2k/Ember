@@ -100,6 +100,8 @@ impl Status {
     pub fn set_theme(&mut self, toml: &str) {
         let r = if toml.trim().is_empty() { Ok(self.ui.set_theme(Theme::default())) } else { self.ui.reload_theme(toml) };
         if r.unwrap_or(false) {
+            self.clock = None;
+            self.date = None;
             self.rebuild = true;
         }
     }
@@ -147,7 +149,7 @@ impl Status {
         self.rebuild = false;
         let ui = &mut self.ui;
         ui.clear();
-        let halo = ui.theme().shadow("float");
+        let halo = ui.theme().shadow("status");
         let root = ui.root();
         let row = ui.add(root, Div::new().row().items(Align::FLEX_END).gap(ui.dim("status.gap")).pad(ui.dim("status.pad")));
         let floating = |ui: &mut Ui, parent: Id| {
@@ -158,7 +160,11 @@ impl Status {
             }
             ui.add(parent, d)
         };
-        let time = ui.add(row, Div::new().row().items(Align::FLEX_END).gap(18.0));
+        let mut time = Div::new().row().items(Align::FLEX_END).gap(18.0);
+        if let Some(h) = halo {
+            time = time.shadow(h).radius(ui.dim("radius.lg"));
+        }
+        let time = ui.add(row, time);
         self.clock = Some(ui.label(time, &crate::model::clock_text(self.time.0, self.time.1), "status_clock"));
         // Boxes line up by their bottom edge, so the big clock's letters sit higher than the small texts'.
         // Padding (not margin, which a bottom-aligned box ignores) raises the others by the difference.

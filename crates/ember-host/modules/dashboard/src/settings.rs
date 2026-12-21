@@ -1,6 +1,7 @@
 //! The dashboard's settings page (FEATURES 8).
 //!
-//! The Settings rail button opens the page. General holds the agent and feedback switches.
+//! The Settings rail button opens the page: one board of floating cards with every setting on
+//! show at once, no tabs and no backing panel. It takes the main window's place and width.
 //! The host saves these values in `$XDG_CONFIG_HOME/ember/settings.toml`. It sends the effective
 //! values in the `Settings` signal, and switches send changes through `ember_settings`.
 //!
@@ -9,6 +10,9 @@
 use serde::Deserialize;
 use ember_proto::{Button, Command, CommandId, CommandKind, Event, Hand, Output, PanelDesc, PanelId, PanelUpdate, Placement, PointerKind, Pose, SoundCue};
 use ember_ui::display::{Fill, Rgba, Stop};
+
+use crate::LIFT;
+use crate::model::MainFrame;
 use ember_ui::{AlignItemsReexport as Align, Div, Fonts, Id, PanelSize, Theme, Ui};
 
 
@@ -24,12 +28,8 @@ pub fn hover_haptics() -> bool {
 }
 pub const KEY: &str = "ember_settings";
 
-/// FEATURES 8: 1100×720 px at 0.78 m per 720 px.
-const METRES_PER_PX: f32 = 0.78 / 720.0;
-/// The main area's centre (the flat window row, see the orb's offset), a hair in front of it.
-const PAGE_POS: [f32; 3] = [0.0, 0.08, -0.34];
-/// Switch rows: shorter than 8.7's 104 px so every group (with Display) fits the page.
-const ROW_H: f32 = 68.0;
+/// A sky's picture on its card, px.
+const SKY_H: f32 = 116.0;
 
 /// The host's `Settings` signal.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -63,7 +63,6 @@ pub enum Field {
     ScreenshotShortcut,
 }
 
-const COMPONENTS: [Field; 1] = [Field::Agent];
 const CONTROLS: [Field; 2] = [Field::BlockGameInput, Field::ScreenshotShortcut];
 const FEEDBACK: [Field; 3] = [Field::Sounds, Field::KeySounds, Field::HoverHaptics];
 
@@ -81,7 +80,7 @@ impl Field {
 
     fn title(self) -> &'static str {
         match self {
-            Field::Agent => "Agent",
+            Field::Agent => "Voice agent",
             Field::Sounds => "UI sounds",
             Field::KeySounds => "Keyboard key sounds",
             Field::HoverHaptics => "Hover haptics",
@@ -124,34 +123,16 @@ impl Field {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Tab {
-    General,
-    Controls,
-    Environment,
-    About,
-}
-
-const TABS: [(Tab, &str, &str); 4] = [
-    (Tab::General, "icon:settings", "General"),
-    (Tab::Controls, "icon:controller", "Controls"),
-    (Tab::Environment, "icon:weather-clear-night", "Environment"),
-    (Tab::About, "icon:info", "About"),
-];
-
 // ---------------------------------------------------------------- the page
 
 pub struct Page {
     ui: Ui,
     open: bool,
-    pub tab: Tab,
     pub values: Values,
     switches: Vec<(Id, Field)>,
-    tabs: Vec<(Id, Tab)>,
     skies: Vec<(Id, bool)>,
-    /// The last switch group on the page (for the fit test).
-    last: Option<Id>,
-    /// The General tab's App UI scale slider: the desktop's selectable scales, the current one's
+    over_game: bool,
+    /// The App UI scale slider: the desktop's selectable scales, the current one's
     /// index, and the slider and its readout. The scale is applied when the slider is let go.
     ui_scales: Vec<f64>,
     ui_index: usize,
@@ -159,8 +140,8 @@ pub struct Page {
     ui_readout: Option<Id>,
     ui_drag: bool,
     rebuild: bool,
-    sent: Option<([f32; 2], Pose)>,
-    pub placement: Pose,
+    /// Size in px, pose and width in metres.
+    sent: Option<([f32; 2], Pose, f32)>,
     hand: Option<Hand>,
 }
 
@@ -175,12 +156,10 @@ impl Page {
         Page {
             ui: Ui::new(Theme::default(), Fonts::embedded(), PanelSize::Fit),
             open: false,
-            tab: Tab::General,
             values: Values::default(),
             switches: Vec::new(),
-            tabs: Vec::new(),
             skies: Vec::new(),
-            last: None,
+            over_game: false,
             ui_scales: Vec::new(),
             ui_index: 0,
             ui_slider: None,
@@ -188,9 +167,17 @@ impl Page {
             ui_drag: false,
             rebuild: true,
             sent: None,
-            placement: Pose { pos: PAGE_POS, rot: [0.0, 0.0, 0.0, 1.0] },
             hand: None,
         }
+    }
+
+    pub fn advance_motion(&mut self, dt_ms: f32) {
+        self.ui.advance_motion(dt_ms);
+    }
+
+    pub fn set_over_game(&mut self, over: bool) {
+        self.over_game = over;
+        self.rebuild = true;
     }
 
     pub fn is_open(&self) -> bool {
@@ -216,6 +203,10 @@ impl Page {
     fn set_theme(&mut self, toml: &str) {
         let changed = if toml.trim().is_empty() { self.ui.set_theme(Theme::default()) } else { self.ui.reload_theme(toml).unwrap_or(false) };
         if changed {
+            self.switches.clear();
+            self.skies.clear();
+            self.ui_slider = None;
+            self.ui_readout = None;
             self.rebuild = true;
             self.sent = None;
         }
@@ -223,8 +214,7 @@ impl Page {
 
     /// The host's values (also its answer to a switch).
     pub fn set_values(&mut self, v: Values) {
-        self.rebuild |= self.tab == Tab::Environment
-            && (self.values.afterglow != v.afterglow || self.values.afterglow_unavailable != v.afterglow_unavailable);
+        self.rebuild |= self.values.afterglow != v.afterglow || self.values.afterglow_unavailable != v.afterglow_unavailable;
         self.values = v;
         for (id, f) in &self.switches {
             self.ui.set_switch(*id, f.get(&v));
@@ -243,7 +233,7 @@ impl Page {
         if self.ui_scales != scales {
             self.ui_scales = scales.to_vec();
             self.ui_index = index;
-            self.rebuild |= self.open && self.tab == Tab::General;
+            self.rebuild = true;
         } else if self.ui_index != index {
             self.ui_index = index;
             if let Some(slider) = self.ui_slider {
@@ -268,7 +258,7 @@ impl Page {
     }
 
     fn interactive(&self, id: Id) -> bool {
-        self.switches.iter().any(|(i, _)| *i == id) || self.tabs.iter().any(|(i, _)| *i == id) || self.skies.iter().any(|(i, _)| *i == id)
+        self.switches.iter().any(|(i, _)| *i == id) || self.skies.iter().any(|(i, _)| *i == id)
     }
 
     pub fn pointer(&mut self, hand: Hand, x: f32, y: f32, kind: PointerKind, out: &mut Output) {
@@ -335,13 +325,7 @@ impl Page {
                     self.feedback(out, hand, true);
                 }
                 ember_ui::Event::Click(id) => {
-                    if let Some(tab) = self.tabs.iter().find(|(i, _)| *i == id).map(|(_, t)| *t) {
-                        self.feedback(out, hand, true);
-                        if tab != self.tab {
-                            self.tab = tab;
-                            self.rebuild = true;
-                        }
-                    } else if let Some(&(_, afterglow)) = self.skies.iter().find(|(i, _)| *i == id)
+                    if let Some(&(_, afterglow)) = self.skies.iter().find(|(i, _)| *i == id)
                         && afterglow != self.values.afterglow
                     {
                         self.values.afterglow = afterglow;
@@ -360,175 +344,122 @@ impl Page {
 
     // ------------------------------------------------------------ drawing
 
-    fn rule(ui: &mut Ui, parent: Id, w: Option<f32>) {
-        let fill = ui.fill("separator");
-        let mut d = Div::new().h(ui.dim("border.hair")).fill(fill).no_shrink();
-        d = match w {
-            Some(w) => d.w(w),
-            None => d.w_pct(1.0),
+    /// A glass card with its title.
+    fn card(ui: &mut Ui, column: Id, title: &str, smoke: f32) -> Id {
+        let card = Div::new().col().w_pct(1.0).pad(ui.dim("space.lg")).gap(ui.dim("page.card_gap")).card(ui.theme(), smoke);
+        let card = ui.add(column, card);
+        ui.label(card, title, "card_title");
+        card
+    }
+
+    fn switch_rows(&mut self, card: Id, fields: &[Field]) {
+        let ui = &mut self.ui;
+        for (i, f) in fields.iter().enumerate() {
+            if i > 0 {
+                let rule = ui.fill("card_rule");
+                ui.add(card, Div::new().h(ui.dim("border.hair")).w_pct(1.0).fill(rule).no_shrink());
+            }
+            let row = ui.add(card, Div::new().row().items(Align::CENTER).w_pct(1.0).gap(ui.dim("space.md")));
+            let text = ui.add(row, Div::new().col().w(0.0).grow(1.0).gap(2.0));
+            ui.label(text, f.title(), "card_row");
+            let help = ui.text_style("card_help");
+            ui.label_styled(text, f.help(), help, 0.0, true);
+            let switch = ui.switch(row, f.get(&self.values));
+            self.switches.push((switch, *f));
+        }
+    }
+
+    /// One sky: its picture, its name on a dark foot, and an amber outline and check when chosen.
+    fn sky(&mut self, card: Id, afterglow: bool, title: &str, image: &str, width: f32) {
+        let selected = self.values.afterglow == afterglow;
+        let ui = &mut self.ui;
+        let radius = ui.dim("radius.md");
+        let mut frame = Div::new().pad(3.0).size(width, SKY_H + 6.0).no_shrink().radius(radius).press(ui.fill("press_fill")).lift(LIFT);
+        frame = if selected {
+            frame.fill(ui.fill("selected_fill")).border(2.0, ui.color("selected_border"))
+        } else {
+            frame.border(1.0, ui.color("card_rule"))
         };
-        ui.add(parent, d);
+        let frame = ui.add(card, frame);
+        let inner = width - 6.0;
+        let picture = ui.add(frame, Div::new().size(inner, SKY_H).radius(radius - 3.0).clip());
+        // The pictures are square: show their middle.
+        let square = ui.add(picture, Div::new().abs(Some(0.0), Some((SKY_H - inner) * 0.5), None, None).size(inner, inner));
+        ui.icon(square, image, inner, None);
+        let shade = Fill::Linear {
+            from: [0.5, 0.0],
+            to: [0.5, 1.0],
+            stops: vec![Stop { at: 0.0, color: Rgba::new(10, 12, 16, 0) }, Stop { at: 1.0, color: Rgba::new(10, 12, 16, 210) }],
+        };
+        let foot = ui.add(picture, Div::new().row().items(Align::FLEX_END).abs(Some(0.0), None, Some(0.0), Some(0.0)).h(58.0).pad_xy(12.0, 8.0).fill(shade));
+        // White in every theme: it lies on the picture.
+        let mut name = ui.text_style("card_row");
+        name.color = Rgba::new(233, 238, 245, 255);
+        ui.label_styled(foot, title, name, 0.0, false);
+        if selected {
+            let disc = ui.fill("primary");
+            let check = ui.add(picture, Div::new().abs(None, Some(9.0), Some(9.0), None).size(26.0, 26.0).center().radius(13.0).fill(disc));
+            ui.icon(check, "icon:check", 18.0, Some("on_primary"));
+        }
+        self.skies.push((frame, afterglow));
     }
 
     fn build(&mut self) {
-        let ui = &mut self.ui;
-        ui.clear();
+        self.ui.clear();
         self.switches.clear();
-        self.tabs.clear();
         self.skies.clear();
-        self.last = None;
         self.ui_slider = None;
         self.ui_readout = None;
-        let d = |ui: &Ui, n: &str| ui.dim(n);
-        let root = ui.root();
-        let panel = ui.add(root, Div::new().row().w(d(ui, "settings.width")).h(d(ui, "settings.height")).surface(ui.theme(), "panel").clip());
-        let page = ui.add(panel, Div::new().col().w(d(ui, "settings.page_w")).pad(d(ui, "settings.pad")).gap(d(ui, "space.md")));
-        let (title, subtitle) = match self.tab {
-            Tab::General => ("General", "Changes are saved automatically."),
-            Tab::Controls => ("Controls", "How your controllers work with Ember."),
-            Tab::Environment => ("Environment", "Choose a sky for your home. Changes are saved automatically."),
-            Tab::About => ("About", ""),
-        };
-        if self.tab != Tab::About {
-            ui.label(page, title, "title");
-            ui.label(page, subtitle, "subtitle");
-            let gap = d(ui, "space.sm");
-            let r = ui.add(page, Div::new().w_pct(1.0).margin_xy(0.0, gap).col());
-            Self::rule(ui, r, None);
-        }
-        match self.tab {
-            Tab::General | Tab::Controls => {
-                let groups: &[(&str, &[Field])] = if self.tab == Tab::General { &[("Components", &COMPONENTS), ("Feedback", &FEEDBACK)] } else { &[("Input", &CONTROLS)] };
-                for &(heading, fields) in groups {
-                    let group = ui.add(page, Div::new().col().w_pct(1.0).margin_ltrb(0.0, d(ui, "space.sm"), 0.0, 0.0));
-                    self.last = Some(group);
-                    ui.label(group, heading, "heading");
-                    for (i, f) in fields.iter().enumerate() {
-                        if i > 0 {
-                            Self::rule(ui, group, None);
-                        }
-                        let row = ui.add(group, Div::new().row().items(Align::CENTER).h(ROW_H).w_pct(1.0).gap(d(ui, "space.lg")));
-                        let text = ui.add(row, Div::new().col().grow(1.0).gap(d(ui, "space.xs")));
-                        ui.label(text, f.title(), "row_title");
-                        ui.label(text, f.help(), "help");
-                        let sw = ui.switch(row, f.get(&self.values));
-                        self.switches.push((sw, *f));
-                    }
-                }
-                if self.tab == Tab::General && self.ui_scales.len() > 1 {
-                    let group = ui.add(page, Div::new().col().w_pct(1.0).margin_ltrb(0.0, d(ui, "space.sm"), 0.0, 0.0));
-                    self.last = Some(group);
-                    ui.label(group, "Display", "heading");
-                    let row = ui.add(group, Div::new().row().items(Align::CENTER).h(ROW_H).w_pct(1.0).gap(d(ui, "space.lg")));
-                    let text = ui.add(row, Div::new().col().grow(1.0).gap(d(ui, "space.xs")));
-                    ui.label(text, "App UI scale", "row_title");
-                    ui.label(text, "The desktop's interface scale. Windows keep their size in VR.", "help");
-                    let track = ui.add(row, Div::new().row().items(Align::CENTER).w(240.0));
-                    let last = (self.ui_scales.len() - 1) as f32;
-                    self.ui_slider = Some(ui.slider(track, 0.0, last, 1.0, self.ui_index as f32));
-                    let value = ui.add(row, Div::new().w(64.0).center());
-                    let readout = ui.label(value, "", "readout");
-                    if let Some(scale) = self.ui_scales.get(self.ui_index) {
-                        ui.set_text(readout, &format!("{:.0}%", scale * 100.0));
-                    }
-                    self.ui_readout = Some(readout);
-                }
-            }
-            Tab::Environment => {
-                for (afterglow, title, detail, icon, horizon) in [
-                    (false, "Aurora", "Stars and teal northern lights", "icon:weather-clear-night", Rgba::new(28, 121, 106, 255)),
-                    (true, "Afterglow", "Crimson clouds over mountain ridges", "icon:daytime-sunset", Rgba::new(182, 52, 29, 255)),
-                ] {
-                    if afterglow && self.values.afterglow_unavailable {
-                        ui.label(page, "Afterglow is unavailable this session.", "help");
-                        continue;
-                    }
-                    let selected = self.values.afterglow == afterglow;
-                    let mut card = Div::new().row().items(Align::CENTER).w_pct(1.0).pad(d(ui, "space.lg")).gap(d(ui, "space.lg"))
-                        .radius(d(ui, "radius.lg")).hover(ui.fill("hover_fill_strong")).press(ui.fill("press_fill")).interactive();
-                    if selected {
-                        card = card.fill(ui.fill("selected_fill")).border(d(ui, "border.hair"), ui.color("accent"));
-                    } else {
-                        card = card.fill(ui.fill("list_bg"));
-                    }
-                    let row = ui.add(page, card);
-                    let swatch = Fill::Linear {
-                        from: [0.5, 0.0],
-                        to: [0.5, 1.0],
-                        stops: vec![
-                            Stop { at: 0.0, color: Rgba::new(13, 12, 24, 255) },
-                            Stop { at: 0.85, color: horizon },
-                            Stop { at: 1.0, color: Rgba::new(18, 16, 22, 255) },
-                        ],
-                    };
-                    let tile = ui.add(row, Div::new().size(140.0, 90.0).center().radius(d(ui, "radius.md")).fill(swatch));
-                    ui.icon(tile, icon, d(ui, "icon.md"), Some("text"));
-                    let text = ui.add(row, Div::new().col().grow(1.0).gap(d(ui, "space.xs")));
-                    ui.label(text, title, "row_title");
-                    ui.label(text, detail, "help");
-                    if selected {
-                        ui.icon(row, "icon:check", d(ui, "icon.md"), Some("accent"));
-                    }
-                    self.skies.push((row, afterglow));
-                }
-            }
-            Tab::About => {
-                let col = ui.add(page, Div::new().col().items(Align::CENTER).w_pct(1.0).gap(d(ui, "space.md")));
-                ui.icon(col, "asset:ember-mascot-front", 390.0, None);
-                let brand = ui.add(col, Div::new().row().items(Align::CENTER).gap(d(ui, "space.md")));
-                ui.icon(brand, "icon:ember", 44.0, Some("accent"));
-                let mut big = ui.text_style("title");
-                big.size = 48.0;
-                ui.label_styled(brand, "Ember XR", big, 0.5, false);
-                let mut by = ui.text_style("subtitle");
-                by.size = 21.0;
-                ui.label_styled(col, "by Taiko2k", by, 0.5, false);
-                Self::rule(ui, col, Some(240.0));
-                ui.label(col, "An app-centric VR dashboard for GNOME on Monado.", "help");
-                ui.label(col, "Licensed under the GNU GPL v3 or later.", "help");
-            }
-        }
-        let divider = ui.fill("separator");
-        ui.add(panel, Div::new().w(d(ui, "border.hair")).h_pct(1.0).fill(divider));
-        let tint = ui.fill("sidebar_tint");
-        let tabs = ui.add(panel, Div::new().col().w(d(ui, "settings.tabs_w")).pad(d(ui, "settings.tab_pad")).gap(d(ui, "space.xs")).fill(tint));
-        let hd = ui.add(tabs, Div::new().row().items(Align::CENTER).gap(d(ui, "space.md")).pad_xy(d(ui, "space.sm"), d(ui, "space.md")));
-        ui.icon(hd, "icon:ember", d(ui, "settings.logo"), Some("accent"));
-        ui.label(hd, "Ember", "title_small");
-        for (tab, icon, name) in TABS {
-            let sel = tab == self.tab;
-            let mut dv = Div::new()
-                .row()
-                .items(Align::CENTER)
-                .h(d(ui, "settings.tab_h"))
-                .pad_xy(d(ui, "space.md"), 0.0)
-                .gap(d(ui, "space.md"))
-                .radius(d(ui, "radius.md"))
-                .hover(ui.fill("hover_fill_strong"))
-                .interactive();
-            if sel {
-                dv = dv.fill(ui.fill("selected_fill"));
-            }
-            let row = ui.add(tabs, dv);
-            if sel {
-                let bar = ui.fill("accent");
-                ui.add(
-                    row,
-                    Div::new()
-                        .abs(Some(0.0), Some(d(ui, "settings.selection_top")), None, None)
-                        .size(d(ui, "settings.selection_w"), d(ui, "settings.selection_h"))
-                        .fill(bar)
-                        .radius(d(ui, "settings.selection_radius")),
-                );
-            }
-            ui.icon(row, icon, d(ui, "icon.sm"), Some(if sel { "accent" } else { "tab_icon" }));
-            ui.label(row, name, if sel { "tab_selected" } else { "tab" });
-            self.tabs.push((row, tab));
-        }
         self.rebuild = false;
+        let smoke = if self.over_game { 1.0 } else { 0.0 };
+        let ui = &mut self.ui;
+        let (width, pad, gap) = (ui.dim("page.width"), ui.dim("page.pad"), ui.dim("page.gap"));
+        let column_w = ((width - 2.0 * pad - 2.0 * gap) / 3.0).floor();
+        let inner_w = column_w - 2.0 * ui.dim("space.lg");
+        let root = ui.root();
+        let board = ui.add(root, Div::new().row().items(Align::FLEX_START).w(width).pad(pad).gap(gap));
+        let [first, second, third] = std::array::from_fn(|_| ui.add(board, Div::new().col().w(column_w).gap(gap)));
+
+        let feedback = Self::card(ui, first, "Feedback", smoke);
+        self.switch_rows(feedback, &FEEDBACK);
+        let agent = Self::card(&mut self.ui, first, "Agent", smoke);
+        self.switch_rows(agent, &[Field::Agent]);
+
+        let sky = Self::card(&mut self.ui, second, "Sky", smoke);
+        self.sky(sky, false, "Aurora", "asset:sky-aurora", inner_w);
+        if self.values.afterglow_unavailable {
+            self.ui.label(sky, "Afterglow is unavailable this session.", "card_help");
+        } else {
+            self.sky(sky, true, "Afterglow", "asset:sky-afterglow", inner_w);
+        }
+
+        let controls = Self::card(&mut self.ui, third, "Controls", smoke);
+        self.switch_rows(controls, &CONTROLS);
+        if self.ui_scales.len() > 1 {
+            let ui = &mut self.ui;
+            let display = Self::card(ui, second, "Display", smoke);
+            let row = ui.add(display, Div::new().row().items(Align::CENTER).w_pct(1.0).gap(ui.dim("space.md")));
+            let text = ui.add(row, Div::new().col().w(0.0).grow(1.0));
+            ui.label(text, "App UI scale", "card_row");
+            let value = self.ui_scales.get(self.ui_index).map(|s| format!("{:.0}%", s * 100.0)).unwrap_or_default();
+            self.ui_readout = Some(ui.label(row, &value, "readout"));
+            let track = ui.add(display, Div::new().row().items(Align::CENTER).w_pct(1.0));
+            let last = (self.ui_scales.len() - 1) as f32;
+            self.ui_slider = Some(ui.slider(track, 0.0, last, 1.0, self.ui_index as f32));
+        }
+
+        let ui = &mut self.ui;
+        let about = Div::new().col().items(Align::CENTER).w_pct(1.0).pad(ui.dim("space.lg")).gap(ui.dim("space.xs")).card(ui.theme(), smoke);
+        let about = ui.add(third, about);
+        ui.icon(about, "asset:ember-mascot-front", 140.0, None);
+        let brand = ui.add(about, Div::new().row().items(Align::CENTER).gap(ui.dim("space.sm")));
+        ui.icon(brand, "icon:ember", 26.0, Some("primary"));
+        ui.label(brand, "Ember XR", "heading");
+        ui.label(about, "by Taiko2k", "card_help");
+        ui.label(about, "GNU GPL v3 or later", "card_help");
     }
 
-    pub fn output(&mut self, out: &mut Output) {
+    pub fn output(&mut self, frame: &MainFrame, out: &mut Output) {
         if !self.open {
             if self.sent.take().is_some() {
                 out.panels.push(PanelUpdate::Remove { id: PAGE });
@@ -542,26 +473,24 @@ impl Page {
             }
         }
         let dl = self.ui.update().cloned().or_else(|| self.sent.is_none().then(|| self.ui.current().cloned()).flatten());
-        let size = dl.as_ref().map(|d| d.size).or(self.sent.map(|(size, _)| size));
-        let Some(size) = size else { return };
-        let placement = Placement::Anchor(self.placement);
-        match dl {
-            Some(dl) if self.sent.is_none_or(|(old, _)| old != size) => {
-                out.panels.push(PanelUpdate::Set {
-                    id: PAGE,
-                    desc: PanelDesc { width_m: size[0] * METRES_PER_PX, placement, display: dl, interactive: true, accepts: Vec::new() },
-                });
+        let Some(size) = dl.as_ref().map(|d| d.size).or(self.sent.map(|(size, ..)| size)) else { return };
+        let (pose, width_m) = frame.page(size);
+        let placement = Placement::Anchor(pose);
+        let same = self.sent.is_some_and(|(old, _, width)| old == size && width == width_m);
+        if same {
+            if let Some(display) = dl {
+                out.panels.push(PanelUpdate::Display { id: PAGE, display });
             }
-            dl => {
-                if let Some(display) = dl {
-                    out.panels.push(PanelUpdate::Display { id: PAGE, display });
-                }
-                if self.sent.is_some_and(|(_, old)| old != self.placement) {
-                    out.panels.push(PanelUpdate::Place { id: PAGE, placement });
-                }
+            if self.sent.is_some_and(|(_, old, _)| old != pose) {
+                out.panels.push(PanelUpdate::Place { id: PAGE, placement });
             }
+        } else if let Some(display) = dl.or_else(|| self.ui.current().cloned()) {
+            out.panels.push(PanelUpdate::Set {
+                id: PAGE,
+                desc: PanelDesc { width_m, placement, display, interactive: true, accepts: Vec::new() },
+            });
         }
-        self.sent = Some((size, self.placement));
+        self.sent = Some((size, pose, width_m));
     }
 
     #[cfg(test)]
@@ -579,9 +508,9 @@ impl Page {
     }
 
     #[cfg(test)]
-    pub fn tab_center(&mut self, tab: Tab) -> Option<(f32, f32)> {
+    fn sky_center(&mut self, afterglow: bool) -> Option<(f32, f32)> {
         self.ui.layout();
-        let id = self.tabs.iter().find(|(_, t)| *t == tab)?.0;
+        let id = self.skies.iter().find(|(_, a)| *a == afterglow)?.0;
         let r = self.ui.rect(id);
         Some((r.x + r.w * 0.5, r.y + r.h * 0.5))
     }
@@ -659,24 +588,30 @@ mod tests {
         assert_eq!(v, Values { agent: false, ..Values::default() });
     }
 
+    fn show(p: &mut Panels) -> Output {
+        let mut out = Output::default();
+        p.page.output(&MainFrame::default(), &mut out);
+        out
+    }
+
+    fn opened() -> Panels {
+        let mut p = Panels::default();
+        p.page.set_ui_scales(&[1.0, 1.5, 2.0, 3.0], 2.0);
+        p.ember_clicked();
+        show(&mut p);
+        p
+    }
+
     #[test]
     fn page_opens_closes_and_switches_send_settings() {
         let mut p = Panels::default();
-        let mut out = Output::default();
-        p.page.output(&mut out);
-        assert!(!out.panels.iter().any(|u| matches!(u, PanelUpdate::Set { id: PAGE, .. })), "closed at start");
+        assert!(!show(&mut p).panels.iter().any(|u| matches!(u, PanelUpdate::Set { id: PAGE, .. })), "closed at start");
         p.ember_clicked();
-        let mut out = Output::default();
-        p.page.output(&mut out);
-        let size = out.panels.iter().find_map(|u| match u {
-            PanelUpdate::Set { id: PAGE, desc } => Some(desc.display.size),
+        let width = show(&mut p).panels.iter().find_map(|u| match u {
+            PanelUpdate::Set { id: PAGE, desc } => Some(desc.width_m),
             _ => None,
         });
-        assert_eq!(size, Some([1100.0, 720.0]));
-        assert_eq!(p.page.tab, Tab::General);
-        let xy = p.page.tab_center(Tab::General).unwrap();
-        click(&mut p, PAGE, xy, &mut Output::default());
-        p.page.output(&mut Output::default());
+        assert_eq!(width, Some(MainFrame::default().size.x), "as wide as the window");
         // Turn the agent off: the switch flips at once and the host is told.
         let xy = p.page.switch_center(Field::Agent).unwrap();
         let mut out = Output::default();
@@ -690,9 +625,7 @@ mod tests {
         p.event(&Event::BusSignal { name: "ItemsChanged".into(), body: r#"[{"id":"win:1","kind":"window","shown":true}]"#.into() }, &mut out);
         assert!(p.page.is_open());
         p.page.close();
-        let mut out = Output::default();
-        p.page.output(&mut out);
-        assert!(out.panels.iter().any(|u| matches!(u, PanelUpdate::Remove { id: PAGE })));
+        assert!(show(&mut p).panels.iter().any(|u| matches!(u, PanelUpdate::Remove { id: PAGE })));
         // The overlay hiding closes it too.
         p.ember_clicked();
         assert!(p.page.is_open());
@@ -701,62 +634,36 @@ mod tests {
     }
 
     #[test]
-    fn screenshot_shortcut_switch_sends_and_defaults_on() {
+    fn every_setting_is_on_the_board_and_sends_its_own_key() {
         assert!(Values::default().screenshot_shortcut);
-        let v: Values = serde_json::from_str(r#"{"screenshot_shortcut":false}"#).unwrap();
-        assert!(!v.screenshot_shortcut);
-        let mut p = Panels::default();
-        p.ember_clicked();
-        p.page.output(&mut Output::default());
-        let xy = p.page.tab_center(Tab::Controls).unwrap();
-        click(&mut p, PAGE, xy, &mut Output::default());
-        p.page.output(&mut Output::default());
-        let xy = p.page.switch_center(Field::ScreenshotShortcut).unwrap();
-        let mut out = Output::default();
-        click(&mut p, PAGE, xy, &mut out);
-        assert_eq!(set_settings(&out), vec![r#"{"screenshot_shortcut":false}"#.to_string()]);
-        assert!(!p.page.values.screenshot_shortcut);
-    }
-
-    #[test]
-    fn every_tab_fits_the_page() {
-        let mut p = Panels::default();
-        p.page.set_ui_scales(&[1.0, 1.5, 2.0, 3.0], 2.0);
-        p.ember_clicked();
-        let mut out = Output::default();
-        p.page.output(&mut out);
-        assert_eq!(TABS.len(), 4);
-        for (tab, _, name) in TABS {
-            let xy = p.page.tab_center(tab).unwrap();
+        let mut p = opened();
+        for field in [Field::Agent, Field::Sounds, Field::KeySounds, Field::HoverHaptics, Field::BlockGameInput, Field::ScreenshotShortcut] {
+            let xy = p.page.switch_center(field).unwrap_or_else(|| panic!("{field:?} is missing"));
+            let mut out = Output::default();
             click(&mut p, PAGE, xy, &mut out);
-            p.page.output(&mut out);
-            p.page.ui.layout();
-            // Every tab button sits inside the page too.
-            let last_tab = p.page.tabs.last().unwrap().0;
-            let r = p.page.ui.rect(last_tab);
-            assert!(r.y + r.h <= 720.0 - 16.0, "{name}: tabs end at {}", r.y + r.h);
-            let bottom = match (p.page.last, p.page.skies.last()) {
-                (Some(id), _) | (None, Some(&(id, _))) => {
-                    let r = p.page.ui.rect(id);
-                    r.y + r.h
-                }
-                _ => continue, // Audio's lists scroll; About is fixed art.
-            };
-            assert!(bottom <= 720.0 - 36.0, "{name}: content ends at {bottom}");
+            assert_eq!(set_settings(&out), vec![serde_json::json!({ field.key(): false }).to_string()]);
+            assert!(!field.get(&p.page.values));
         }
     }
 
     #[test]
+    fn the_board_fits_the_window_and_floats() {
+        let mut p = opened();
+        p.page.ui.layout();
+        let [w, h] = p.page.ui.panel_size();
+        let frame = MainFrame::default().size;
+        assert!(h / w <= frame.y / frame.x, "the board is {w} x {h} px, the window {frame} m");
+        let display = p.page.ui.current().unwrap();
+        // Five or six cards and nothing behind them.
+        let cards = display.prims.iter().filter(|p| matches!(p, ember_ui::display::Primitive::Glass { .. })).count();
+        assert_eq!(cards, 6);
+        assert!(display.prims.iter().all(|p| !matches!(p, ember_ui::display::Primitive::Rect { rect, fill, .. } if rect.w > w * 0.5 && *fill != Fill::None)));
+    }
+
+    #[test]
     fn app_ui_scale_slider_applies_when_let_go() {
-        let mut p = Panels::default();
-        p.page.set_ui_scales(&[1.0, 1.5, 2.0, 3.0], 2.0);
-        p.ember_clicked();
-        let mut out = Output::default();
-        p.page.output(&mut out);
-        let xy = p.page.tab_center(Tab::General).unwrap();
-        click(&mut p, PAGE, xy, &mut out);
-        p.page.output(&mut out);
-        let r = p.page.ui_slider_rect().expect("General has the App UI scale slider");
+        let mut p = opened();
+        let r = p.page.ui_slider_rect().expect("the App UI scale slider");
         let y = r.y + r.h * 0.5;
         let bridge = |out: &Output| -> Vec<(String, String)> {
             out.commands.iter().filter_map(|c| match &c.kind {
@@ -774,49 +681,22 @@ mod tests {
     }
 
     #[test]
-    fn tabs_switch_pages() {
-        let mut p = Panels::default();
-        p.ember_clicked();
+    fn sky_choices_send_only_changes_and_follow_host() {
+        let mut p = opened();
         let mut out = Output::default();
-        p.page.output(&mut out);
-        let xy = p.page.tab_center(Tab::About).unwrap();
-        click(&mut p, PAGE, xy, &mut out);
-        assert_eq!(p.page.tab, Tab::About);
-        p.page.output(&mut out);
-        assert!(p.page.switch_center(Field::Agent).is_none(), "no switches on About");
-        let display = p.page.ui.current().unwrap();
-        assert!(display.prims.iter().any(|primitive| matches!(
-            primitive,
-            ember_ui::display::Primitive::Image(image) if image.id == "asset:ember-mascot-front" && image.tint.is_none()
-        )));
-    }
-
-    #[test]
-    fn environment_choices_send_only_changes_and_follow_host() {
-        let mut p = Panels::default();
-        p.ember_clicked();
-        let mut out = Output::default();
-        p.page.output(&mut out);
-        let xy = p.page.tab_center(Tab::Environment).unwrap();
-        click(&mut p, PAGE, xy, &mut out);
-        p.page.output(&mut out);
-        assert_eq!(p.page.tab, Tab::Environment);
         assert!(!p.page.values.afterglow);
         for afterglow in [true, true, false] {
-            let id = p.page.skies.iter().find(|(_, value)| *value == afterglow).unwrap().0;
-            let r = p.page.ui.rect(id);
-            assert!(r.w > 600.0 && r.y + r.h < 720.0);
-            click(&mut p, PAGE, (r.x + r.w * 0.5, r.y + r.h * 0.5), &mut out);
-            p.page.output(&mut out);
+            let xy = p.page.sky_center(afterglow).unwrap();
+            click(&mut p, PAGE, xy, &mut out);
+            show(&mut p);
             assert_eq!(p.page.values.afterglow, afterglow);
         }
         assert_eq!(set_settings(&out), [r#"{"afterglow":true}"#, r#"{"afterglow":false}"#]);
         p.event(&settings(r#"{"afterglow":true}"#), &mut out);
         assert!(p.page.values.afterglow && p.page.rebuild);
         p.event(&settings(r#"{"afterglow_unavailable":true}"#), &mut out);
-        p.page.output(&mut out);
+        show(&mut p);
         assert_eq!(p.page.skies.len(), 1);
         assert!(!p.page.skies[0].1);
     }
-
 }

@@ -1,6 +1,8 @@
 //! Host notices: a short title and body shown on a panel straight ahead in the headset
 //! (the GNOME extension is missing, a model is not installed, ...). A notice is set and cleared
 //! by key, so unrelated causes do not clear each other; the most recently set one is shown.
+//! One-shot notices without buttons are a small message level with the dashboard's status row, at
+//! the window's right edge, so they never cover what the user is doing.
 //!
 //! The panel is an ordinary retained panel owned by the host ([`HOST_MODULE`]), drawn by the same
 //! ember-ui renderer as module panels, so [`Notices::sync`] only has to keep `Retained` current.
@@ -22,6 +24,11 @@ pub const PANEL: PanelId = PanelId(1);
 
 const WIDTH: f32 = 640.0;
 const PAD: f32 = 36.0;
+/// Width of a one-shot message.
+const TOAST_WIDTH: f32 = 420.0;
+/// The dashboard module's status row, and the padding around its text (`status.pad`), m.
+const STATUS: PanelId = PanelId(4);
+const STATUS_PAD_M: f32 = 0.012;
 /// Panel px to metres: 640 px is 0.64 m, at the dashboard's distance in front of the head.
 const MM: f32 = 0.001;
 /// Height above the anchor (head height).
@@ -105,6 +112,10 @@ pub struct Notices {
     ui: Ui,
     shown: Option<Notice>,
     on_panel: bool,
+    /// Whether the panel is the small one-shot form, its height (m), and where it is.
+    toast: bool,
+    height_m: f32,
+    placed: Option<Placement>,
     built: Built,
     /// Laser position on the panel (px), if a laser is on it.
     pointer: Option<(f32, f32)>,
@@ -119,7 +130,20 @@ impl Default for Notices {
 
 impl Notices {
     pub fn new() -> Self {
-        Self { items: Vec::new(), expiries: Vec::new(), ui: Ui::new(Theme::default(), Fonts::embedded(), PanelSize::Fit), shown: None, on_panel: false, built: Built::default(), pointer: None, clicks: Vec::new() }
+        Self { items: Vec::new(), expiries: Vec::new(), ui: Ui::new(Theme::default(), Fonts::embedded(), PanelSize::Fit), shown: None, on_panel: false, toast: false, height_m: 0.0, placed: None, built: Built::default(), pointer: None, clicks: Vec::new() }
+    }
+
+    /// The theme the modules got (empty = the built-in one).
+    pub fn set_theme(&mut self, toml: &str) {
+        let changed = if toml.trim().is_empty() { Ok(self.ui.set_theme(Theme::default())) } else { self.ui.reload_theme(toml) };
+        match changed {
+            Ok(true) => {
+                self.built = Built::default();
+                self.shown = None;
+            }
+            Ok(false) => {}
+            Err(e) => log::warn!("[ui] theme rejected for the notices: {e}"),
+        }
     }
 
     /// Shows `notice` under `key` (replacing that key's earlier one, and becoming the visible one).
@@ -164,19 +188,41 @@ impl Notices {
         self.items.last().map(|(_, n)| n)
     }
 
+    fn current_is_toast(&self) -> bool {
+        self.items.last().is_some_and(|(key, n)| !n.is_interactive() && n.progress.is_none() && self.expiries.iter().any(|(k, _)| k == key))
+    }
+
+    /// A one-shot message stands on the status row's level with its right edge on the window's.
+    /// Anything else, or without a dashboard, is straight ahead.
+    fn placement(&self, retained: &Retained, dashboard: Option<ModuleId>) -> Placement {
+        let ahead = Placement::Anchor(Pose { pos: [0.0, HEIGHT_M, 0.0], rot: [0.0, 0.0, 0.0, 1.0] });
+        let Some(status) = dashboard.filter(|_| self.toast).and_then(|m| retained.panels.get(&(m, STATUS))) else { return ahead };
+        let Placement::Anchor(pose) = status.desc.placement else { return ahead };
+        // The row starts at the window's left edge; the window is centred on the main area.
+        let left = pose.pos[0] - status.desc.width_m * 0.5 + STATUS_PAD_M;
+        let right = 2.0 * ember_layout::spec::MAIN_AREA_OFFSET.x - left;
+        let bottom = pose.pos[1] - status.height_m() * 0.5 + STATUS_PAD_M;
+        let pos = [right - TOAST_WIDTH * MM * 0.5, bottom + self.height_m * 0.5, pose.pos[2] + 0.004];
+        Placement::Anchor(Pose { pos, rot: pose.rot })
+    }
+
     /// Brings the retained panel in line with the notices (call once per frame; cheap).
-    pub fn sync(&mut self, retained: &mut Retained) {
+    pub fn sync(&mut self, retained: &mut Retained, dashboard: Option<ModuleId>) {
         let want = self.current().cloned();
+        let toast = self.current_is_toast();
         let mut out = Output::default();
         let mut display = None;
         match &want {
-            Some(n) if self.on_panel && self.shown.as_ref().is_some_and(|s| s.same_shape(n)) => {
+            Some(n) if self.on_panel && self.toast == toast && self.shown.as_ref().is_some_and(|s| s.same_shape(n)) => {
                 if self.shown.as_ref() != Some(n) {
                     self.update_bar(n);
                 }
                 display = self.ui.update().cloned();
             }
-            Some(n) => display = Some(self.build(n)),
+            Some(n) => {
+                self.toast = toast;
+                display = Some(if toast { self.build_toast(n) } else { self.build(n) });
+            }
             None if self.on_panel => {
                 out.panels.push(PanelUpdate::Remove { id: PANEL });
                 self.on_panel = false;
@@ -185,16 +231,25 @@ impl Notices {
             None => {}
         }
         if let (Some(dl), Some(n)) = (display, &want) {
+            self.height_m = dl.size[1] * MM;
+            let placement = self.placement(retained, dashboard);
+            self.placed = Some(placement);
             let desc = PanelDesc {
                 width_m: dl.size[0] * MM,
-                // Straight ahead on the dashboard anchor (1.2 m in front of the head, at head height).
-                placement: Placement::Anchor(Pose { pos: [0.0, HEIGHT_M, 0.0], rot: [0.0, 0.0, 0.0, 1.0] }),
+                placement,
                 display: dl,
                 interactive: n.is_interactive(),
                 accepts: Vec::new(),
             };
             out.panels.push(PanelUpdate::Set { id: PANEL, desc });
             self.on_panel = true;
+        } else if self.on_panel {
+            // The window it stands on may have been resized.
+            let placement = self.placement(retained, dashboard);
+            if self.placed != Some(placement) {
+                self.placed = Some(placement);
+                out.panels.push(PanelUpdate::Place { id: PANEL, placement });
+            }
         }
         if !out.panels.is_empty() {
             let (_, problems) = retained.apply(HOST_MODULE, false, out);
@@ -263,13 +318,31 @@ impl Notices {
         }
     }
 
+    fn build_toast(&mut self, n: &Notice) -> ember_proto::display::DisplayList {
+        self.built = Built::default();
+        let ui = &mut self.ui;
+        ui.clear();
+        let card = Div::new().row().items(Align::CENTER).w(TOAST_WIDTH).pad_xy(ui.dim("space.lg"), ui.dim("space.md")).gap(ui.dim("space.md")).card(ui.theme(), 1.0);
+        let root = ui.root();
+        let card = ui.add(root, card);
+        ui.icon(card, "icon:info", 26.0, Some("primary"));
+        let text = ui.add(card, Div::new().col().w(0.0).grow(1.0).gap(2.0));
+        for (line, style) in [(&n.title, "card_row"), (&n.body, "card_help")] {
+            if !line.is_empty() {
+                let style = ui.theme().text_style(style);
+                ui.label_styled(text, line, style, 0.0, true);
+            }
+        }
+        self.ui.update().cloned().or_else(|| self.ui.current().cloned()).expect("notice display list")
+    }
+
     fn build(&mut self, n: &Notice) -> ember_proto::display::DisplayList {
         self.built = Built::default();
         let ui = &mut self.ui;
         ui.clear();
         let inner = WIDTH - 2.0 * PAD;
         let root = ui.root();
-        let panel = ui.add(root, Div::new().col().w(WIDTH).pad(PAD).gap(14.0).items(Align::FLEX_START).surface(ui.theme(), "panel"));
+        let panel = ui.add(root, Div::new().col().w(WIDTH).pad(PAD).gap(14.0).items(Align::FLEX_START).card(ui.theme(), 1.0).radius(ui.dim("radius.xl")));
         let title = ui.theme().text_style("title_small");
         let body = ui.theme().text_style("body");
         ui.label_styled(panel, &n.title, title, 0.0, true);
@@ -371,15 +444,15 @@ mod tests {
         let mut s = Notices::new();
         let mut r = Retained::default();
         s.set("a", n("A"));
-        s.sync(&mut r);
+        s.sync(&mut r, None);
         let p = &r.panels[&(HOST_MODULE, PANEL)];
         assert!(!p.desc.interactive);
         assert!(p.desc.display.size[0] >= WIDTH && p.desc.display.size[1] > 50.0);
         let rev = p.revision;
-        s.sync(&mut r);
+        s.sync(&mut r, None);
         assert_eq!(r.panels[&(HOST_MODULE, PANEL)].revision, rev);
         s.clear("a");
-        s.sync(&mut r);
+        s.sync(&mut r, None);
         assert!(r.panels.is_empty());
     }
 
@@ -392,7 +465,7 @@ mod tests {
         let mut s = Notices::new();
         let mut r = Retained::default();
         s.set("dl", choice());
-        s.sync(&mut r);
+        s.sync(&mut r, None);
         assert!(r.panels[&(HOST_MODULE, PANEL)].desc.interactive);
         let (x, y) = s.button_center(1).unwrap();
         s.press(x, y);
@@ -426,19 +499,55 @@ mod tests {
         let mut r = Retained::default();
         let n = |f: f32, t: &str| Notice::new("Downloading", "x").progress(f, t).button("cancel", "Cancel", None, false);
         s.set("dl", n(0.1, "1 MB"));
-        s.sync(&mut r);
+        s.sync(&mut r, None);
         let rev = r.panels[&(HOST_MODULE, PANEL)].revision;
         let (x, y) = s.button_center(0).unwrap();
         s.press(x, y);
         s.set("dl", n(0.5, "500 / 1000 MB"));
         let glyphs = |r: &Retained| r.panels[&(HOST_MODULE, PANEL)].desc.display.prims.iter().filter_map(|p| if let ember_proto::display::Primitive::Text(t) = p { Some(t.glyphs.len()) } else { None }).collect::<Vec<_>>();
         let before = glyphs(&r);
-        s.sync(&mut r);
+        s.sync(&mut r, None);
         let p = &r.panels[&(HOST_MODULE, PANEL)];
         assert!(p.revision > rev, "the bar and text changed");
         let _ = p;
         assert_ne!(glyphs(&r), before, "the progress text changed");
         s.release(Some((x, y)));
         assert_eq!(s.take_clicks(), vec![("dl".to_string(), "cancel".to_string())]);
+    }
+
+    #[test]
+    fn one_shot_notices_are_small_and_stand_at_the_windows_right_edge() {
+        let dashboard = ModuleId(3);
+        let mut r = Retained::default();
+        let mut display = ember_proto::display::DisplayList::new([500.0, 80.0], 1.0);
+        display.prims.clear();
+        let status = PanelDesc {
+            width_m: 0.5,
+            placement: Placement::Anchor(Pose { pos: [-0.5, 0.5, -0.2], rot: [0.0, 0.0, 0.0, 1.0] }),
+            display,
+            interactive: false,
+            accepts: Vec::new(),
+        };
+        r.apply(dashboard, false, Output { panels: vec![PanelUpdate::Set { id: STATUS, desc: status }], ..Default::default() });
+        let mut s = Notices::new();
+        let t0 = std::time::Instant::now();
+        s.set_for("shot", Notice::new("Screenshot saved", "In your pictures folder."), t0 + std::time::Duration::from_secs(5));
+        s.sync(&mut r, Some(dashboard));
+        let edge = |r: &Retained| {
+            let p = &r.panels[&(HOST_MODULE, PANEL)];
+            let Placement::Anchor(pose) = p.desc.placement else { panic!() };
+            (pose.pos[0] + p.desc.width_m * 0.5, p.desc.width_m, pose.pos[1])
+        };
+        let (right, width, y) = edge(&r);
+        let left = -0.75 + STATUS_PAD_M;
+        assert!((right + left - 2.0 * ember_layout::spec::MAIN_AREA_OFFSET.x).abs() < 1e-5);
+        assert!(width < 0.5 && y > 0.4);
+        // It follows the row, and a lasting or clickable notice stays in the middle.
+        r.apply(dashboard, false, Output { panels: vec![PanelUpdate::Place { id: STATUS, placement: Placement::Anchor(Pose { pos: [-0.6, 0.5, -0.2], rot: [0.0, 0.0, 0.0, 1.0] }) }], ..Default::default() });
+        s.sync(&mut r, Some(dashboard));
+        assert!((edge(&r).0 - right - 0.1).abs() < 1e-5);
+        s.set_for("dl", choice(), t0 + std::time::Duration::from_secs(5));
+        s.sync(&mut r, Some(dashboard));
+        assert_eq!(edge(&r).2, HEIGHT_M);
     }
 }

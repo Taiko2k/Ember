@@ -2,6 +2,7 @@
 //! hit testing, display list) and native; the Vulkan renderer (feature `render`) is host side.
 
 pub use ember_proto::display;
+mod motion;
 pub mod text;
 pub mod theme;
 pub mod ui;

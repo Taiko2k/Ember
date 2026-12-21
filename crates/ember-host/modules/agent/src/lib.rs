@@ -158,9 +158,8 @@ impl AgentModule {
         ui.clear();
         let root = ui.root();
         let pad = ui.dim("space.lg");
-        let bg = Fill::Solid(ui.color("raised").with_alpha(0.95));
-        let outline = ui.color("outline");
-        let card = ui.add(root, Div::new().col().w(TRANSCRIPT_W).pad(pad).gap(12.0).radius(26.0).fill(bg).border(1.0, outline));
+        let card = Div::new().col().w(TRANSCRIPT_W).pad(pad).gap(12.0).card(ui.theme(), 1.0).radius(ui.dim("radius.xl"));
+        let card = ui.add(root, card);
         let (dot, head) = match v.phase.as_str() {
             "recording" => (ui.color("danger"), if v.mode.as_deref() == Some("agent") { "Listening to you" } else { "Dictating" }),
             "transcribing" => (ui.color("primary"), "Transcribing"),
@@ -261,8 +260,8 @@ impl AgentModule {
                 }
                 "approval" => {
                     let amber = ui.color("primary");
-                    let fill = Fill::Solid(ui.color("raised").with_alpha(0.97));
-                    let bx = ui.add(col, Div::new().col().w(BUBBLES_SIZE[0] - 24.0).gap(10.0).pad(16.0).radius(22.0).fill(fill).border(2.0, amber));
+                    let bx = Div::new().col().w(BUBBLES_SIZE[0] - 24.0).gap(10.0).pad(16.0).card(ui.theme(), 1.0).radius(ui.dim("radius.xl")).border(1.5, amber);
+                    let bx = ui.add(col, bx);
                     let st = style(ui, "body", 21.0);
                     ui.label_styled(bx, &bub.text, st, 0.0, true);
                     match (bub.resolved, bub.request_id.clone()) {
@@ -318,11 +317,10 @@ impl AgentModule {
         ui.clear();
         self.stop.buttons.clear();
         let root = ui.root();
-        let f = Fill::Solid(ui.color("raised").with_alpha(0.94));
         let hf = Fill::Solid(ui.color("danger").with_alpha(0.55));
-        let border = ui.color("outline");
         let size = ui.dim("agent_stop.size");
-        let bt = ui.button(root, Div::new().size(size, size).radius(size * 0.5).fill(f).hover(hf).border(1.5, border));
+        let disc = Div::new().size(size, size).center().card(ui.theme(), 1.0).radius(size * 0.5).hover(hf);
+        let bt = ui.button(root, disc);
         let icon = ui.dim("agent_stop.icon");
         let sq = Fill::Solid(ui.color("text"));
         ui.add(bt, Div::new().size(icon, icon).radius(6.0).fill(sq));

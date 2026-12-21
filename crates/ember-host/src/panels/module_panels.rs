@@ -6,6 +6,9 @@
 //! lighting changes (home / over a game), or, for panels with glass, the head moved more than
 //! 5 mm relative to the panel since the last draw (design/launcher-smoked-island.md). While a
 //! module is busy or sends an invalid list, the last good image stays.
+//!
+//! The dashboard's pages and the host's notices fade and grow in, and fade out: a removed one
+//! keeps its last picture for [`FADE_OUT`], without taking input.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -39,6 +42,12 @@ const DASHBOARD_RAIL: PanelId = PanelId(7);
 const ICON_RASTER_MULTIPLIER: f32 = 1.4;
 const MIN_PANEL_SPAN: u32 = 64;
 const MAX_PANEL_EXTENT: u32 = 4096;
+/// The dashboard's page panels: apps and monitor, settings, audio.
+const PAGES: [PanelId; 3] = [PanelId(6), PanelId(20), PanelId(21)];
+const FADE_IN: Duration = Duration::from_millis(160);
+const FADE_OUT: Duration = Duration::from_millis(100);
+/// Size of a page as it starts to appear.
+const GROW_FROM: f32 = 0.97;
 const RESIZE_INTERVAL: Duration = Duration::from_millis(500);
 
 fn footprint_scale(logical: [f32; 2], size_m: (f32, f32), radius: f32, panel_eye: Vec3, density: [f32; 2]) -> f32 {
@@ -59,6 +68,12 @@ fn clamp_scale(logical: [f32; 2], scale: f32) -> f32 {
     // Leave room for both borders and rounding up to a whole pixel.
     let max = ((MAX_PANEL_EXTENT - 2 * PANEL_BORDER) as f32 / span).next_down();
     scale.clamp(MIN_PANEL_SPAN as f32 / span, max)
+}
+
+/// Opacity of a page `age` after it opened: quick at first, then settling.
+fn fade_in(age: Duration) -> f32 {
+    let left = 1.0 - (age.as_secs_f32() / FADE_IN.as_secs_f32()).min(1.0);
+    1.0 - left * left * left
 }
 
 fn retain_scale(previous: f32, desired: f32, since_resize: Duration) -> f32 {
@@ -95,6 +110,23 @@ pub struct Surface {
     pub interactive: bool,
     input_regions: Vec<ember_proto::display::Rect>,
     ready: bool,
+    born: Instant,
+    opacity: f32,
+    /// The picture to fade out with (fading panels only).
+    last: Option<DisplayList>,
+    /// Removed at this time, with this opacity.
+    dying: Option<(Instant, f32)>,
+}
+
+impl Surface {
+    fn layer(&self, family: u64, popup: bool) -> Layer<'_> {
+        let pad = 2 * PANEL_BORDER;
+        let size = (
+            self.size_m.0 * self.extent.0 as f32 / (self.extent.0 - pad) as f32,
+            self.size_m.1 * self.extent.1 as f32 / (self.extent.1 - pad) as f32,
+        );
+        Layer::Panel { chain: &self.chain, used: self.extent, pos: self.pos, rot: self.rot, size, radius: self.curve_radius, family, popup }
+    }
 }
 
 /// Poses the placements are relative to.
@@ -108,6 +140,7 @@ pub struct ModulePanels {
     pub map: BTreeMap<Key, Surface>,
     pub dashboard_curve: Option<(ModuleId, f32)>,
     pub window_control_families: Vec<u64>,
+    pub window_shadows: Vec<super::window_shadow::Host>,
     format: vk::Format,
     drawing: Vec<Key>,
     font_hash: u64,
@@ -171,6 +204,7 @@ impl ModulePanels {
         Self {
             dashboard_curve: None,
             window_control_families: Vec::new(),
+            window_shadows: Vec::new(),
             map: BTreeMap::new(),
             format,
             drawing: Vec::new(),
@@ -195,6 +229,42 @@ impl ModulePanels {
         }
     }
 
+    fn fades(&self, key: Key) -> bool {
+        key.0 == super::notice::HOST_MODULE || PAGES.contains(&key.1) && self.dashboard_curve.is_some_and(|(module, _)| key.0 == module)
+    }
+
+    /// Redraws the panels that were removed a moment ago, fainter each time, and drops them after.
+    fn fade_out(&mut self, vkc: &VkContext, retained: &Retained, head: Option<Vec3>, ui: &mut UiGfx, over_game: bool, draw: bool, now: Instant) -> Result<()> {
+        let gone: Vec<Key> = self.map.keys().filter(|k| !retained.panels.contains_key(k)).copied().collect();
+        for k in gone {
+            let fades = draw && self.fades(k);
+            let s = self.map.get_mut(&k).unwrap();
+            let (since, from) = *s.dying.get_or_insert((now, s.opacity));
+            let left = 1.0 - now.duration_since(since).as_secs_f32() / FADE_OUT.as_secs_f32();
+            let keep = fades && s.ready && s.size_m.0 > 0.0 && left > 0.0 && from > 0.0;
+            let Some(dl) = s.last.as_ref().filter(|_| keep) else {
+                self.map.remove(&k).unwrap().chain.destroy(&vkc.device);
+                continue;
+            };
+            s.interactive = false;
+            s.opacity = from * left;
+            s.chain.acquire()?;
+            let view = glass_view(s.pos, s.rot, s.size_m, head.unwrap_or(s.pos + s.rot * Vec3::Z));
+            ui.renderer.set_next_raster(s.scale, PANEL_BORDER);
+            ui.renderer.set_next_opacity(s.opacity);
+            if let Err(e) = ui.render(dl, s.chain.image(), s.chain.view(), s.extent, view, over_game) {
+                log::error!("[panels] module {} panel {}: fade failed: {e:#}", k.0.0, k.1.0);
+                let mut s = self.map.remove(&k).unwrap();
+                s.chain.release()?;
+                s.chain.destroy(&vkc.device);
+                continue;
+            }
+            self.redraws += 1;
+            self.drawing.push(k);
+        }
+        Ok(())
+    }
+
     /// Follows the retained panels: creates/drops surfaces, updates poses, and renders the panels
     /// that need it (images stay acquired until [`Self::release`]). `force`: redraw all.
     #[allow(clippy::too_many_arguments)]
@@ -210,29 +280,41 @@ impl ModulePanels {
         draw: bool,
         now: Instant,
     ) -> Result<()> {
-        let gone: Vec<Key> = self.map.keys().filter(|k| !retained.panels.contains_key(k)).copied().collect();
-        for k in gone {
-            self.map.remove(&k).unwrap().chain.destroy(&vkc.device);
-        }
         let head = frames.head.map(|h| h.0);
+        self.fade_out(vkc, retained, head, ui, over_game, draw, now)?;
         for (k, p) in &retained.panels {
             let dl = &p.desc.display;
             let dashboard = self.dashboard_curve.filter(|(module, _)| k.0 == *module);
-            let radius = dashboard.map_or(0.0, |(_, radius)| radius);
+            // The host's notices stand on the dashboard's curve too.
+            let curve = self.dashboard_curve.filter(|(module, _)| k.0 == *module || k.0 == super::notice::HOST_MODULE);
+            let radius = curve.map_or(0.0, |(_, radius)| radius);
             let Some((pos, rot, curve_radius)) = panel_surface(&p.desc.placement, frames, radius) else {
                 if let Some(s) = self.map.get_mut(k) {
                     s.size_m = (0.0, 0.0);
                 }
                 continue;
             };
+            // A shadow follows its window's own curve.
+            let curve_radius = if k.0 == super::window_shadow::MODULE {
+                self.window_shadows.get(k.1.0 as usize).map_or(curve_radius, |host| host.curve_radius)
+            } else {
+                curve_radius
+            };
+            let fades = self.fades(*k);
+            let born = self.map.get(k).filter(|s| s.dying.is_none()).map_or(now, |s| s.born);
+            // At least a trace on the first frame: it is submitted as soon as it exists.
+            let opacity = if fades { fade_in(now.duration_since(born) + Duration::from_millis(8)) } else { 1.0 };
+            let grow = GROW_FROM + (1.0 - GROW_FROM) * opacity;
             let size = (p.desc.width_m, p.height_m());
             let has_size = size.0.is_finite() && size.1.is_finite() && size.0 > 0.0 && size.1 > 0.0;
             if let Some(s) = self.map.get_mut(k) {
                 s.pos = pos;
                 s.rot = rot;
                 s.curve_radius = curve_radius;
+                s.born = born;
+                s.dying = None;
                 // Keep the last drawn aspect ratio until a changed display list is drawn.
-                s.size_m = if has_size { (size.0, size.0 * s.logical[1] / s.logical[0]) } else { (0.0, 0.0) };
+                s.size_m = if has_size { (size.0 * grow, size.0 * grow * s.logical[1] / s.logical[0]) } else { (0.0, 0.0) };
                 s.interactive = p.desc.interactive;
             }
             if !draw || !has_size {
@@ -281,6 +363,7 @@ impl ModulePanels {
                 || recreate
                 || old.is_some_and(|s| {
                     s.drawn_revision != Some(p.revision)
+                        || s.opacity != opacity
                         || s.scale != scale
                         || has_glass
                             && (s.drawn_over_game != over_game
@@ -315,6 +398,7 @@ impl ModulePanels {
             chain.acquire()?;
             let view = glass_view(pos, rot, size, head.unwrap_or(pos + rot * Vec3::Z));
             ui.renderer.set_next_raster(scale, PANEL_BORDER);
+            ui.renderer.set_next_opacity(opacity);
             let stats = match ui.render(dl, chain.image(), chain.view(), extent, view, over_game) {
                 Ok(stats) => stats,
                 Err(e) => {
@@ -362,6 +446,10 @@ impl ModulePanels {
                     logical: dl.size,
                     interactive: p.desc.interactive,
                     ready: false,
+                    born,
+                    opacity,
+                    last: None,
+                    dying: None,
                 };
                 if let Some(old) = self.map.insert(*k, s) {
                     old.chain.destroy(&vkc.device);
@@ -370,12 +458,16 @@ impl ModulePanels {
             let s = self.map.get_mut(k).unwrap();
             s.scale = scale;
             s.logical = dl.size;
-            s.size_m = size;
+            s.size_m = (size.0 * grow, size.1 * grow);
+            s.opacity = opacity;
+            if s.drawn_revision != Some(p.revision) {
+                s.last = fades.then(|| dl.clone());
+            }
             s.drawn_revision = Some(p.revision);
-                s.input_regions = dl.prims.iter().filter_map(|prim| match prim {
-                    Primitive::InputRegion(rect) => Some(*rect),
-                    _ => None,
-                }).collect();
+            s.input_regions = dl.prims.iter().filter_map(|prim| match prim {
+                Primitive::InputRegion(rect) => Some(*rect),
+                _ => None,
+            }).collect();
             s.drawn_eye = eye;
             s.drawn_over_game = over_game;
             s.bad_revision = None;
@@ -399,7 +491,7 @@ impl ModulePanels {
     }
 
     pub fn layers<'a>(&'a self, out: &mut Vec<Layer<'a>>, main_window: Option<&super::placement::WinPanel>) {
-        for (key, s) in self.visible() {
+        for (key, s) in self.visible().filter(|(key, _)| key.0 != super::window_shadow::MODULE) {
             let family = if key.0 == super::window_controls::MODULE {
                 self.window_control_families.get(key.1.0 as usize).copied().unwrap_or(0)
             } else if key.1 == PanelId(5) && self.dashboard_curve.is_some_and(|(module, _)| key.0 == module) {
@@ -407,21 +499,17 @@ impl ModulePanels {
             } else {
                 0
             };
-            let pad = 2 * PANEL_BORDER;
-            let size = (
-                s.size_m.0 * s.extent.0 as f32 / (s.extent.0 - pad) as f32,
-                s.size_m.1 * s.extent.1 as f32 / (s.extent.1 - pad) as f32,
-            );
-            out.push(Layer::Panel {
-                chain: &s.chain,
-                used: s.extent,
-                pos: s.pos,
-                rot: s.rot,
-                size,
-                radius: s.curve_radius,
-                family,
-                popup: family != 0,
-            });
+            out.push(s.layer(family, family != 0));
+        }
+    }
+
+    /// The window shadows: before the windows in `out`, since equal members of a family keep
+    /// their order.
+    pub fn shadow_layers<'a>(&'a self, out: &mut Vec<Layer<'a>>) {
+        for (key, s) in self.visible().filter(|(key, _)| key.0 == super::window_shadow::MODULE) {
+            if let Some(host) = self.window_shadows.get(key.1.0 as usize) {
+                out.push(s.layer(host.family, false));
+            }
         }
     }
 
@@ -511,6 +599,15 @@ mod tests {
         let cylinder_centre = Vec3::new(0.0, curved.y, flat.z + radius);
         assert!((curved.distance(cylinder_centre) - radius).abs() < 1e-6);
         assert_eq!(panel_surface(&Placement::Anchor(pose), &frames, 0.0), Some((flat, flat_rot, 0.0)));
+    }
+
+    #[test]
+    fn pages_fade_in_once_and_settle() {
+        let at = |ms| fade_in(Duration::from_millis(ms));
+        assert_eq!(at(0), 0.0);
+        assert!(at(40) > 0.5 && at(40) < at(80));
+        assert_eq!(at(160), 1.0);
+        assert_eq!(at(5000), 1.0);
     }
 
     fn test_fov() -> openxr::Fovf {

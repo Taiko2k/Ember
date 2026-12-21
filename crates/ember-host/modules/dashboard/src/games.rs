@@ -11,7 +11,6 @@
 //! the row, when the pointer stays off the row, when the overlay hides or when the game is gone.
 
 use serde::Deserialize;
-use ember_proto::display::Fill;
 use ember_proto::{Button, Command, CommandId, CommandKind, Hand, Output, PanelDesc, PanelId, PanelUpdate, Placement, PointerKind, Pose, SoundCue};
 use ember_ui::{AlignItemsReexport as Align, Div, Fonts, Id, PanelSize, Theme, Ui};
 
@@ -34,8 +33,6 @@ const GAP: f32 = 4.0;
 const GUTTER: f32 = 12.0;
 const LINE_GAP: f32 = 6.0;
 const LINE_H: f32 = 36.0;
-/// Tooltip height (the menu line uses [`LINE_H`]).
-const TIP_H: f32 = 30.0;
 const MENU_PAD: f32 = 4.0;
 /// The menu closes when the pointer stays off the row this long.
 const LEAVE_GRACE_NS: u64 = 800_000_000;
@@ -222,6 +219,8 @@ impl SubDock {
     pub fn set_theme(&mut self, toml: &str) {
         let changed = if toml.trim().is_empty() { self.ui.set_theme(Theme::default()) } else { self.ui.reload_theme(toml).unwrap_or(false) };
         if changed {
+            self.cells.clear();
+            self.button = None;
             self.forget_host();
         }
     }
@@ -270,6 +269,7 @@ impl SubDock {
         match kind {
             PointerKind::Enter | PointerKind::Move => {
                 self.state.pointer_back();
+                self.ui.pointer_move(x, y);
                 let h = self.hit(x, y);
                 if h != self.hovered {
                     self.hovered = h;
@@ -281,6 +281,7 @@ impl SubDock {
             }
             PointerKind::Leave => {
                 self.state.pointer_left(now);
+                self.ui.pointer_leave();
                 if self.hovered.take().is_some() {
                     self.rebuild = true;
                 }
@@ -310,25 +311,24 @@ impl SubDock {
         }
     }
 
-    /// Menus keep a light, clear glass (concept2); the row itself is a flat sheet.
-    fn glass(&self) -> ember_proto::display::GlassParams {
-        self.ui.theme().glass("clear", if self.over_game { 1.0 } else { 0.0 })
+    pub fn advance_motion(&mut self, dt_ms: f32) {
+        self.ui.advance_motion(dt_ms);
     }
 
     fn build(&mut self) {
         self.rebuild = false;
-        let glass = self.glass();
+        let smoke = if self.over_game { 1.0 } else { 0.0 };
         let ui = &mut self.ui;
         ui.clear();
         self.cells.clear();
         self.button = None;
         let root = ui.root();
         let outer = ui.add(root, Div::new().col().items(Align::END).pad_ltrb(GUTTER, 0.0, GUTTER, GUTTER));
-        let island = ui.add(outer, Div::new().row().items(Align::CENTER).h(ISLAND_H).pad_xy(PAD + 2.0, 0.0).gap(GAP).surface(ui.theme(), "popup").radius(ISLAND_H / 2.0));
-        for (i, g) in self.games.iter().enumerate() {
+        let island = ui.add(outer, Div::new().row().items(Align::CENTER).h(ISLAND_H).pad_xy(PAD + 2.0, 0.0).gap(GAP).card(ui.theme(), smoke).radius(ISLAND_H / 2.0));
+        for g in &self.games {
             let hover = ui.fill("hover_fill");
             let mut cell = Div::new().size(CELL, CELL).center().radius(CELL / 2.0).hover(hover).interactive();
-            if self.hovered == Some(Hit::Game(i)) || self.state.menu.as_ref().is_some_and(|m| m.game == g.id) {
+            if self.state.menu.as_ref().is_some_and(|m| m.game == g.id) {
                 cell = cell.fill(ui.fill("hover_fill"));
             }
             let c = ui.add(island, cell);
@@ -352,9 +352,7 @@ impl SubDock {
         // The line under the row: the open menu, else the hovered game's tooltip.
         let menu = self.state.menu.as_ref().and_then(|m| Some((m.step, self.games.iter().find(|g| g.id == m.game)?.tooltip())));
         if let Some((step, name)) = menu {
-            let mut g = glass;
-            g.radii = ember_proto::display::Radii::all(ui.dim("radius.md"));
-            let pop = ui.add(outer, Div::new().margin_ltrb(0.0, LINE_GAP, 0.0, 0.0).h(LINE_H).pad(MENU_PAD).row().items(Align::CENTER).glass(g));
+            let pop = ui.add(outer, Div::new().margin_ltrb(0.0, LINE_GAP, 0.0, 0.0).h(LINE_H).pad(MENU_PAD).row().items(Align::CENTER).card(ui.theme(), 1.0).radius(ui.dim("radius.md")));
             let mut b = Div::new().h(LINE_H - 2.0 * MENU_PAD).pad_xy(ui.dim("space.md"), 0.0).center().radius(ui.dim("radius.sm"));
             if self.hovered == Some(Hit::Button) {
                 b = b.fill(ui.fill("hover_fill_strong"));
@@ -365,13 +363,7 @@ impl SubDock {
         } else if let Some(Hit::Game(i)) = self.hovered
             && let Some(g) = self.games.get(i)
         {
-            let bg = Fill::Solid(ui.color("raised").with_alpha(0.92));
-            let border = ui.color("outline");
-            let tip = ui.add(
-                outer,
-                Div::new().margin_ltrb(0.0, LINE_GAP, 0.0, 0.0).h(TIP_H).pad_xy(ui.dim("space.md"), 0.0).center().radius(ui.dim("radius.md")).fill(bg).border(1.0, border),
-            );
-            ui.label(tip, &g.tooltip(), "tooltip");
+            crate::tooltip(ui, outer, Div::new().margin_ltrb(0.0, LINE_GAP, 0.0, 0.0), &g.tooltip());
         }
     }
 
@@ -544,7 +536,7 @@ mod tests {
         d.pointer(Hand::Right, x, y, PointerKind::Enter, 0, &mut out);
         assert!(out.commands.iter().any(|c| matches!(c.kind, CommandKind::Sound { cue: SoundCue::Hover, .. })));
         d.output(Some(launcher()), 0, &mut out);
-        assert_eq!(panel_size(&out).map(|s| s[1]), Some(ISLAND_H + LINE_GAP + TIP_H + GUTTER));
+        assert_eq!(panel_size(&out).map(|s| s[1]), Some(ISLAND_H + LINE_GAP + crate::TIP_H + GUTTER));
 
         // Click: the menu; click its button: confirm; click again: the host call. (The panel
         // widened for the tooltip; the island stays right-aligned, so take its new centre.)

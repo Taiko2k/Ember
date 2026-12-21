@@ -30,12 +30,18 @@ impl Lasers {
                 for x in 0..64 {
                     let u = (x as f32 - 31.5) / 32.;
                     let v = (y as f32 - 31.5) / 32.;
-                    let alpha = if ring {
-                        (0.13 - (u.hypot(v) - 0.84).abs()) * 16.
+                    // The same soft beam and dot as scene.frag, premultiplied; the far end is on top.
+                    let (light, alpha) = if ring {
+                        let d = u.hypot(v);
+                        let light = ((0.42 - d) * 12. + 0.5).clamp(0., 1.);
+                        let fall = ((d - 0.3) / 0.7).clamp(0., 1.);
+                        (light, light + (1. - light) * 0.55 * (1. - fall * fall * (3. - 2. * fall)))
                     } else {
-                        (1. - u.abs()) * 1.5
+                        let a = (-4.5 * u * u).exp() * (0.2 + 0.65 * (v * 0.5 + 0.5));
+                        (a, a)
                     };
-                    pixels.extend_from_slice(&[(alpha.clamp(0., 1.) * 255.) as u8; 4]);
+                    let [light, alpha] = [light, alpha].map(|c| (c.clamp(0., 1.) * 255.) as u8);
+                    pixels.extend_from_slice(&[light, light, light, alpha]);
                 }
             }
             pixels
@@ -68,7 +74,7 @@ impl Lasers {
                     Key::Beam(h),
                     self.beam,
                     laser_quad(o, d, len, eye),
-                    (0.003, len),
+                    (0.006, len),
                     col,
                     1000u32,
                 );

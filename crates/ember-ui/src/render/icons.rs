@@ -9,6 +9,11 @@ const WRAP: (&str, &str) = (
     "</svg>",
 );
 
+/// Every glyph is an outline in a 24-unit box with this one stroke width and round caps; only
+/// the app grid's dots and the Ember flame are filled.
+#[cfg(test)]
+const STROKE: &str = "stroke-width='1.7'";
+
 fn body(id: &str) -> Option<&'static str> {
     Some(match id {
         // 3x3 dot grid (Show Apps)
@@ -16,71 +21,74 @@ fn body(id: &str) -> Option<&'static str> {
             "<circle cx='5' cy='5' r='2'/><circle cx='12' cy='5' r='2'/><circle cx='19' cy='5' r='2'/><circle cx='5' cy='12' r='2'/><circle cx='12' cy='12' r='2'/><circle cx='19' cy='12' r='2'/><circle cx='5' cy='19' r='2'/><circle cx='12' cy='19' r='2'/><circle cx='19' cy='19' r='2'/>"
         }
         "icon:chevron-left" => {
-            "<path d='M15 4l-8 8 8 8' fill='none' stroke='#fff' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/>"
+            "<path d='M15 4l-8 8 8 8' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/>"
         }
         "icon:chevron-right" => {
-            "<path d='M9 4l8 8-8 8' fill='none' stroke='#fff' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/>"
+            "<path d='M9 4l8 8-8 8' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/>"
         }
         "icon:volume" => {
-            "<path d='M3 9v6h4l5 4V5L7 9z'/><path d='M15.5 8.5a5 5 0 010 7M18 6a8.5 8.5 0 010 12' fill='none' stroke='#fff' stroke-width='2' stroke-linecap='round'/>"
+            "<path d='M3.5 9.5v5h3.5l4.5 3.8V5.7L7 9.5zM15 9a4.4 4.4 0 010 6M17.7 6.3a8.2 8.2 0 010 11.4' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/>"
         }
         "icon:volume-off" => {
-            "<path d='M3 9v6h4l5 4V5L7 9z'/><path d='M16 9l5 6M21 9l-5 6' fill='none' stroke='#fff' stroke-width='2' stroke-linecap='round'/>"
+            "<path d='M3.5 9.5v5h3.5l4.5 3.8V5.7L7 9.5zM15.5 9.5l5 5M20.5 9.5l-5 5' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/>"
         }
         "icon:microphone" => {
-            "<rect x='9' y='2' width='6' height='12' rx='3'/><path d='M5 11a7 7 0 0014 0M12 18v4' fill='none' stroke='#fff' stroke-width='2' stroke-linecap='round'/>"
+            "<rect x='9' y='2.8' width='6' height='11.2' rx='3' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/><path d='M5.5 11.5a6.5 6.5 0 0013 0M12 18v3.2' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/>"
         }
         "icon:settings" => {
-            "<path fill-rule='evenodd' d='M10.3 2h3.4l.5 2.6 1.7.7 2.2-1.5 2.4 2.4-1.5 2.2.7 1.7 2.6.5v3.4l-2.6.5-.7 1.7 1.5 2.2-2.4 2.4-2.2-1.5-1.7.7-.5 2.6h-3.4l-.5-2.6-1.7-.7-2.2 1.5-2.4-2.4 1.5-2.2-.7-1.7L2 13.7v-3.4l2.6-.5.7-1.7-1.5-2.2 2.4-2.4 2.2 1.5 1.7-.7zM12 8.5a3.5 3.5 0 100 7 3.5 3.5 0 000-7z'/>"
+            "<path d='M10.3 2h3.4l.5 2.6 1.7.7 2.2-1.5 2.4 2.4-1.5 2.2.7 1.7 2.6.5v3.4l-2.6.5-.7 1.7 1.5 2.2-2.4 2.4-2.2-1.5-1.7.7-.5 2.6h-3.4l-.5-2.6-1.7-.7-2.2 1.5-2.4-2.4 1.5-2.2-.7-1.7L2 13.7v-3.4l2.6-.5.7-1.7-1.5-2.2 2.4-2.4 2.2 1.5 1.7-.7z' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/><circle cx='12' cy='12' r='3.2' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/>"
+        }
+        "icon:search" => {
+            "<circle cx='10.5' cy='10.5' r='6.5' fill='none' stroke='#fff' stroke-width='1.7'/><path d='M15.4 15.4l5 5' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round'/>"
         }
         "icon:info" => {
-            "<path fill-rule='evenodd' d='M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 4.3a1.2 1.2 0 1 1 0 2.4 1.2 1.2 0 0 1 0-2.4zm-1 4.2h2v7h-2z'/>"
+            "<circle cx='12' cy='12' r='9' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/><path d='M12 11v5.5M12 7.6v.1' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/>"
         }
         "icon:keyboard" => {
-            "<rect x='2' y='6' width='20' height='12' rx='2.5' fill='none' stroke='#fff' stroke-width='2'/><path d='M6 10h1M10 10h1M14 10h1M18 10h0M7 14h10' stroke='#fff' stroke-width='2' stroke-linecap='round'/>"
+            "<rect x='2' y='6' width='20' height='12' rx='2.5' fill='none' stroke='#fff' stroke-width='1.7'/><path d='M6 10h1M10 10h1M14 10h1M18 10h0M7 14h10' stroke='#fff' stroke-width='1.7' stroke-linecap='round'/>"
         }
         "icon:controller" => {
-            "<path d='M7 6h10a5 5 0 015 5v3a3.5 3.5 0 01-6.2 2.2L14 14h-4l-1.8 2.2A3.5 3.5 0 012 14v-3a5 5 0 015-5z' fill='none' stroke='#fff' stroke-width='2' stroke-linejoin='round'/><path d='M7 9.5v3M5.5 11h3M16 10h0M18 12h0' stroke='#fff' stroke-width='2' stroke-linecap='round'/>"
+            "<path d='M7 6h10a5 5 0 015 5v3a3.5 3.5 0 01-6.2 2.2L14 14h-4l-1.8 2.2A3.5 3.5 0 012 14v-3a5 5 0 015-5z' fill='none' stroke='#fff' stroke-width='1.7' stroke-linejoin='round'/><path d='M7 9.5v3M5.5 11h3M16 10h0M18 12h0' stroke='#fff' stroke-width='1.7' stroke-linecap='round'/>"
         }
         "icon:check" => {
-            "<path d='M4 12.5l5 5L20 6.5' fill='none' stroke='#fff' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/>"
+            "<path d='M4 12.5l5 5L20 6.5' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/>"
         }
         // Keyboard keys (FEATURES 7.3: special keys are icons)
         "icon:backspace" => {
-            "<path d='M9 5h11a1.5 1.5 0 011.5 1.5v11A1.5 1.5 0 0120 19H9l-6.5-7z' fill='none' stroke='#fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/><path d='M11.5 9.5l5 5M16.5 9.5l-5 5' fill='none' stroke='#fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/>"
+            "<path d='M9 5h11a1.5 1.5 0 011.5 1.5v11A1.5 1.5 0 0120 19H9l-6.5-7z' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/><path d='M11.5 9.5l5 5M16.5 9.5l-5 5' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/>"
         }
         "icon:enter" => {
-            "<path d='M19.5 5v6.5a2 2 0 01-2 2H5' fill='none' stroke='#fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/><path d='M9 9.5l-4 4 4 4' fill='none' stroke='#fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/>"
+            "<path d='M19.5 5v6.5a2 2 0 01-2 2H5' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/><path d='M9 9.5l-4 4 4 4' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/>"
         }
         "icon:shift" => {
-            "<path d='M12 3.5l8 8.5h-4.5v8h-7v-8H4z' fill='none' stroke='#fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/>"
+            "<path d='M12 3.5l8 8.5h-4.5v8h-7v-8H4z' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/>"
         }
         "icon:caps" => {
-            "<path d='M12 3.5l7.5 7.5h-4v5h-7v-5h-4z' fill='none' stroke='#fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/><path d='M8.5 20.5h7' fill='none' stroke='#fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/>"
+            "<path d='M12 3.5l7.5 7.5h-4v5h-7v-5h-4z' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/><path d='M8.5 20.5h7' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/>"
         }
         "icon:tab" => {
-            "<path d='M3.5 12h15M14 7.5l4.5 4.5-4.5 4.5M20.5 6v12' fill='none' stroke='#fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/>"
+            "<path d='M3.5 12h15M14 7.5l4.5 4.5-4.5 4.5M20.5 6v12' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/>"
         }
         "icon:arrow-left" => {
-            "<path d='M19 12H5M10.5 6.5L5 12l5.5 5.5' fill='none' stroke='#fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/>"
+            "<path d='M19 12H5M10.5 6.5L5 12l5.5 5.5' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/>"
         }
         "icon:arrow-right" => {
-            "<path d='M5 12h14M13.5 6.5L19 12l-5.5 5.5' fill='none' stroke='#fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/>"
+            "<path d='M5 12h14M13.5 6.5L19 12l-5.5 5.5' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/>"
         }
         "icon:arrow-up" => {
-            "<path d='M12 19V5M6.5 10.5L12 5l5.5 5.5' fill='none' stroke='#fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/>"
+            "<path d='M12 19V5M6.5 10.5L12 5l5.5 5.5' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/>"
         }
         "icon:arrow-down" => {
-            "<path d='M12 5v14M6.5 13.5L12 19l5.5-5.5' fill='none' stroke='#fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/>"
+            "<path d='M12 5v14M6.5 13.5L12 19l5.5-5.5' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/>"
         }
-        // Window buttons (FEATURES 4.14): same 2 px stroke and round caps as the other glyphs
+        // Window buttons (FEATURES 4.14): same stroke and round caps as the other glyphs
         "icon:close" => {
-            "<path d='M6 6l12 12M18 6L6 18' fill='none' stroke='#fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/>"
+            "<path d='M6 6l12 12M18 6L6 18' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/>"
         }
         "icon:minimize" => {
-            "<path d='M6 12h12' fill='none' stroke='#fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/>"
+            "<path d='M6 12h12' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/>"
         }
-        // Dashboard rail (concept2): outline glyphs, 1.7 px stroke, round caps
+        // Dashboard rail (concept2): outline glyphs
         "icon:home" => {
             "<path d='M3.5 11L12 4l8.5 7M6 9.5V20h4.5v-5.5h3V20H18V9.5' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/>"
         }
@@ -88,10 +96,10 @@ fn body(id: &str) -> Option<&'static str> {
             "<rect x='3' y='4' width='18' height='12.5' rx='2' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/><path d='M12 16.5V20M8 20h8' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/>"
         }
         "icon:hide-all" => {
-            "<path d='M12 3v10M8 9l4 4 4-4M4 17h16v3H4z' fill='none' stroke='#fff' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/>"
+            "<path d='M12 3v10M8 9l4 4 4-4M4 17h16v3H4z' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/>"
         }
         "icon:rail-settings" => {
-            "<path d='M11 2h2l1 3 2 1 3-1 1.5 2.5-2 2.5v2l2 2.5L19 17l-3-1-2 1-1 3h-2l-1-3-2-1-3 1-1.5-2.5 2-2.5v-2l-2-2.5L5 5l3 1 2-1z' fill='none' stroke='#fff' stroke-width='1.5' stroke-linejoin='round'/><circle cx='12' cy='11' r='3' fill='none' stroke='#fff' stroke-width='1.5'/>"
+            "<path d='M10.3 2h3.4l.5 2.6 1.7.7 2.2-1.5 2.4 2.4-1.5 2.2.7 1.7 2.6.5v3.4l-2.6.5-.7 1.7 1.5 2.2-2.4 2.4-2.2-1.5-1.7.7-.5 2.6h-3.4l-.5-2.6-1.7-.7-2.2 1.5-2.4-2.4 1.5-2.2-.7-1.7L2 13.7v-3.4l2.6-.5.7-1.7-1.5-2.2 2.4-2.4 2.2 1.5 1.7-.7z' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/><circle cx='12' cy='12' r='3.2' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/>"
         }
         "icon:windows" => {
             "<rect x='3.5' y='8.5' width='12' height='11' rx='2' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/><path d='M8.5 8.5V6.5a2 2 0 012-2h8a2 2 0 012 2v8a2 2 0 01-2 2h-3' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/>"
@@ -100,7 +108,7 @@ fn body(id: &str) -> Option<&'static str> {
             "<rect x='4' y='4' width='6.5' height='6.5' rx='1.6' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/><rect x='13.5' y='4' width='6.5' height='6.5' rx='1.6' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/><rect x='4' y='13.5' width='6.5' height='6.5' rx='1.6' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/><rect x='13.5' y='13.5' width='6.5' height='6.5' rx='1.6' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/>"
         }
         "icon:stereo-pair" => {
-            "<rect x='5' y='11' width='14' height='10' rx='2' fill='none' stroke='#fff' stroke-width='2'/><path d='M8 11V8a4 4 0 0 1 8 0v3' fill='none' stroke='#fff' stroke-width='2'/>"
+            "<rect x='5' y='11' width='14' height='10' rx='2' fill='none' stroke='#fff' stroke-width='1.7'/><path d='M8 11V8a4 4 0 0 1 8 0v3' fill='none' stroke='#fff' stroke-width='1.7'/>"
         }
         "icon:patchbay" => {
             "<rect x='3' y='4' width='5.5' height='4.5' rx='1' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/><rect x='3' y='15.5' width='5.5' height='4.5' rx='1' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/><rect x='15.5' y='9.75' width='5.5' height='4.5' rx='1' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/><path d='M8.5 6.25h2.5a2 2 0 012 2v3.75h2.5M8.5 17.75h2.5a2 2 0 002-2V12' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/>"
@@ -270,9 +278,9 @@ mod tests {
 
     #[test]
     fn window_button_glyphs_share_the_stroke_and_round_caps() {
-        for id in ["icon:close", "icon:minimize", "icon:arrow-left"] {
+        for id in ["icon:close", "icon:minimize", "icon:arrow-left", "icon:volume", "icon:settings", "icon:power", "icon:check", "icon:hide-all", "icon:keyboard"] {
             let svg = builtin(id).unwrap_or_else(|| panic!("{id}"));
-            assert!(svg.contains("stroke-width='2'") && svg.contains("stroke-linecap='round'"), "{id}");
+            assert!(svg.contains("stroke-width='1.7'") && svg.contains("stroke-linecap='round'"), "{id}");
         }
         for id in ["icon:close", "icon:minimize"] {
             let (w, h, px) = rasterize(ImageData::Svg(builtin(id).unwrap().into_bytes()), 48).unwrap();

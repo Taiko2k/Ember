@@ -16,8 +16,9 @@ use crate::modules::retained::Retained;
 use crate::xr::math::proto_pose;
 use crate::xr::surface;
 
-pub const MODULE: ModuleId = ModuleId(u32::MAX);
-// Centre a 26 mm right angle just outside the corner. Its 48 mm target
+/// Not the notices' id: both number their panels from 0.
+pub const MODULE: ModuleId = ModuleId(u32::MAX - 2);
+// Centre a 26 mm rounded corner just outside the corner. Its 48 mm target
 // tolerates laser jitter without taking clicks inside the client.
 const GRIP_GAP: f32 = 0.006;
 const GRIP_HIT: Vec2 = Vec2::splat(0.024);
@@ -57,14 +58,7 @@ impl Control {
         let (size, rotation, prims) = match self.kind {
             Kind::Grip { .. } => {
                 let color = if highlight { Rgba::new(168, 216, 255, 255) } else { IVORY };
-                let arm = |x, y, w, h| Primitive::Rect {
-                    rect: Rect::new(x, y, w, h),
-                    radii: Radii::all(0.0),
-                    fill: Fill::Solid(color),
-                    border: None,
-                    shadow: None,
-                };
-                ([32.0, 32.0], self.frame.rot, vec![arm(3.0, 24.0, 26.0, 5.0), arm(24.0, 3.0, 5.0, 22.0)])
+                ([32.0, 32.0], self.frame.rot, corner_mark(color))
             }
             Kind::Slider { value } => {
                 let fraction = (value - WINDOW_SCALE_MIN) / (WINDOW_SCALE_MAX - WINDOW_SCALE_MIN);
@@ -93,6 +87,20 @@ impl Control {
             accepts: Vec::new(),
         }
     }
+}
+
+/// The resize grip: a rounded corner that follows the window's, as one stroke.
+fn corner_mark(color: Rgba) -> Vec<Primitive> {
+    const CENTRE: f32 = 13.0;
+    const RADIUS: f32 = 14.0;
+    const STEPS: usize = 10;
+    let mut points = vec![[CENTRE + RADIUS, 5.0]];
+    points.extend((0..=STEPS).map(|i| {
+        let (sin, cos) = (i as f32 / STEPS as f32 * std::f32::consts::FRAC_PI_2).sin_cos();
+        [CENTRE + RADIUS * cos, CENTRE + RADIUS * sin]
+    }));
+    points.push([5.0, CENTRE + RADIUS]);
+    points.windows(2).map(|p| Primitive::Line { from: p[0], to: p[1], width: 4.0, color }).collect()
 }
 
 fn shape(x: f32, y: f32, w: f32, h: f32, color: Rgba) -> Primitive {

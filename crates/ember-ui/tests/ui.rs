@@ -217,7 +217,7 @@ fn themes_parse_and_differ() {
     // alias with alpha
     assert_eq!(
         dark.color("hover_fill").0[3],
-        (255.0 * 0.045f32).round() as u8
+        (255.0 * 0.08f32).round() as u8
     );
     // broken override is rejected, base unaffected
     assert!(Theme::default().parse_over("[colors]\nx = 3").is_err());
@@ -286,4 +286,29 @@ fn hover_motion_paints_until_the_theme_duration_elapses() {
     assert_ne!(&half, ui.update().unwrap());
     assert!(!ui.advance_motion(100.0));
     assert!(!ui.is_dirty());
+}
+
+#[test]
+fn glass_follows_the_sky() {
+    use ember_ui::theme::{DEFAULT_THEME_TOML, for_sky};
+    let load = |src: &str, sky: &str| Theme::default().parse_over(&for_sky(src, sky).unwrap()).unwrap();
+    let ember = load(DEFAULT_THEME_TOML, "afterglow");
+    let violet = load(DEFAULT_THEME_TOML, "aurora");
+    for preset in ["card", "patch_node"] {
+        let (e, v) = (ember.glass(preset, 0.0).glow.unwrap(), violet.glass(preset, 0.0).glow.unwrap());
+        assert!(e.color.0[0] > e.color.0[2], "{preset}: ember light is warm");
+        assert!(v.color.0[2] > v.color.0[0], "{preset}: violet light is cool");
+    }
+    // Only the cards and keys change: the dock keeps its glass.
+    assert_eq!(ember.glass("dock_disc", 0.0), Theme::default().glass("dock_disc", 0.0));
+    assert!(Theme::default().glass("card", 0.0).glow.is_none());
+    // A theme that says nothing about skies gets the built-in glass and keeps its own values...
+    let custom = load("[dims]\nspace.md = 99\n", "afterglow");
+    assert_eq!(custom.glass("card", 0.0), ember.glass("card", 0.0));
+    assert_eq!(custom.dim("space.md"), 99.0);
+    // ...one with its own card material wins, and its own sky table wins over that.
+    let own = "[glass.card]\nglow = \"transparent\"\n[sky.aurora.glass.card]\nglow = \"#00FF00\"\n";
+    assert!(load(own, "afterglow").glass("card", 0.0).glow.is_none());
+    assert_eq!(load(own, "aurora").glass("card", 0.0).glow.unwrap().color.0, [0, 255, 0, 255]);
+    assert!(for_sky("not toml [[[", "aurora").is_err());
 }

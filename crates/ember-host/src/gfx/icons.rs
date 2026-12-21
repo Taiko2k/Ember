@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use ember_ui::render::{ImageData, ImageSource};
 
 /// Icons ember-ui draws itself (its built-in set wins for these ids).
-const BUILTIN: [&str; 22] = ["apps", "chevron-left", "chevron-right", "volume", "volume-off", "microphone", "settings", "info", "keyboard", "check", "ember", "backspace", "enter", "shift", "caps", "tab", "arrow-left", "arrow-right", "arrow-up", "arrow-down", "close", "minimize"];
+const BUILTIN: [&str; 23] = ["search", "apps", "chevron-left", "chevron-right", "volume", "volume-off", "microphone", "settings", "info", "keyboard", "check", "ember", "backspace", "enter", "shift", "caps", "tab", "arrow-left", "arrow-right", "arrow-up", "arrow-down", "close", "minimize"];
 const SIZES: [&str; 11] = ["scalable", "512x512", "256x256", "192x192", "128x128", "96x96", "72x72", "64x64", "48x48", "32x32", "symbolic"];
 const THEMES: [&str; 3] = ["hicolor", "Adwaita", "AdwaitaLegacy"];
 
@@ -229,6 +229,15 @@ impl ImageSource for Icons {
             return Some(ImageData::Png(
                 include_bytes!("../../../../data/branding/ember-mascot-front.png").to_vec(),
             ));
+        }
+        // The settings page's sky pictures: crops of what env-preview renders from ember-env.
+        let sky: Option<&[u8]> = match id {
+            "asset:sky-aurora" => Some(include_bytes!("../../../../data/skies/aurora.png")),
+            "asset:sky-afterglow" => Some(include_bytes!("../../../../data/skies/afterglow.png")),
+            _ => None,
+        };
+        if let Some(png) = sky {
+            return Some(ImageData::Png(png.to_vec()));
         }
         self.path(id).and_then(|p| read(&p))
     }

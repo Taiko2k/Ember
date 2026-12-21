@@ -98,6 +98,42 @@ fn num(v: &toml::Value) -> Option<f32> {
         .filter(|f| f.is_finite())
 }
 
+/// Adds `over` to `into`, table by table; other values replace.
+fn merge(into: &mut toml::Table, over: &toml::Table) {
+    for (k, v) in over {
+        match (into.get_mut(k), v) {
+            (Some(toml::Value::Table(a)), toml::Value::Table(b)) => merge(a, b),
+            _ => {
+                into.insert(k.clone(), v.clone());
+            }
+        }
+    }
+}
+
+/// The theme document `src` as it looks under the sky `sky`: its `[sky.<name>]` tables (same
+/// layout as the document itself) applied over the rest. The built-in theme's tables for that
+/// sky come first, so a theme that says nothing about skies still gets the matching glass.
+pub fn for_sky(src: &str, sky: &str) -> Result<String, String> {
+    fn take(doc: &mut toml::Table, sky: &str) -> Option<toml::Table> {
+        match doc.remove("sky")? {
+            toml::Value::Table(mut t) => match t.remove(sky)? {
+                toml::Value::Table(t) => Some(t),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+    let parse = |s: &str| s.parse::<toml::Table>().map_err(|e| e.to_string());
+    let mut own = parse(src)?;
+    let own_sky = take(&mut own, sky);
+    let mut out = take(&mut parse(DEFAULT_THEME_TOML)?, sky).unwrap_or_default();
+    merge(&mut out, &own);
+    if let Some(t) = &own_sky {
+        merge(&mut out, t);
+    }
+    toml::to_string(&out).map_err(|e| e.to_string())
+}
+
 impl Theme {
     /// Load a theme file over the built-in default. On any error the default is returned
     /// together with the error text, so the caller can show it in VR.
@@ -399,6 +435,20 @@ impl Theme {
         } else {
             None
         };
+        let glow_color = color("glow")?;
+        let glow = if glow_color.a() > 0.0 {
+            Some(Underglow {
+                color: glow_color,
+                edge: color("glow_edge")?,
+                near: number("glow_near")?,
+                near_px: number("glow_near_px")?,
+                far: number("glow_far")?,
+                far_px: number("glow_far_px")?,
+                lift: number("body_lift")?,
+            })
+        } else {
+            None
+        };
         let env_gain = get("env_gain")
             .and_then(toml::Value::as_array)
             .and_then(|v| match v.as_slice() {
@@ -444,6 +494,7 @@ impl Theme {
             fresnel_f0: number("fresnel_f0")?,
             reflect_gain: number("reflect_gain")?,
             saturation: number("saturation")?,
+            glow,
             shadow,
         })
     }

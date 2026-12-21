@@ -23,7 +23,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use ember_layout::{LayoutSettings, crossed_unity};
-use ember_proto::display::{Fill, Primitive};
+use ember_proto::display::Primitive;
 use ember_proto::guest::{LOG_INFO, LOG_WARN, Module, log_string};
 use ember_proto::object::{ObjectKind, ObjectRef, ObjectUpdate};
 use ember_proto::windows::{WindowInstance, WindowLayout};
@@ -51,6 +51,17 @@ const MENU_PAD: f32 = 4.0;
 /// The menu closes when its pointer stays off the dock this long (clicks elsewhere, on windows
 /// or in the room, never reach the module).
 const MENU_LEAVE_GRACE_NS: u64 = 800_000_000;
+/// How far a floating control rises while the laser is on it, px.
+pub const LIFT: f32 = 3.0;
+
+/// The one tooltip: a small, thicker piece of the card material. `place` positions it.
+pub fn tooltip(ui: &mut Ui, parent: Id, place: Div, text: &str) -> Id {
+    let tip = place.h(TIP_H).pad_xy(ui.dim("space.md"), 0.0).center().card(ui.theme(), 1.0).radius(ui.dim("radius.sm"));
+    let tip = ui.add(parent, tip);
+    ui.label(tip, text, "tooltip");
+    tip
+}
+
 /// Haptic when the menu opens: lighter than a click.
 const MENU_HAPTIC: (f32, u32) = (0.25, 20);
 
@@ -258,6 +269,9 @@ impl Dashboard {
             Ok(true) => {
                 self.targets.clear();
                 self.tip = None;
+                if let Some(m) = self.menu.as_mut() {
+                    m.nodes = None;
+                }
                 log_string(LOG_INFO, "dashboard: theme changed, rebuilding the dock".into());
                 self.rebuild = true;
             }
@@ -384,14 +398,8 @@ impl Dashboard {
         let text = ember_ui::shorten(&self.tooltip_text(t).unwrap_or_default(), 24);
         let r = self.ui.rect(cell);
         let add = |ui: &mut Ui, left: f32| {
-            let bg = Fill::Solid(ui.color("raised").with_alpha(0.92));
-            let border = ui.color("outline");
-            let tip = ui.add(ui.root(), Div::new()
-                .abs(Some(left), Some(r.bottom() + TIP_TOP), None, None)
-                .h(TIP_H).pad_xy(ui.dim("space.md"), 0.0).center()
-                .radius(ui.dim("radius.md")).fill(bg).border(1.0, border));
-            ui.label(tip, &text, "tooltip");
-            tip
+            let place = Div::new().abs(Some(left), Some(r.bottom() + TIP_TOP), None, None);
+            tooltip(ui, ui.root(), place, &text)
         };
         let probe = add(&mut self.ui, 0.0);
         self.ui.layout();
@@ -463,11 +471,7 @@ impl Dashboard {
         };
         self.ui.layout();
         let r = self.ui.rect(cell);
-        // Menus keep a light, clear glass (concept2).
-        let glass = self.ui.theme().glass("clear", if self.st.over_game { 1.0 } else { 0.0 });
         let add = |ui: &mut Ui, left: f32| {
-            let mut glass = glass.clone();
-            glass.radii = ember_proto::display::Radii::all(ui.dim("radius.md"));
             let popover = ui.add(
                 ui.root(),
                 Div::new()
@@ -476,7 +480,8 @@ impl Dashboard {
                     .pad(MENU_PAD)
                     .row()
                     .items(Align::CENTER)
-                    .glass(glass),
+                    .card(ui.theme(), 1.0)
+                    .radius(ui.dim("radius.md")),
             );
             let inner = ui.dim("radius.sm");
             let close = ui.button(
@@ -921,6 +926,12 @@ impl Module for Dashboard {
     fn update(&mut self, u: &Update) -> Option<Output> {
         self.now_ns = u.time_ns;
         self.ui.advance_motion(u.dt_ms);
+        self.rail.ui.advance_motion(u.dt_ms);
+        self.ctl.ui.advance_motion(u.dt_ms);
+        self.kb.advance_motion(u.dt_ms);
+        self.games.advance_motion(u.dt_ms);
+        self.pages.advance_motion(u.dt_ms);
+        self.extra.page.advance_motion(u.dt_ms);
         let mut out = Output::default();
         for ev in &u.events {
             self.extra.event(ev, &mut out);
@@ -987,6 +998,8 @@ impl Module for Dashboard {
                         self.st.over_game = *g;
                         self.kb.set_over_game(*g);
                         self.games.set_over_game(*g);
+                        self.pages.set_over_game(*g);
+                        self.extra.page.set_over_game(*g);
                         self.rebuild = true;
                     }
                 }
@@ -1014,7 +1027,13 @@ impl Module for Dashboard {
                                 let c = self.command("ActivateItem", serde_json::json!([format!("app:{id}")]).to_string());
                                 out.commands.push(c);
                             }
-                            pages::Action::Hover(h) => Self::haptic(&mut out, h, 0.12, 8),
+                            pages::Action::Search => self.kb.open_for_search(),
+                            pages::Action::Hover(h) => {
+                                if settings::hover_haptics() {
+                                    Self::haptic(&mut out, h, 0.12, 8);
+                                }
+                                Self::sound(&mut out, h, SoundCue::Hover);
+                            }
                         }
                     }
                 }
@@ -1035,6 +1054,14 @@ impl Module for Dashboard {
                     CommandResult::Denied(c) => log_string(LOG_WARN, format!("dashboard: command {} denied: no {c:?} capability", id.0)),
                 },
                 _ => {}
+            }
+        }
+        // While All apps is open the VR keyboard types into its search field.
+        self.kb.set_capture(self.pages.current() == Some(pages::Page::Apps), &mut out);
+        for typed in self.kb.take_typed() {
+            if let Some(pages::Action::Launch(id)) = self.pages.typed(typed) {
+                let c = self.command("ActivateItem", serde_json::json!([format!("app:{id}")]).to_string());
+                out.commands.push(c);
             }
         }
         if let Some((item, hand)) = self.press.due(self.now_ns) {
@@ -1096,8 +1123,7 @@ impl Module for Dashboard {
         let launcher = self.launcher();
         self.kb.output(launcher, &mut out);
         self.games.output(launcher, u.time_ns, &mut out);
-        self.extra.page.placement = frame.attach(0.0, 0.0, glam::Vec2::ZERO, 0.0, 0.0);
-        self.extra.page.output(&mut out);
+        self.extra.page.output(&frame, &mut out);
         self.pages.output(&self.frame, &mut out);
         if rebuilt {
             out.objects = self.objects();
@@ -1355,19 +1381,19 @@ mod tests {
         ])).unwrap();
         assert!(panel_set(&opened, settings::PAGE).is_some());
 
-        let (x, y) = d.extra.page.tab_center(settings::Tab::Environment).unwrap();
+        let (x, y) = d.extra.page.switch_center(settings::Field::Agent).unwrap();
         let enter = d.update(&ev(vec![ptr(settings::PAGE, x, y, PointerKind::Enter)])).unwrap();
         assert!(enter.commands.iter().any(|c| matches!(c.kind, CommandKind::Haptic { .. })));
         assert!(enter.commands.iter().all(|c| !matches!(c.kind, CommandKind::Sound { .. })));
         assert!(d.extra.page.is_open());
 
-        let tab = d.update(&ev(vec![
+        let toggled = d.update(&ev(vec![
             host_with_sound_commands(),
             ptr(settings::PAGE, x, y, PointerKind::Down(Button::Primary)),
             ptr(settings::PAGE, x, y, PointerKind::Up(Button::Primary)),
         ])).unwrap();
-        assert_eq!(d.extra.page.tab, settings::Tab::Environment);
-        assert!(tab.commands.iter().any(|c| matches!(c.kind, CommandKind::Sound { cue: SoundCue::Click, .. })));
+        assert!(!d.extra.page.values.agent);
+        assert!(toggled.commands.iter().any(|c| matches!(c.kind, CommandKind::Sound { cue: SoundCue::Click, .. })));
     }
 
     #[test]
@@ -1938,5 +1964,32 @@ mod tests {
             d.update(&ev(vec![Event::Theme("this is not toml [[[".into())])).is_none(),
             "bad theme: no change"
         );
+    }
+
+    /// The glass changes with the sky while everything is on screen: no panel may keep element
+    /// ids from before the change, including for input that arrives in the same update.
+    #[test]
+    fn a_theme_change_with_everything_open_is_safe() {
+        for id in ["rail-settings", "rail-audio", "rail-monitor"] {
+            let mut d = Dashboard::new();
+            d.update(&Update::default()).unwrap();
+            d.update(&ev(vec![Event::BusSignal { name: "ItemsChanged".into(), body: items_json() }, Event::Clock { unix_s: 1, utc_offset_s: 0 }]));
+            let [x, y, w, h] = out_rect(&mut d, id);
+            let (x, y) = (x + w / 2.0, y + h / 2.0);
+            d.update(&ev(vec![ptr(rail::PANEL, x, y, PointerKind::Down(Button::Primary)), ptr(rail::PANEL, x, y, PointerKind::Up(Button::Primary))]));
+            d.kb.toggle(&mut Output::default());
+            d.update(&ev(vec![]));
+            for (i, sky) in ["afterglow", "aurora"].into_iter().enumerate() {
+                let theme = ember_ui::theme::for_sky("", sky).unwrap();
+                let mut events = vec![Event::Theme(theme), Event::Clock { unix_s: 100 + i as i64 * 60, utc_offset_s: 0 }];
+                for panel in [DOCK, rail::PANEL, controls::PANEL, pages::PANEL, patchbay::PANEL, settings::PAGE, keyboard::BUTTON, keyboard::KEYBOARD, games::PANEL] {
+                    for kind in [PointerKind::Move, PointerKind::Down(Button::Primary), PointerKind::Up(Button::Primary), PointerKind::Leave] {
+                        events.push(ptr(panel, 60.0, 60.0, kind));
+                    }
+                }
+                assert!(d.update(&ev(events)).is_some(), "{id}: redrawn for {sky}");
+                d.update(&ev(vec![Event::Clock { unix_s: 1000, utc_offset_s: 0 }]));
+            }
+        }
     }
 }

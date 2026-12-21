@@ -202,6 +202,14 @@ impl MainFrame {
         Pose { pos: centre.to_array(), rot: glam::Quat::IDENTITY.to_array() }
     }
 
+    /// Where a page laid out in its own px goes, and its width in metres: as wide as the window,
+    /// its top-left corner on the window's.
+    pub fn page(&self, logical: [f32; 2]) -> (Pose, f32) {
+        let width = self.size.x.max(0.75);
+        let size = glam::Vec2::from_array(logical) * (width / logical[0]);
+        (self.attach(self.left(), self.top(), size, -1.0, 1.0), width)
+    }
+
     pub fn left(&self) -> f32 {
         -self.size.x * 0.5
     }

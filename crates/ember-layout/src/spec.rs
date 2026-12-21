@@ -30,9 +30,10 @@ pub const WINDOW_SCALE_DEFAULT: f32 = 1.0;
 pub const POPUP_OFFSET: f32 = 0.01;
 pub const POPUP_OFFSET_WRIST: f32 = 0.003;
 
-/// FEATURES 2.10: corner radius 3.5% of the shorter side, capped at 24 source (physical) pixels.
+/// FEATURES 2.10: corner radius 3.5% of the shorter side, capped at 30 source (physical) pixels:
+/// 15 logical px on the 2x monitor, the corner GNOME apps draw themselves.
 pub const CORNER_RADIUS_FRACTION: f32 = 0.035;
-pub const CORNER_RADIUS_CAP_SRC_PX: f32 = 24.0;
+pub const CORNER_RADIUS_CAP_SRC_PX: f32 = 30.0;
 
 /// FEATURES 2.7: curve; default maximum half-angle of the row (open question PLAN 8 #1; safety clamp only).
 pub const CURVE_MAX_HALF_ANGLE: f32 = 2.0;

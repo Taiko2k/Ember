@@ -187,6 +187,11 @@ impl Windows {
             .filter_map(|p| self.surfaces.get(&p.key).filter(|s| s.ready || s.chain.acquired.is_some()).map(|s| (p, s)))
     }
 
+    /// The windows that are drawn this frame.
+    pub fn drawn<'a>(&'a self, panels: &'a [WinPanel]) -> impl Iterator<Item = &'a WinPanel> {
+        self.shown(panels).map(|(p, _)| p)
+    }
+
     /// Whether the window's surface has an image yet (FEATURES 2.24).
     pub fn has_frame(&self, key: &str) -> bool {
         self.surfaces.get(key).is_some_and(|s| s.ready)

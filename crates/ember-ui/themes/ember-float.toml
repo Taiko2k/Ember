@@ -30,9 +30,10 @@ dot_off = "#5B6472"
 row_text = "#CFD6E0"
 page_bg = "#00000000"
 sidebar_tint = "#11141A66"
-hover_fill = "accent@0.045"
+hover_fill = "accent@0.08"
 hover_fill_strong = "accent@0.125"
-selected_fill = "accent@0.085"
+selected_fill = "primary@0.10"      # faint amber, with `selected_border` around it
+selected_border = "primary@0.55"
 press_fill = "accent@0.2"
 switch_track_off = "#3A4250"
 switch_track_on = "accent"
@@ -54,9 +55,9 @@ window_mode_pane = "secondary"
 window_mode_selected = "accent@0.195"
 window_scale_tick = "secondary"
 list_bg = "#15192266"
-key_top = "#2E3542"
-key_bottom = "#232833"
-key_border = "#3C4452"
+key_top = "#2E3542B8"
+key_bottom = "#232833B8"
+key_border = "#E9EEF524"
 shadow.slider = "transparent"
 # New in Ember Float
 warning = "tertiary"
@@ -64,7 +65,7 @@ running = "#7CC4FF"
 dock_hover = "#FFFFFF17"
 dock_press = "#FFFFFF33"
 rail_icon = "#CFD6E0"
-rail_icon_active = "text"
+rail_icon_active = "primary"
 battery_low = "primary"
 sheet.panel = "#1B1F28F5"
 sheet.popup = "#232833F7"
@@ -72,6 +73,11 @@ sheet.window_bar = "#CFD6E0B3"
 shadow.sheet.panel = "#0000008C"
 shadow.sheet.popup = "#00000080"
 shadow.float = "#00000030"
+shadow.status = "#00000066"
+# The one floating material (glass.card)
+card = "#141820"
+card_border = "#E9EEF52D"
+card_rule = "#E9EEF52D"     # lines between the rows of a card, outlines inside it
 
 [dims]
 dashboard.curve_radius_m = 3.0
@@ -80,10 +86,11 @@ space.sm = 8
 space.md = 14
 space.lg = 20
 space.xl = 36
-radius.sm = 7
-radius.md = 10
-radius.lg = 22
-radius.xl = 26
+# One radius scale: controls, popups, cards (and windows), large trays.
+radius.sm = 8
+radius.md = 12
+radius.lg = 16
+radius.xl = 22
 radius.pill = 999
 icon.sm = 26
 icon.md = 38
@@ -116,6 +123,11 @@ shadow.float.dx = 0
 shadow.float.dy = 2
 shadow.float.blur = 9
 shadow.float.spread = -2
+# Wider, darker halo behind the status row: it sits on open sky.
+shadow.status.dx = 0
+shadow.status.dy = 1
+shadow.status.blur = 16
+shadow.status.spread = -4
 row.h = 52
 dot.size = 10
 dot.radius = 5
@@ -160,8 +172,8 @@ window_mode.panes_w = 24
 window_mode.pane_gap = 1.5
 window_mode.pane_stroke = 1.2
 window_mode.pane_radius = 1.4
-sheet.panel.radius = 18
-sheet.popup.radius = 14
+sheet.panel.radius = 16
+sheet.popup.radius = 12
 # Dashboard system rail and app dock, 1 mm per px
 rail.cell = 76
 rail.icon = 42
@@ -203,6 +215,12 @@ agent_stop.icon = 20
 agent_stop.offset_x_m = -0.045
 agent_stop.offset_y_m = 0.105
 agent_stop.yaw_deg = -28
+# Settings and System monitor are laid out this wide and scaled to the window's width.
+page.width = 1100
+page.pad = 31
+page.gap = 22
+page.card_gap = 12
+# The sample page drawn by the ui-preview tool.
 settings.page_w = 864
 settings.tabs_w = 235
 settings.pad = 36
@@ -303,7 +321,7 @@ color = "secondary"
 [text.tab_selected]
 size = 22
 weight = 600
-color = "tertiary"
+color = "text"
 [text.title_small]
 size = 30
 weight = 600
@@ -359,6 +377,13 @@ bevel_px = 3.5
 fresnel_f0 = 0.04
 reflect_gain = 0.08
 saturation = 1.10
+glow = "transparent"      # light from the bottom edge; transparent = ordinary smoked glass
+glow_edge = "transparent"
+glow_near = 0.0
+glow_near_px = 18
+glow_far = 0.0
+glow_far_px = 60
+body_lift = 0.0
 shadow_color = "#00000047"
 shadow_dx = 0
 shadow_dy = 22
@@ -422,9 +447,32 @@ shadow_dy = 2
 shadow_blur = 4
 shadow_spread = -1
 
+[glass.card]               # every floating card, menu, tooltip, notice and tray
+radius = 16
+tint = "card"
+opacity_base = 0.66
+opacity_smoke = 0.22
+env_gain = [0.08, 0.09, 0.11]
+env_smoke_falloff = 0.0
+top_light = "#BDD4EF12"
+top_light_rx = 0.9
+top_light_ry = 0.75
+top_light_fade = 0.7
+pool = "transparent"
+highlight = "#E9EEF52C"
+highlight_px = 1.0
+bevel_px = 2.0
+reflect_gain = 0.14
+saturation = 0.88
+shadow_color = "#00000048"
+shadow_dy = 8
+shadow_blur = 14
+shadow_spread = -1
+
+# The same material in the patch bay's own drawing scale, where 10 px comes out as 16 mm.
 [glass.patch_node]
 radius = 10
-tint = "#141820"
+tint = "card"
 opacity_base = 0.66
 opacity_smoke = 0.0
 env_gain = [0.08, 0.09, 0.11]
@@ -443,6 +491,32 @@ shadow_color = "#00000048"
 shadow_dy = 8
 shadow_blur = 14
 shadow_spread = -1
+
+[text.card_title]
+size = 20
+weight = 600
+color = "text"
+[text.card_row]
+size = 18
+weight = 500
+color = "text"
+[text.card_help]
+size = 15
+weight = 400
+color = "text_variant"
+[text.stat]
+size = 34
+weight = 500
+color = "text"
+tabular = true
+[text.app_name]
+size = 16
+weight = 500
+color = "row_text"
+[text.app_tile_initial]
+size = 34
+weight = 600
+color = "text"
 
 [text.patch_label]
 size = 13
@@ -464,3 +538,89 @@ tabular = true
 size = 10
 weight = 500
 color = "#11141A"
+
+# ---- Glass per sky -----------------------------------------------------------------------
+# `[sky.<name>]` holds the same tables as this file and is applied over it while that sky is
+# chosen (see `theme::for_sky`).
+
+# Ember glass: warm smoked glass, lit as if standing over coals.
+[sky.afterglow.colors]
+card = "#181515"
+card_border = "transparent"
+card_rule = "#E9EEF51F"
+key_top = "#FFE2C409"
+key_bottom = "#FFB87A03"
+key_border = "#FFC58A1C"
+
+[sky.afterglow.glass.card]
+opacity_base = 0.9
+opacity_smoke = 0.04
+env_gain = [0.22, 0.22, 0.22]
+glow = "#FFAA5D"
+glow_edge = "#FFAA5D"
+glow_near = 0.07
+glow_far = 0.01
+body_lift = 0.0
+highlight = "#EFF6FF29"
+bevel_px = 14.0
+shadow_color = "#00000070"
+shadow_dy = 10
+shadow_blur = 20
+shadow_spread = -2
+
+[sky.afterglow.glass.patch_node]
+opacity_base = 0.9
+opacity_smoke = 0.04
+env_gain = [0.22, 0.22, 0.22]
+glow = "#FFAA5D"
+glow_edge = "#FFAA5D"
+glow_near = 0.07
+glow_far = 0.01
+body_lift = 0.0
+highlight = "#EFF6FF29"
+bevel_px = 14.0
+shadow_color = "#00000070"
+shadow_dy = 10
+shadow_blur = 20
+shadow_spread = -2
+
+# Violet glass: the same glass with a violet light.
+[sky.aurora.colors]
+card = "#1A1326"
+card_border = "transparent"
+card_rule = "#E9EEF51F"
+key_top = "#DCC8FF0A"
+key_bottom = "#A880FF04"
+key_border = "#BC9CFF20"
+
+[sky.aurora.glass.card]
+opacity_base = 0.91
+opacity_smoke = 0.04
+env_gain = [0.16, 0.16, 0.16]
+glow = "#AE73FF"
+glow_edge = "#BF8EFF"
+glow_near = 0.085
+glow_far = 0.014
+body_lift = 0.9
+highlight = "#EFF6FF2E"
+bevel_px = 14.0
+shadow_color = "#00000070"
+shadow_dy = 10
+shadow_blur = 20
+shadow_spread = -2
+
+[sky.aurora.glass.patch_node]
+opacity_base = 0.91
+opacity_smoke = 0.04
+env_gain = [0.16, 0.16, 0.16]
+glow = "#AE73FF"
+glow_edge = "#BF8EFF"
+glow_near = 0.085
+glow_far = 0.014
+body_lift = 0.9
+highlight = "#EFF6FF2E"
+bevel_px = 14.0
+shadow_color = "#00000070"
+shadow_dy = 10
+shadow_blur = 20
+shadow_spread = -2

@@ -73,6 +73,8 @@ pub const PANEL: PanelId = PanelId(5);
 const MM: f32 = 0.001;
 /// Gap between the main window's bottom and the controls, metres.
 pub const GAP_M: f32 = 0.012;
+/// Room kept free at the window's corner for its resize grip, px.
+const GRIP_CLEARANCE: f32 = 34.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum CtlEvent {
@@ -116,6 +118,8 @@ impl WindowControls {
     pub fn set_theme(&mut self, toml: &str) {
         let r = if toml.trim().is_empty() { Ok(self.ui.set_theme(Theme::default())) } else { self.ui.reload_theme(toml) };
         if r.unwrap_or(false) {
+            self.slider = None;
+            self.bar = None;
             self.rebuild = true;
         }
     }
@@ -153,7 +157,8 @@ impl WindowControls {
         let large_square = 16.0;
         let icon_gap = ui.dim("window_scale.pad");
         let icon_color = ui.color("secondary");
-        let trailing = large_square + 2.0 * icon_gap;
+        // Clear space after the larger square: the window's resize grip sits at this corner.
+        let trailing = large_square + 2.0 * icon_gap + GRIP_CLEARANCE;
         // The strip is as wide as the window: the grab bar sits on its centre line and the size
         // slider at its right edge (two equal halves on either side of the bar).
         let column = ui.add(root, Div::new().col());
@@ -174,13 +179,13 @@ impl WindowControls {
         let cluster = ui.add(row, Div::new().row().items(Align::CENTER).w(0.0).grow(1.0).h(h));
         ui.add(cluster, Div::new().grow(1.0).h(h));
         let left_icon = ui.add(cluster, Div::new().size(gap, h));
-        ui.add(left_icon, Div::new().size(small_square, small_square).border(2.0, icon_color)
+        ui.add(left_icon, Div::new().size(small_square, small_square).radius(2.5).border(1.7, icon_color)
             .abs(None, Some((h - small_square) * 0.5), Some(icon_gap), None));
         let right = ui.add(cluster, Div::new().row().items(Align::CENTER).w(track));
         let slider = ui.slider(right, WINDOW_SCALE_MIN, WINDOW_SCALE_MAX, WINDOW_SCALE_STEP, scale.value);
         ui.set_slider_pivot(slider, WINDOW_SCALE_DEFAULT, ui.dim("window_scale.unity_position"));
         let right_icon = ui.add(cluster, Div::new().size(trailing, h));
-        ui.add(right_icon, Div::new().size(large_square, large_square).border(2.0, icon_color)
+        ui.add(right_icon, Div::new().size(large_square, large_square).radius(4.0).border(1.7, icon_color)
             .abs(Some(icon_gap), Some((h - large_square) * 0.5), None, None));
         self.slider = Some(slider);
     }

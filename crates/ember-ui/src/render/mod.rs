@@ -197,6 +197,7 @@ pub struct Renderer {
     source: Box<dyn ImageSource>,
     atlas_overflow: bool,
     next_raster: Option<(f32, u32)>,
+    next_opacity: f32,
 }
 
 impl Renderer {
@@ -367,6 +368,7 @@ impl Renderer {
                 source,
                 atlas_overflow: false,
                 next_raster: None,
+                next_opacity: 1.0,
             };
             r.inst = r.host_buffer(
                 ((MAX_INSTANCES * STRIDE + MAX_CLIPS * CLIP_STRIDE) * 16) as u64,
@@ -844,6 +846,11 @@ impl Renderer {
         self.next_raster = Some((scale, border));
     }
 
+    /// Fade the whole panel in the next render call (1 = opaque as drawn).
+    pub fn set_next_opacity(&mut self, opacity: f32) {
+        self.next_opacity = opacity.clamp(0.0, 1.0);
+    }
+
     /// Upload an equirectangular environment radiance map (linear RGB, RGBA f32, row-major
     /// from the top). This is the glass material's backdrop: the host passes its baked
     /// lighting map (FEATURES 9.8), tests pass a generated gradient.
@@ -1085,6 +1092,7 @@ impl Renderer {
     ) -> Res<RenderStats> {
         let Some(env) = self.env_view(env) else {
             self.next_raster = None;
+            self.next_opacity = 1.0;
             return Err("unrecognized environment id".into());
         };
         // This renderer owns the uploaded, shader-readable image.
@@ -1105,6 +1113,7 @@ impl Renderer {
         glass: GlassView,
     ) -> Res<RenderStats> {
         let raster = self.next_raster.take();
+        let opacity = std::mem::replace(&mut self.next_opacity, 1.0);
         let (scale, border) = raster.unwrap_or((dl.scale, 0));
         let (w, h) = (target.extent.width, target.extent.height);
         if dl.version != DISPLAY_LIST_VERSION {
@@ -1189,7 +1198,7 @@ impl Renderer {
             w as f32,
             h as f32,
             dl.text_gamma,
-            0.0,
+            opacity,
             rot[0][0],
             rot[0][1],
             rot[0][2],
@@ -1533,6 +1542,13 @@ impl Renderer {
                         ],
                     );
                     i.set4(6, [params.pool_radius[0], params.pool_radius[1], 0.0, 0.0]);
+                    if let Some(g) = &params.glow {
+                        // Lit glass has no top light or pool: their slots carry the glow.
+                        i.set4(9, lin(g.color));
+                        i.set4(10, lin(g.edge));
+                        i.set4(14, [g.near, g.near_px.max(0.1) * s, g.far, g.far_px.max(0.1) * s]);
+                        i.set4(6, [g.lift, s, 1.0, 0.0]);
+                    }
                     out.push(i);
                 }
                 Primitive::Text(run) => {

@@ -1,7 +1,7 @@
 //! The floating patch bay from the dashboard concept. All coordinates are in its 920 px design.
 use std::collections::{BTreeMap, BTreeSet};
 
-use ember_proto::display::{Fill, Primitive, Rect, Rgba, Shadow};
+use ember_proto::display::{Fill, Primitive, Rect, Rgba};
 use ember_proto::{
     Button, Command, CommandId, CommandKind, Hand, Output, PanelDesc, PanelId, PanelUpdate, Placement, PointerKind, Pose,
 };
@@ -15,6 +15,11 @@ const SIZE: [f32; 2] = [920.0, 560.0];
 const CARD: [f32; 2] = [180.0, 91.0];
 /// The title section of a card (name and DEFAULT badge): the trigger drags the card from here.
 const TITLE_H: f32 = 31.0;
+/// The "Default input" label, its box, and the add button clear of the box's right edge.
+const INPUT_X: f32 = 495.0;
+const INPUT_FIELD: f32 = 86.0;
+const DEVICE_W: f32 = 200.0;
+const ADD_X: f32 = INPUT_X + INPUT_FIELD + DEVICE_W + 14.0;
 const INK: Rgba = Rgba::new(233, 238, 245, 255);
 const CARD_FILL: Rgba = Rgba::new(20, 24, 32, 255);
 const BORDER: Rgba = Rgba::new(233, 238, 245, 45);
@@ -318,9 +323,10 @@ impl Patchbay {
         let clip = self.ui.add(canvas, at(Rect::new(0.0, 0.0, SIZE[0], SIZE[1])));
 
         let glass = self.ui.theme().glass("patch_node", 0.0);
+        let outline = self.ui.color("card_border");
         for (node, p) in &cards {
             let is_default = self.graph.defaults.contains(&Some(node.id));
-            let border = if is_default { DEFAULT_BORDER } else { BORDER };
+            let border = if is_default { DEFAULT_BORDER } else { outline };
             let card_rect = Rect::new(p.x, p.y, CARD[0], CARD[1]);
             let card = self.ui.add(clip, at(card_rect).glass(glass.clone()).border(1.0, border));
             let name = ember_ui::shorten(&node.name, if is_default { 15 } else { 23 });
@@ -426,10 +432,10 @@ impl Patchbay {
         let profile = self.profile().to_string();
         label(&mut self.ui, canvas, "Profile", 20.0, 32.0, 48.0, 30.0, "patch_label");
         self.dropdown(canvas, Rect::new(67.0, 32.0, 89.0, 30.0), &profile, Target::Profile);
-        for (input, x, w, title) in [(0, 178.0, 200.0, "Default output"), (1, 495.0, 200.0, "Default input")] {
+        for (input, x, w, title) in [(0, 178.0, 200.0, "Default output"), (1, INPUT_X, DEVICE_W, "Default input")] {
             let id = self.graph.defaults[input];
             let name = id.and_then(|id| self.name(id)).unwrap_or("Unavailable").to_string();
-            let field = if input == 0 { 95.0 } else { 86.0 };
+            let field = if input == 0 { 95.0 } else { INPUT_FIELD };
             label(&mut self.ui, canvas, title, x, 32.0, field, 30.0, "patch_label");
             self.dropdown(canvas, Rect::new(x + field, 32.0, w, 30.0), &name, Target::Devices(input));
             if let Some(node) = id.and_then(|id| self.graph.nodes.iter().find(|n| n.id == id))
@@ -438,7 +444,7 @@ impl Patchbay {
                 self.slider(canvas, x + 28.0, 19.0, field + w - 56.0, node.id, volume, INK);
             }
         }
-        let plus = Rect::new(715.0, 30.0, 32.0, 32.0);
+        let plus = Rect::new(ADD_X, 31.0, 32.0, 32.0);
         let outline = if self.hover == Some(Target::AddNode) {
             DEFAULT_BORDER
         } else {
@@ -513,18 +519,13 @@ impl Patchbay {
         let offset = self.menu_scroll.min(entries.saturating_sub(8));
         let height = entries.min(8).max(1) as f32 * 29.0 + 10.0;
         let box_rect = Rect::new(x, y, w, height);
+        // The cards' material, thicker: a menu lies over cards and wires.
+        let mut glass = self.ui.theme().glass("patch_node", 0.0);
+        glass.opacity_base = 0.94;
+        let outline = self.ui.color("card_border");
         let panel = self.ui.add(
             root,
-            at(box_rect)
-                .radius(9.0)
-                .border(1.0, BORDER)
-                .fill(Fill::Solid(CARD_FILL))
-                .shadow(Shadow {
-                    offset: [0.0, 4.0],
-                    blur: 12.0,
-                    spread: -2.0,
-                    color: Rgba::new(0, 0, 0, 110),
-                }),
+            at(box_rect).glass(glass).border(1.0, outline),
         );
         self.targets
             .retain(|(r, _)| r.intersect(&box_rect).w <= 0.0 || r.intersect(&box_rect).h <= 0.0);
@@ -997,5 +998,15 @@ mod tests {
                 ("audio.disconnect".into(), json!({"out":1,"in":2}).to_string()),
             ]
         );
+    }
+
+    #[test]
+    fn the_add_button_is_clear_of_the_default_input_box() {
+        let mut bay = Patchbay::new();
+        bay.set_graph(&graph(false));
+        bay.output(true, &crate::model::MainFrame::default(), &mut Output::default());
+        let rect = |t: Target| bay.targets.iter().find(|(_, x)| *x == t).unwrap().0;
+        let (input, add) = (rect(Target::Devices(1)), rect(Target::AddNode));
+        assert!(add.x >= input.x + input.w + 8.0 && add.x + add.w <= SIZE[0]);
     }
 }

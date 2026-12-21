@@ -21,6 +21,8 @@ pub struct App {
     /// Desktop file id, e.g. `org.gnome.Console.desktop`.
     pub id: String,
     pub name: String,
+    /// Whether an icon was found (the page draws the initial when not).
+    pub icon_ok: bool,
 }
 
 /// The `[Desktop Entry]` group of a desktop file: a visible application, or None.
@@ -44,7 +46,7 @@ pub fn parse_desktop(id: &str, text: &str) -> Option<App> {
             _ => {}
         }
     }
-    (kind.as_deref() == Some("Application") && !hidden).then(|| App { id: id.to_string(), name: name.unwrap_or_else(|| id.trim_end_matches(".desktop").into()) })
+    (kind.as_deref() == Some("Application") && !hidden).then(|| App { id: id.to_string(), name: name.unwrap_or_else(|| id.trim_end_matches(".desktop").into()), icon_ok: true })
 }
 
 fn data_dirs() -> Vec<PathBuf> {
@@ -156,11 +158,12 @@ pub struct Pages {
     loading_apps: bool,
     audio: crate::patchbay::Audio,
     stats: Stats,
+    icons: crate::gfx::icons::Icons,
 }
 
 impl Pages {
-    pub fn new(simulated: bool) -> Self {
-        Self { audio: crate::patchbay::Audio::start(simulated), ..Self::default() }
+    pub fn new(simulated: bool, icons: crate::gfx::icons::Icons) -> Self {
+        Self { icons, audio: crate::patchbay::Audio::start(simulated), ..Self::default() }
     }
 
     pub fn starts_on_desktop(&self) -> bool {
@@ -188,7 +191,14 @@ impl Pages {
                 if !self.loading_apps {
                     self.loading_apps = true;
                     let slot = self.apps.clone();
-                    std::thread::spawn(move || *slot.lock().unwrap() = Some(installed_apps()));
+                    let icons = self.icons.clone();
+                    std::thread::spawn(move || {
+                        let mut apps = installed_apps();
+                        for app in &mut apps {
+                            app.icon_ok = icons.path(&format!("app:{}", app.id)).is_some();
+                        }
+                        *slot.lock().unwrap() = Some(apps);
+                    });
                 }
                 Err("loading".into())
             }

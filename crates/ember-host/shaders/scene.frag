@@ -26,7 +26,7 @@ void main() {
     } else if (pc.mode == MODE_BUTTON) {
         // Dark glass disc (radius 16 mm) with a thin rim and a white glyph; amber when pointed at.
         // The glyph is drawn in the 24-unit icon box of ember-ui's `icon:close` / `icon:minimize`
-        // (2-unit stroke, round caps), the box being 20 mm wide.
+        // (1.7-unit stroke, round caps), the box being 20 mm wide.
         const float R = 0.020;   // keep equal to BUTTON_RADIUS (ember-layout spec)
         const float U = 0.025 / 24.0;
         vec2 p = v_local * pc.extra.w;
@@ -48,7 +48,7 @@ void main() {
             vec2 q = vec2(max(abs(g.x) - 6.0, 0.0), g.y);
             d = length(q);
         }
-        float glyph = clamp(0.5 - (d - 1.0) * U / aa, 0.0, 1.0);
+        float glyph = clamp(0.5 - (d - 0.85) * U / aa, 0.0, 1.0);
         float halo = hov * 0.45 * (1.0 - smoothstep(R, R + 0.009, r));
         vec3 amber = pc.color.rgb;
         vec4 c = vec4(amber * halo, halo);
@@ -59,16 +59,24 @@ void main() {
         c = c * (1.0 - glyph) + vec4(mix(vec3(1.0), amber, hov) * glyph, glyph);
         o_color = c * pc.color.a;
     } else if (pc.mode == MODE_RING) {
-        // Pointer ring, 12 mm outer diameter: light band 3.5..5 mm and a 1 mm centre dot, each
-        // with a dark outline so it reads on white windows.
+        // Pointer: a bright 5 mm dot in a soft dark falloff, so it reads on white windows.
         float d = length(v_local) * pc.color.a;
-        float aa = max(fwidth(d), 1e-4);
-        #define BAND(a, b) (clamp((d - (a)) / aa + 0.5, 0.0, 1.0) * clamp(((b) - d) / aa + 0.5, 0.0, 1.0))
-        float light = max(BAND(3.5, 5.0), BAND(-1.0, 1.0));
-        float dark = max(BAND(2.5, 6.0), BAND(-1.0, 1.7)) * 0.85;
-        float a = light + (1.0 - light) * dark;
-        o_color = vec4(pc.color.rgb * light + vec3(0.01) * (1.0 - light) * dark, a);
+        float aa = max(fwidth(d), 0.35);
+        float light = clamp((2.5 - d) / aa + 0.5, 0.0, 1.0);
+        float dark = 0.55 * (1.0 - smoothstep(1.8, pc.color.a, d));
+        vec3 rgb = mix(pc.color.rgb, vec3(1.0), 0.55 * (1.0 - smoothstep(0.0, 1.8, d)));
+        o_color = vec4(rgb * light, light + (1.0 - light) * dark);
+    } else if (pc.mode == MODE_BACKDROP) {
+        float d = min(length(v_local), 1.0);
+        float a = pc.color.a * (1.0 - d * d) * (1.0 - d * d);
+        // Half a step of noise hides the 8-bit bands of a wide, dark gradient.
+        float noise = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+        o_color = vec4(0.0, 0.0, 0.0, a > 0.0 ? clamp(a + (noise - 0.5) / 255.0, 0.0, 1.0) : 0.0);
     } else {
-        o_color = vec4(pc.color.rgb, 1.0);   // opaque beams
+        // Beam: soft across, strongest at the hand and fading to colour.a at the far end.
+        float across = exp(-4.5 * v_local.x * v_local.x);
+        float along = mix(pc.color.a, 0.85, smoothstep(0.0, 1.0, v_local.y)) * smoothstep(1.0, 0.985, v_local.y);
+        float a = across * along;
+        o_color = vec4(pc.color.rgb * a, a);
     }
 }

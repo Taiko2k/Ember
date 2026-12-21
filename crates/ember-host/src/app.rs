@@ -73,7 +73,13 @@ use crate::runtime::{FrameInfo, RtEvent, Runtime, RuntimeKind, select};
 
 pub static QUIT: AtomicBool = AtomicBool::new(false);
 
-/// The pointer ring floats this far (m) in front of what it is on.
+/// The dimmed sky behind the dashboard: how dark, how long it takes to appear (s), its half
+/// size and how far behind the main window it stands (m).
+const BACKDROP_OPACITY: f32 = 0.5;
+const BACKDROP_FADE_S: f32 = 0.25;
+const BACKDROP_HALF: Vec3 = Vec3::new(2.6, 1.7, 1.0);
+const BACKDROP_BEHIND_M: f32 = 0.4;
+/// The pointer dot floats this far (m) in front of what it is on.
 const RING_LIFT: f32 = 0.001;
 const RING_RADIUS_MM: f32 = 6.0;
 /// #FFB86B in linear RGB; alpha carries the outer radius in mm.
@@ -252,7 +258,9 @@ fn run_inner(
     settings.set_afterglow_available(env.has_afterglow());
     let mut ui = unsafe { UiGfx::new(&vkc, icons.clone())? };
     if projection_layers { ui.prepare_skies(&vkc, &mut env, settings.effective().afterglow); }
-    let mut theme_text = read_theme(&args.theme);
+    let mut theme_file = read_theme(&args.theme);
+    let mut theme_afterglow = settings.effective().afterglow;
+    let mut theme_text = theme_for_sky(&theme_file, theme_afterglow);
     let can_curve = rt.as_ref().is_none_or(|x| x.caps().cylinder);
     let mut curve_radius = dashboard_curve_radius(&theme_text, can_curve);
     if steamvr { log::info!("[orb] disabled on SteamVR"); }
@@ -324,6 +332,7 @@ fn run_inner(
     let mut last_clock = 0i64;
     let mut retained = Retained::default();
     let mut notices = crate::panels::notice::Notices::new();
+    notices.set_theme(&theme_text);
 
     // ------------------------------------------------------------ watcher, stdin
     let mut watched = modules.watched_paths();
@@ -367,7 +376,7 @@ fn run_inner(
     // Device batteries for the dashboard's status row (concept2), read through libmonado.
     let batteries = libmonado.then(crate::input::monado::Batteries::start);
     // Data for the dashboard's pages (apps, patch bay, system monitor, files).
-    let mut pages = crate::pages::Pages::new(args.headless || args.fake_bridge);
+    let mut pages = crate::pages::Pages::new(args.headless || args.fake_bridge, icons.clone());
     let mut audio_profile_started = false;
     // Voice models load on voice's worker thread; the agent process starts on the first request.
     // In-headset download of missing speech models (offer on a dictate press, progress, reload).
@@ -446,6 +455,8 @@ fn run_inner(
     let mut last_mpp: Option<f32> = None;
     let mut resizer = Resizer::default();
     let mut window_controls = WindowControls::default();
+    let mut window_shadows = crate::panels::window_shadow::WindowShadows::default();
+    let mut backdrop = 0.0f32;
     let debug_borders = std::env::var_os(border::DEBUG_ENV).is_some();
     let mut hold = ClickHold::new(HoldCfg { after_press: args.hold_press_ms as f64 / 1e3, after_release: args.hold_release_ms as f64 / 1e3, drag_deg: args.drag_deg });
     let mut euro = OneEuro::new(args.one_euro.0, args.one_euro.1);
@@ -573,7 +584,7 @@ fn run_inner(
             }
         }
         notices.expire(Instant::now());
-        notices.sync(&mut retained);
+        notices.sync(&mut retained, dashboard_module);
 
         // ---- dev control (nothing is in flight here)
         while let Ok(r) = dev_rx.try_recv() {
@@ -668,10 +679,12 @@ fn run_inner(
                     Change::Module(p) => {
                         if p == args.theme {
                             let t = read_theme(&args.theme);
-                            if t != theme_text {
-                                theme_text = t;
+                            if t != theme_file {
+                                theme_file = t;
+                                theme_text = theme_for_sky(&theme_file, theme_afterglow);
                                 curve_radius = dashboard_curve_radius(&theme_text, can_curve);
                                 log::info!("[ui] theme {} changed; sent to the modules", args.theme.display());
+                                notices.set_theme(&theme_text);
                                 modules.broadcast(Topic::Theme, Event::Theme(theme_text.clone()));
                             }
                         } else {
@@ -697,6 +710,15 @@ fn run_inner(
                 }
                 Some(Err(e)) => log::error!("[env] reload FAILED (previous version stays in use): {e}"),
             }
+        }
+
+        // ---- the glass follows the sky, however the sky was changed
+        let afterglow = settings.effective().afterglow;
+        if afterglow != theme_afterglow {
+            theme_afterglow = afterglow;
+            theme_text = theme_for_sky(&theme_file, afterglow);
+            notices.set_theme(&theme_text);
+            modules.broadcast(Topic::Theme, Event::Theme(theme_text.clone()));
         }
 
         // ---- stream events
@@ -1181,6 +1203,8 @@ fn run_inner(
             ember_hit[h] = hit_any && visible;
             let mid = origin + dir * (len * 0.5);
             let rot = Quat::from_rotation_arc(Vec3::NEG_Z, dir);
+            // The beam keeps some strength where it lands and fades out in the air.
+            let far = if hit_any { 0.35 } else { 0.0 };
             let color = match (h, hit_any) {
                 (1, _) if rec_hand_red => Vec4::new(1.0, 0.18, 0.15, 1.0),
                 (_, false) => LASER_AMBER,
@@ -1188,15 +1212,13 @@ fn run_inner(
             };
             if len > 0.0 {
                 pointers[h].beam = Some((origin, dir, len, color.truncate()));
-                scene.beams.push((Mat4::from_scale_rotation_translation(Vec3::new(0.0015, 0.0015, len * 0.5), rot, mid), color));
+                scene.beams.push((Mat4::from_scale_rotation_translation(Vec3::new(1.0, 1.0, len * 0.5), rot, mid), color.truncate().extend(far)));
             }
             if let Some(hit) = orb_hit[h] {
                 let s = RING_RADIUS_MM / 1000.0;
                 let surface_rot = Quat::from_rotation_arc(Vec3::Z, hit.normal);
                 let surface_pos = hit.position + hit.normal * RING_LIFT;
                 scene.rings.push((Mat4::from_scale_rotation_translation(Vec3::new(s, s, 1.0), surface_rot, surface_pos), color.truncate().extend(RING_RADIUS_MM)));
-            } else if !hit_any && len < floor_distance {
-                scene.beams.push((Mat4::from_scale_rotation_translation(Vec3::splat(0.005), rot, origin + dir * len), color));
             }
         }
         // ---- context (GetContext): what each laser and the gaze point at
@@ -2248,6 +2270,12 @@ fn run_inner(
         // ---- what to draw. Home: env + lasers always, windows/panels while shown.
         // OverGame: nothing at all while hidden.
         let render = (visible || !over_game) && should_render && anchor.is_some();
+        let step = dt as f32 / BACKDROP_FADE_S;
+        backdrop = if visible { (backdrop + step).min(1.0) } else { (backdrop - step).max(0.0) };
+        let backdrop_model = anchor.filter(|_| backdrop > 0.0).map(|(pos, rot)| {
+            let centre = ember_layout::spec::MAIN_AREA_OFFSET - Vec3::Z * BACKDROP_BEHIND_M;
+            Mat4::from_scale_rotation_translation(BACKDROP_HALF, rot, pos + rot * centre)
+        });
         // A screenshot waits for its shaders (compiled on a thread), then renders in this frame.
         if let Some(j) = shot_job.as_mut()
             && j.set.is_none()
@@ -2304,6 +2332,7 @@ fn run_inner(
             &mut retained, shown_panels, &layout_json, resizer.shown().as_ref(), control_hit,
             (!projection_layers).then_some(&buttons),
         );
+        mpanels.window_shadows = window_shadows.sync(&mut retained, windows.drawn(shown_panels));
         mpanels.set_views(eye_extent, views.map(|v| v.fov));
         mpanels.dashboard_curve = dashboard_module.map(|id| (id, curve_radius));
         mpanels.sync(&fact(&rt), &vkc, &retained, &frames, &mut ui, over_game, capture_now, render && visible, now_i)?;
@@ -2405,6 +2434,9 @@ fn run_inner(
                         let ev: Vec<ember_env::View> =
                             views.iter().zip(vps).map(|(v, vp)| ember_env::View { view_proj: vp, eye: to_vec3(v.pose.position) }).collect();
                         env.record_draw(cmd, eye_extent, &ev);
+                        if let Some(model) = backdrop_model {
+                            lasers.record_backdrop(cmd, eye_extent, model, backdrop * BACKDROP_OPACITY);
+                        }
                     }
                 });
                 device.cmd_write_timestamp2(cmd, vk::PipelineStageFlags2::BOTTOM_OF_PIPE, query_pool, 2);
@@ -2486,6 +2518,9 @@ fn run_inner(
                             &|| {
                                 if !over_game {
                                     env.record_draw(cmd, ext, &[ember_env::View { view_proj: vp, eye: pos }; 2]);
+                                    if let Some(model) = backdrop_model {
+                                        lasers.record_backdrop(cmd, ext, model, backdrop * BACKDROP_OPACITY);
+                                    }
                                 }
                             },
                             &|| {
@@ -2830,7 +2865,7 @@ fn finish_shot_failed(job: crate::screenshot::Job, reason: &str, notices: &mut c
     }
 }
 
-/// Back to front: env (Home), window quads, module panels, lasers.
+/// Back to front: env (Home), window shadows, window quads, module panels, lasers.
 #[allow(clippy::too_many_arguments)]
 fn build_layers<'a>(
     over_game: bool,
@@ -2848,6 +2883,7 @@ fn build_layers<'a>(
         ls.push(Layer::Projection { color: env_color, depth: env_depth, blend: false });
     }
     if visible {
+        mpanels.shadow_layers(&mut ls);
         windows.layers(win_panels, &mut ls);
         let main_window = win_panels.iter().find(|p| p.instance == ember_proto::windows::WindowInstance::Tile && p.popup_of.is_none());
         mpanels.layers(&mut ls, main_window);
@@ -2948,6 +2984,15 @@ fn read_theme(path: &std::path::Path) -> String {
     std::fs::read_to_string(path).unwrap_or_else(|e| {
         log::warn!("[ui] theme {}: {e}; using the built-in theme", path.display());
         String::new()
+    })
+}
+
+/// The theme with its glass for the chosen sky. A broken file is passed on as it is: the
+/// modules reject it and keep the theme they have.
+fn theme_for_sky(file: &str, afterglow: bool) -> String {
+    ember_ui::theme::for_sky(file, if afterglow { "afterglow" } else { "aurora" }).unwrap_or_else(|e| {
+        log::warn!("[ui] theme: {e}");
+        file.to_string()
     })
 }
 

@@ -1,13 +1,15 @@
 //! The dashboard's left-hand system rail. App items are on their own panel.
 
-use ember_proto::display::{Fill, Primitive};
+use ember_proto::display::Primitive;
 use ember_proto::{Button, Hand, Output, PanelDesc, PanelId, PanelUpdate, Placement, PointerKind, Pose, SoundCue};
 use ember_ui::{AlignItemsReexport as Align, Div, Fonts, Id, PanelSize, Theme, Ui};
 
-use crate::{Dashboard, METRES_PER_PX, MainFrame, Rail, TIP_H, TIP_TOP, settings};
+use crate::{Dashboard, LIFT, METRES_PER_PX, MainFrame, Rail, TIP_H, TIP_TOP, settings, tooltip};
 
 pub const PANEL: PanelId = PanelId(7);
 const WINDOW_GAP_M: f32 = 0.055;
+/// The marker beside the current page's icon, px.
+const MARKER: [f32; 2] = [4.0, 22.0];
 
 pub struct SystemRail {
     pub ui: Ui,
@@ -29,10 +31,10 @@ impl SystemRail {
     }
 
     pub fn set_theme(&mut self, source: &str) {
-        if source.trim().is_empty() {
-            self.ui.set_theme(Theme::default());
-        } else {
-            let _ = self.ui.reload_theme(source);
+        let changed = if source.trim().is_empty() { self.ui.set_theme(Theme::default()) } else { self.ui.reload_theme(source).unwrap_or(false) };
+        if changed {
+            self.targets.clear();
+            self.tip = None;
         }
     }
 
@@ -72,7 +74,7 @@ impl SystemRail {
                     .radius(cell * 0.5)
                     .hover(ui.fill("hover_fill"))
                     .press(ui.fill("press_fill"))
-                    .interactive(),
+                    .lift(LIFT),
             );
             if let Some(h) = halo {
                 let inset = (cell - halo_size) * 0.5;
@@ -93,6 +95,17 @@ impl SystemRail {
                 "rail_icon"
             };
             ui.icon(target, rail.icon(), icon, Some(tint));
+            if active {
+                let fill = ui.fill("rail_icon_active");
+                ui.add(
+                    target,
+                    Div::new()
+                        .abs(None, Some((cell - MARKER[1]) * 0.5), Some(4.0), None)
+                        .size(MARKER[0], MARKER[1])
+                        .radius(MARKER[0] * 0.5)
+                        .fill(fill),
+                );
+            }
             self.targets.push((target, rail));
         }
     }
@@ -165,18 +178,9 @@ impl SystemRail {
         } else {
             rail.label()
         };
-        let tip = self.ui.add(
-            self.ui.root(),
-            Div::new()
-                .abs(None, Some(top), Some(r.w + TIP_TOP), None)
-                .h(TIP_H)
-                .pad_xy(self.ui.dim("space.md"), 0.0)
-                .center()
-                .radius(self.ui.dim("radius.md"))
-                .fill(Fill::Solid(self.ui.color("raised").with_alpha(0.92)))
-                .border(1.0, self.ui.color("outline")),
-        );
-        self.ui.label(tip, text, "tooltip");
+        let root = self.ui.root();
+        let place = Div::new().abs(None, Some(top), Some(r.w + TIP_TOP), None);
+        let tip = tooltip(&mut self.ui, root, place, text);
         self.tip = Some((rail, tip));
     }
 
