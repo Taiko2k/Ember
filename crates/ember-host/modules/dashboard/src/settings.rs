@@ -49,7 +49,7 @@ pub struct Values {
 
 impl Default for Values {
     fn default() -> Self {
-        Values { afterglow: false, afterglow_unavailable: false, agent: true, sounds: true, key_sounds: true, hover_haptics: true, block_game_input: true, screenshot_shortcut: true, ui_sound_commands: false }
+        Values { afterglow: false, afterglow_unavailable: false, agent: false, sounds: true, key_sounds: true, hover_haptics: true, block_game_input: true, screenshot_shortcut: true, ui_sound_commands: false }
     }
 }
 
@@ -426,11 +426,12 @@ impl Page {
         self.switch_rows(agent, &[Field::Agent]);
 
         let sky = Self::card(&mut self.ui, second, "Sky", smoke);
+        if !self.values.afterglow_unavailable {
+            self.sky(sky, true, "Afterglow", "asset:sky-afterglow", inner_w);
+        }
         self.sky(sky, false, "Aurora", "asset:sky-aurora", inner_w);
         if self.values.afterglow_unavailable {
             self.ui.label(sky, "Afterglow is unavailable this session.", "card_help");
-        } else {
-            self.sky(sky, true, "Afterglow", "asset:sky-afterglow", inner_w);
         }
 
         let controls = Self::card(&mut self.ui, third, "Controls", smoke);
@@ -584,8 +585,9 @@ mod tests {
 
     #[test]
     fn values_parse_with_defaults() {
-        let v: Values = serde_json::from_str(r#"{"agent":false}"#).unwrap();
-        assert_eq!(v, Values { agent: false, ..Values::default() });
+        assert!(!Values::default().agent, "the agent is opt-in");
+        let v: Values = serde_json::from_str(r#"{"agent":true}"#).unwrap();
+        assert_eq!(v, Values { agent: true, ..Values::default() });
     }
 
     fn show(p: &mut Panels) -> Output {
@@ -612,12 +614,12 @@ mod tests {
             _ => None,
         });
         assert_eq!(width, Some(MainFrame::default().size.x), "as wide as the window");
-        // Turn the agent off: the switch flips at once and the host is told.
+        // Turn the agent on: the switch flips at once and the host is told.
         let xy = p.page.switch_center(Field::Agent).unwrap();
         let mut out = Output::default();
         click(&mut p, PAGE, xy, &mut out);
-        assert_eq!(set_settings(&out), vec![r#"{"agent":false}"#.to_string()]);
-        assert!(!p.page.values.agent);
+        assert_eq!(set_settings(&out), vec![r#"{"agent":true}"#.to_string()]);
+        assert!(p.page.values.agent);
         // The host's answer keeps it; another value from the host wins.
         p.event(&settings(r#"{"agent":false,"sounds":true,"key_sounds":true,"hover_haptics":true}"#), &mut out);
         assert!(!p.page.values.agent);
@@ -639,10 +641,11 @@ mod tests {
         let mut p = opened();
         for field in [Field::Agent, Field::Sounds, Field::KeySounds, Field::HoverHaptics, Field::BlockGameInput, Field::ScreenshotShortcut] {
             let xy = p.page.switch_center(field).unwrap_or_else(|| panic!("{field:?} is missing"));
+            let on = !field.get(&p.page.values);
             let mut out = Output::default();
             click(&mut p, PAGE, xy, &mut out);
-            assert_eq!(set_settings(&out), vec![serde_json::json!({ field.key(): false }).to_string()]);
-            assert!(!field.get(&p.page.values));
+            assert_eq!(set_settings(&out), vec![serde_json::json!({ field.key(): on }).to_string()]);
+            assert_eq!(field.get(&p.page.values), on);
         }
     }
 
@@ -685,6 +688,7 @@ mod tests {
         let mut p = opened();
         let mut out = Output::default();
         assert!(!p.page.values.afterglow);
+        assert!(p.page.sky_center(true).unwrap().1 < p.page.sky_center(false).unwrap().1, "Afterglow is listed first");
         for afterglow in [true, true, false] {
             let xy = p.page.sky_center(afterglow).unwrap();
             click(&mut p, PAGE, xy, &mut out);

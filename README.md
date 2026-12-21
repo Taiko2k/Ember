@@ -15,7 +15,7 @@ This project is a vibe coded research concept and is alpha quality. Run at your 
  - Playspace mover (tap and hold `B`)
  - Dictation support (hold `Y`)
  - Automatic audio device switching
- - AI agent connection
+ - AI agent connection (off by default; turn it on in Settings)
 
 ## Requirements
 

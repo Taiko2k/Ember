@@ -1392,7 +1392,7 @@ mod tests {
             ptr(settings::PAGE, x, y, PointerKind::Down(Button::Primary)),
             ptr(settings::PAGE, x, y, PointerKind::Up(Button::Primary)),
         ])).unwrap();
-        assert!(!d.extra.page.values.agent);
+        assert!(d.extra.page.values.agent);
         assert!(toggled.commands.iter().any(|c| matches!(c.kind, CommandKind::Sound { cue: SoundCue::Click, .. })));
     }
 

@@ -7,7 +7,7 @@
 //! afterglow = true      # sunset clouds in place of Aurora
 //!
 //! [components]
-//! agent = true          # the in-VR agent (orb, bubbles, its voice shortcut)
+//! agent = false         # the in-VR agent (orb, bubbles, its voice shortcut)
 //!
 //! [feedback]
 //! sounds = true         # UI sounds (hover, click, detent, keys)
@@ -68,7 +68,7 @@ pub struct Values {
 
 impl Default for Values {
     fn default() -> Self {
-        Self { afterglow: default_afterglow(), afterglow_unavailable: false, agent: true, sounds: true, key_sounds: true, hover_haptics: true, block_game_input: true, screenshot_shortcut: true }
+        Self { afterglow: default_afterglow(), afterglow_unavailable: false, agent: false, sounds: true, key_sounds: true, hover_haptics: true, block_game_input: true, screenshot_shortcut: true }
     }
 }
 
@@ -452,6 +452,10 @@ mod tests {
         let d = dir("defaults");
         let s = Store::load(Some(d.join("settings.toml")), Overrides::default());
         assert_eq!(s.effective(), Values::default());
+        assert!(!s.effective().agent, "the agent is opt-in");
+        // A file without the key gets the default; a saved choice is kept.
+        assert!(!parse("version = 1\n").unwrap().0.agent);
+        assert!(parse("version = 1\n[components]\nagent = true\n").unwrap().0.agent);
         assert!(!d.join("settings.toml").exists(), "loading never writes");
     }
 
@@ -460,10 +464,10 @@ mod tests {
         let d = dir("roundtrip");
         let p = d.join("ember").join("settings.toml");
         let mut s = Store::load(Some(p.clone()), Overrides::default());
-        let c = s.set(r#"{"agent":false,"key_sounds":false}"#).unwrap();
-        assert!(c.old.agent && !c.new.agent && !c.new.key_sounds);
+        let c = s.set(r#"{"agent":true,"key_sounds":false}"#).unwrap();
+        assert!(!c.old.agent && c.new.agent && !c.new.key_sounds);
         let text = std::fs::read_to_string(&p).unwrap();
-        assert!(text.contains("version = 1") && text.contains("[components]") && text.contains("agent = false"), "{text}");
+        assert!(text.contains("version = 1") && text.contains("[components]") && text.contains("agent = true"), "{text}");
         // No temporary files left behind.
         let names: Vec<_> = std::fs::read_dir(p.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(names.len(), 1, "{names:?}");
