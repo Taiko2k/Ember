@@ -78,6 +78,29 @@ fn locked_tiles_reserve_the_centre_and_keep_their_width_on_wide_rows() {
 }
 
 #[test]
+fn side_windows_sit_in_the_middle_of_their_slots_at_every_scale() {
+    let mut l = layout_n(4);
+    for t in &mut l.tiles {
+        (t.width, t.height) = (1888.0, 1048.0);
+    }
+    for t in &mut l.tiles[1..] {
+        t.locked = true;
+    }
+    l.tiles[2].width = 700.0; // a fixed-size window
+    for window_scale in [0.5, 0.8, 1.0, 1.3] {
+        let settings = LayoutSettings { window_scale, ..Default::default() };
+        let row = place(&l, &anchor(), &settings, &PinState::default(), &Wrists::default(), true);
+        let r = anchor().curve_radius();
+        let step = settings.main_slot_size(l.gap()).x * window_scale + grab::SIDE_SLOT_GAP;
+        for (i, tile) in row.panels.iter().enumerate() {
+            let p = anchor().pose().inverse_transform_point(tile.pose.position);
+            let x = if row.curved { p.x.atan2(anchor().distance - p.z) * r } else { p.x };
+            assert!((x - step * i as f32).abs() < 1e-3, "scale {window_scale} slot {i}: {x}");
+        }
+    }
+}
+
+#[test]
 fn two_windows_are_flat_side_by_side_and_symmetric() {
     let l = layout_n(2);
     assert_eq!(l.tiles[0].width, 1032.0);
@@ -282,6 +305,7 @@ fn overlay_hidden_drops_tiles_and_popups_keeps_pins() {
         id: "win:900".into(),
         mode: PinMode::Detached,
         tile: false,
+        from: None,
         title: String::new(),
         x: 16.0,
         y: 1100.0,
@@ -371,7 +395,7 @@ fn popup_parent_resolution_rules() {
 // ------------------------------------------------------------ docked and detached
 
 fn pinned(id: &str, mode: PinMode, tile: bool, w: f32, h: f32) -> ExtPinned {
-    ExtPinned { id: id.into(), mode, tile, title: String::new(), x: 16.0, y: 1100.0, width: w, height: h, limits: None, capture: None }
+    ExtPinned { id: id.into(), mode, tile, from: None, title: String::new(), x: 16.0, y: 1100.0, width: w, height: h, limits: None, capture: None }
 }
 
 #[test]
@@ -483,7 +507,7 @@ fn detach_keeps_the_tile_pose_exactly() {
     st.remember_detach_pose(id, &before);
     // extension: window 101 leaves the row and goes to the shelf
     let t = l.tiles.remove(1);
-    l.pinned.push(ExtPinned { id: id.into(), mode: PinMode::Detached, tile: false, title: String::new(), x: 16.0, y: 1100.0, width: t.width, height: t.height, limits: None, capture: None });
+    l.pinned.push(ExtPinned { id: id.into(), mode: PinMode::Detached, tile: false, from: None, title: String::new(), x: 16.0, y: 1100.0, width: t.width, height: t.height, limits: None, capture: None });
     let after = st.update(&l, &Wrists::default());
     let d = after.panels.iter().find(|x| x.id.window == id).unwrap();
     assert_eq!(d.id.instance, Instance::Detached);

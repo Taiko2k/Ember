@@ -105,6 +105,10 @@ pub struct ExtPinned {
     /// Also a tile in the row (docked copies stay tiles; detached windows do not).
     #[serde(default)]
     pub tile: bool,
+    /// The slot a detached window was carried out of (0 = main, n = the n-th side slot), until
+    /// it is dropped somewhere: over another window the two swap (FEATURES 2.12a).
+    #[serde(default)]
+    pub from: Option<i32>,
     #[serde(default)]
     pub title: String,
     pub x: f32,

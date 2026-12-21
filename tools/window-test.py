@@ -315,11 +315,27 @@ def main():
         print("-- side slots and new windows")
         act("for (const w of [...ember._tiles]) ember._returnWindow(w)")
         time.sleep(1)
-        act("ember._showWindow(win('Red'), true); ember._showWindow(win('Green'), true, 0, true); ember._showWindow(win('Blue'), true, 0, true);"
-            "ember._setPin('win:' + win('Red').get_id(), 'detached'); ember._lockWindow('win:' + win('Red').get_id(), 1)")
-        time.sleep(1)
-        titles = [q["title"] for q in layout()["tiles"]]
-        check("a window dropped on an occupied side slot replaces it", titles == ["Red", "Blue"], str(titles))
+        act("ember._showWindow(win('Red'), true); ember._showWindow(win('Green'), true, 0, true); ember._showWindow(win('Blue'), true, 0, true)")
+
+        def moved(what, want, *calls):
+            act(";".join(f"ember.{method}('win:' + win('{title}').get_id(), {arg})" for method, title, arg in calls))
+            time.sleep(0.6)
+            now = layout()
+            row = [q["title"] for q in now["tiles"]]
+            locked = [q["locked"] for q in now["tiles"]]
+            check(what, row == want and locked == [False, True, True] and not now["pinned"], f"{row} {locked}")
+
+        def carried(title):
+            return ("_setPin", title, "'detached'")
+
+        moved("the main window dropped on a side window swaps with it", ["Green", "Red", "Blue"], carried("Red"), ("_lockWindow", "Red", 1))
+        moved("a side window dropped on the main one swaps with it", ["Blue", "Red", "Green"], carried("Blue"), ("_lockWindow", "Blue", 0))
+        moved("a side window dropped on another swaps with it", ["Blue", "Green", "Red"], carried("Red"), ("_lockWindow", "Red", 1))
+        moved("a side window goes back to its slot", ["Blue", "Green", "Red"], carried("Green"), ("_setPin", "Green", "''"))
+        moved("a floating window pushes the others right", ["Blue", "Red", "Green"], carried("Red"), carried("Red"), ("_lockWindow", "Red", 1))
+        moved("also from the main slot", ["Green", "Blue", "Red"], carried("Green"), carried("Green"), ("_lockWindow", "Green", 0))
+        p = picture("moved")
+        check("and all of them are drawn", p.get("Green", 0) > 1500 and p.get("Blue", 0) > 100, str(p))
         act("ember._showWindow(win('Pink'), true)")
         time.sleep(0.6)
 

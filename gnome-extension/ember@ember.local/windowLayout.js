@@ -81,3 +81,45 @@ export function fitsMonitor(rect, monitor) {
         rect.x + rect.width <= monitor.x + monitor.width + 0.00001 &&
         rect.y + rect.height <= monitor.y + monitor.height + 0.00001;
 }
+
+// Puts window `x` into the row of a main window (or null) and side windows. `slot`: -1 = a new
+// side slot at the end, 0 = the main slot, n = the n-th side slot, null = back where it came
+// from. `from`: the slot it was taken out of (0 = main, n = the n-th side slot), null for a
+// floating window. No window ever leaves the row: one from a slot swaps with the window it is
+// dropped on, a floating one pushes that window and those after it to the right.
+// (ember-layout predicts the same, `drop_in_row`, tested with the same cases.)
+export function dropInRow(main, sides, x, slot, from) {
+    sides = [...sides];
+    // Something else took the main slot meanwhile: there is no place to swap from.
+    if (from === 0 && main)
+        from = null;
+    // Where its own side slot was, between the other side windows.
+    const gap = Math.min(Math.max(from ?? 1, 1) - 1, sides.length);
+    if (slot === null) {
+        if (from > 0) {
+            sides.splice(gap, 0, x);
+            return {main, sides};
+        }
+        slot = 0;
+    }
+    if (slot < 0) {
+        sides.push(x);
+        return {main, sides};
+    }
+    if (slot === 0) {
+        if (main)
+            sides.splice(gap, 0, main);
+        return {main: x, sides};
+    }
+    const there = Math.min(slot - 1, sides.length);
+    if (from === null || there === sides.length) {
+        sides.splice(there, 0, x);
+        return {main, sides};
+    }
+    const old = sides[there];
+    sides[there] = x;
+    if (from === 0)
+        return {main: old, sides};
+    sides.splice(gap, 0, old);
+    return {main, sides};
+}

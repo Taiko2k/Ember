@@ -311,11 +311,13 @@ pub fn facing_head_pose(head: Vec3, dir: Vec3, distance: f32) -> Pose {
 }
 
 /// Side slots start beyond the main area even when the main window is absent.
-/// Pack by displayed widths, independently of temporary monitor coordinates.
+/// Pack by displayed widths, independently of temporary monitor coordinates. Every slot has at
+/// least the default window's size at the window scale, with its window in the centre: the same
+/// rectangle the drop outline shows.
 fn slot_positions(layout: &ExtLayout, settings: &LayoutSettings) -> Vec<f32> {
     let main = layout.tiles.iter().find(|t| !t.locked);
     let mpp = settings.mpp();
-    let slot_width = settings.main_slot_size(layout.gap()).x;
+    let slot_width = settings.main_slot_size(layout.gap()).x * (mpp / settings.base_mpp());
     let main_width = main.map_or(0.0, |t| t.width * mpp);
     let mut edge = slot_width.max(main_width) * 0.5;
     let gap = crate::grab::SIDE_SLOT_GAP;
@@ -323,7 +325,7 @@ fn slot_positions(layout: &ExtLayout, settings: &LayoutSettings) -> Vec<f32> {
         if !tile.locked {
             return MAIN_AREA_OFFSET.x;
         }
-        let width = tile.width * mpp;
+        let width = slot_width.max(tile.width * mpp);
         edge += width + gap;
         edge - width * 0.5
     }).collect()

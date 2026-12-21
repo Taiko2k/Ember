@@ -24,8 +24,8 @@ pub enum Change {
     /// Show a window as the main window (also what a re-attach does).
     Show(String),
     /// `LockWindow(id, slot)`: -1 locks it into a new side slot at the right end, 0 makes it the
-    /// main window (a locked one swaps places with the current main window), n >= 1 puts it in
-    /// the place of the n-th locked window, which leaves the row.
+    /// main window, n >= 1 puts it in the place of the n-th locked window (counted without it).
+    /// See [`drop_in_row`] for what happens to the window that was there.
     Lock { id: String, slot: i32 },
     HideAll,
     Close(String),
@@ -140,6 +140,65 @@ fn make_main(slots: &mut Vec<Slot>, mut slot: Slot) -> Vec<String> {
     evicted
 }
 
+/// Puts `x` into a row of an optional main window and side windows. `slot`: -1 = a new side slot
+/// at the end, 0 = the main slot, n = the n-th side slot, `None` = back where it came from.
+/// `from`: the slot it was taken out of (0 = main, n = the n-th side slot), `None` for a
+/// floating window. No window ever leaves the row (FEATURES 2.12a): one from a slot swaps with
+/// the window it is dropped on, a floating one pushes that window and those after it right.
+/// The extension does the same (`dropInRow` in windowLayout.js, tested with the same cases).
+pub fn drop_in_row<T>(main: Option<T>, mut sides: Vec<T>, x: T, slot: Option<i32>, from: Option<i32>) -> (Option<T>, Vec<T>) {
+    // Something else took the main slot meanwhile: there is no place to swap from.
+    let from = from.filter(|f| *f > 0 || main.is_none());
+    // Where its own side slot was, between the other side windows.
+    let gap = from.map_or(0, |f| (f.max(1) as usize - 1).min(sides.len()));
+    let slot = match (slot, from) {
+        (Some(slot), _) => slot,
+        (None, Some(1..)) => {
+            sides.insert(gap, x);
+            return (main, sides);
+        }
+        (None, _) => 0,
+    };
+    if slot < 0 {
+        sides.push(x);
+        return (main, sides);
+    }
+    if slot == 0 {
+        if let Some(old) = main {
+            sides.insert(gap, old);
+        }
+        return (Some(x), sides);
+    }
+    let there = (slot as usize - 1).min(sides.len());
+    if from.is_none() || there == sides.len() {
+        sides.insert(there, x);
+    } else {
+        let old = std::mem::replace(&mut sides[there], x);
+        if from == Some(0) {
+            return (Some(old), sides);
+        }
+        sides.insert(gap, old);
+    }
+    (main, sides)
+}
+
+/// [`drop_in_row`] for slots.
+fn drop_slot(slots: &mut Vec<Slot>, x: Slot, slot: Option<i32>, from: Option<i32>) {
+    let main = slots.iter().position(|s| !s.locked).map(|i| slots.remove(i));
+    let (main, sides) = drop_in_row(main, std::mem::take(slots), x, slot, from);
+    slots.extend(main.map(|s| Slot { locked: false, ..s }));
+    slots.extend(sides.into_iter().map(|s| Slot { locked: true, ..s }));
+}
+
+/// The slot of tile `id`: 0 = main, n = the n-th side slot.
+pub fn slot_of(layout: &ExtLayout, id: &str) -> Option<i32> {
+    let tile = layout.tiles.iter().find(|t| t.id == id)?;
+    if !tile.locked {
+        return Some(0);
+    }
+    layout.tiles.iter().filter(|t| t.locked).position(|t| t.id == id).map(|i| i as i32 + 1)
+}
+
 /// What leaving the row means for a pin entry of an evicted / hidden window: docked windows stay on
 /// their wrist (on the shelf), the rest simply leave.
 fn leave_row(pinned: &mut Vec<ExtPinned>, id: &str) {
@@ -171,11 +230,7 @@ pub fn predict(layout: &ExtLayout, base: [f32; 2], change: &Change) -> Option<Pr
         // A locked window's launcher item only focuses it.
         Change::Toggle(id) if is_locked(&slots, id) || (is_tile(&slots, id) && layout.blocked.contains(id)) => return None,
         Change::Toggle(id) if is_tile(&slots, id) => return hide(layout, base, id, slots, pinned),
-        Change::Toggle(id) | Change::Show(id) | Change::Lock { id, slot: -1 | 0 } if !is_tile(&slots, id) => {
-            let lock = matches!(change, Change::Lock { slot: -1, .. });
-            if matches!(change, Change::Lock { .. }) && !pinned.iter().any(|p| &p.id == id && p.mode == PinMode::Detached) {
-                return None;
-            }
+        Change::Toggle(id) | Change::Show(id) if !is_tile(&slots, id) => {
             // A detached window becomes a tile again; a docked one on the shelf too.
             let known = pinned.iter().position(|p| &p.id == id);
             let (title, limits) = known.map_or((String::new(), None), |i| (pinned[i].title.clone(), pinned[i].limits));
@@ -186,56 +241,29 @@ pub fn predict(layout: &ExtLayout, base: [f32; 2], change: &Change) -> Option<Pr
                     pinned[i].tile = true;
                 }
             }
-            let slot = Slot { id: id.clone(), title, limits, custom: None, locked: lock };
-            if lock {
-                slots.push(slot);
-            } else {
-                evicted = make_main(&mut slots, slot);
-                for e in &evicted {
-                    leave_row(&mut pinned, e);
-                }
+            evicted = make_main(&mut slots, Slot { id: id.clone(), title, limits, custom: None, locked: false });
+            for e in &evicted {
+                leave_row(&mut pinned, e);
             }
         }
         Change::Show(_) | Change::Toggle(_) => return None,
-        Change::Lock { id, slot: -1 } => {
-            let i = slots.iter().position(|s| &s.id == id)?;
-            if slots[i].locked {
+        Change::Lock { id, slot } => {
+            let others = slots.iter().filter(|s| s.locked && &s.id != id).count() as i32;
+            if !(-1..=others).contains(slot) {
                 return None;
             }
-            let mut s = slots.remove(i);
-            s.locked = true;
-            slots.push(s);
-        }
-        Change::Lock { id, slot: 0 } => {
-            let i = slots.iter().position(|s| &s.id == id)?;
-            if !slots[i].locked {
-                return None;
-            }
-            // Swap places with the main window (always first), which takes the side slot.
-            slots[i].locked = false;
-            if slots.first().is_some_and(|s| !s.locked && &s.id != id) {
-                slots[0].locked = true;
-                slots.swap(0, i);
-            } else {
-                let s = slots.remove(i);
-                slots.insert(0, s);
-            }
-        }
-        Change::Lock { id, slot: n @ 1.. } => {
-            let old = slots.iter().filter(|s| s.locked && &s.id != id).nth(*n as usize - 1)?.id.clone();
-            let slot = if let Some(i) = slots.iter().position(|s| &s.id == id) {
-                Slot { locked: true, ..slots.remove(i) }
+            let (x, from) = if let Some(i) = slots.iter().position(|s| &s.id == id) {
+                if (*slot == -1 && slots[i].locked) || (*slot == 0 && !slots[i].locked) {
+                    return None;
+                }
+                (slots.remove(i), slot_of(layout, id))
             } else {
                 let i = pinned.iter().position(|p| &p.id == id && p.mode == PinMode::Detached)?;
                 let p = pinned.remove(i);
-                Slot { id: id.clone(), title: p.title, limits: p.limits, custom: None, locked: true }
+                (Slot { id: id.clone(), title: p.title, limits: p.limits, custom: None, locked: true }, p.from)
             };
-            let i = slots.iter().position(|s| s.id == old)?;
-            slots[i] = slot;
-            leave_row(&mut pinned, &old);
-            evicted.push(old);
+            drop_slot(&mut slots, x, Some(*slot), from);
         }
-        Change::Lock { .. } => return None,
         Change::HideAll => {
             if slots.is_empty() {
                 return None;
@@ -264,15 +292,21 @@ pub fn predict(layout: &ExtLayout, base: [f32; 2], change: &Change) -> Option<Pr
             if !was_tile && existing.is_none() {
                 return None;
             }
+            if existing.is_some_and(|i| pinned[i].mode == *m && (*m != PinMode::Detached || pinned[i].from.is_none())) {
+                return None;
+            }
+            // Detached again: it floats now, wherever it came from.
+            let from = slot_of(layout, id).filter(|_| *m == PinMode::Detached);
             let tile = *m != PinMode::Detached && (was_tile || existing.is_some_and(|i| pinned[i].tile));
             match existing {
                 Some(i) => {
                     pinned[i].mode = *m;
                     pinned[i].tile = tile;
+                    pinned[i].from = from;
                 }
                 None => {
                     let t = layout.tiles.iter().find(|t| &t.id == id)?;
-                    pinned.push(ExtPinned { id: id.clone(), mode: *m, tile, title: t.title.clone(), x: t.x, y: t.y, width: t.width, height: t.height, limits: t.limits, capture: t.capture });
+                    pinned.push(ExtPinned { id: id.clone(), mode: *m, tile, from, title: t.title.clone(), x: t.x, y: t.y, width: t.width, height: t.height, limits: t.limits, capture: t.capture });
                 }
             }
             if !tile {
@@ -283,9 +317,12 @@ pub fn predict(layout: &ExtLayout, base: [f32; 2], change: &Change) -> Option<Pr
             let i = pinned.iter().position(|p| &p.id == id)?;
             let was_tile = is_tile(&slots, id);
             let p = pinned.remove(i);
-            if !was_tile {
+            let slot = Slot { id: id.clone(), title: p.title, limits: p.limits, custom: None, locked: false };
+            if !was_tile && p.from.is_some() {
+                drop_slot(&mut slots, slot, None, p.from);
+            } else if !was_tile {
                 // Re-attached: it becomes the main window.
-                evicted = make_main(&mut slots, Slot { id: id.clone(), title: p.title, limits: p.limits, custom: None, locked: false });
+                evicted = make_main(&mut slots, slot);
                 for e in &evicted {
                     leave_row(&mut pinned, e);
                 }
@@ -310,33 +347,37 @@ pub fn same_tiles(a: &ExtLayout, b: &ExtLayout) -> bool {
 /// Where a carried window would land in the row (FEATURES 2.12a, 4.17).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DropTarget {
-    /// The main slot: it becomes the main window (the current one is replaced).
+    /// The main slot: it becomes the main window.
     Main,
     /// A new side slot at the right end of the row: it is locked there.
     Side,
-    /// The n-th side slot (from 1), in place of the window locked there.
-    Replace(i32),
+    /// The n-th side slot (from 1, counted without the carried window), which is occupied.
+    Occupied(i32),
+    /// The side slot it was carried out of, which stays empty meanwhile.
+    Home,
 }
 
 /// A layout preview for dropping a window into the row (FEATURES 2.25): the layout after the
-/// drop, the window's id, and whether it replaces the main window or takes an empty slot.
+/// drop, the window's id, and whether another window is in that slot now.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DropPreview {
     pub layout: ExtLayout,
     pub window: String,
     pub target: DropTarget,
-    pub replaces: bool,
+    pub occupied: bool,
 }
 
 /// Preview of dropping `window` (a detached window, or a tile being dragged) on `target`.
 pub fn preview_drop(layout: &ExtLayout, base: [f32; 2], window: &str, target: DropTarget) -> Option<DropPreview> {
     let change = match target {
         DropTarget::Main => {
-            let locked = layout.tiles.iter().any(|t| t.id == window && t.locked);
-            if locked { Change::Lock { id: window.to_owned(), slot: 0 } } else { Change::Show(window.to_owned()) }
+            let ours = layout.tiles.iter().any(|t| t.id == window && t.locked)
+                || layout.pinned.iter().any(|p| p.id == window && p.mode == PinMode::Detached);
+            if ours { Change::Lock { id: window.to_owned(), slot: 0 } } else { Change::Show(window.to_owned()) }
         }
         DropTarget::Side => Change::Lock { id: window.to_owned(), slot: -1 },
-        DropTarget::Replace(slot) => Change::Lock { id: window.to_owned(), slot },
+        DropTarget::Occupied(slot) => Change::Lock { id: window.to_owned(), slot },
+        DropTarget::Home => Change::Pin { id: window.to_owned(), mode: None },
     };
     let p = predict(layout, base, &change)?;
     let mut next = p.layout;
@@ -344,8 +385,12 @@ pub fn preview_drop(layout: &ExtLayout, base: [f32; 2], window: &str, target: Dr
     if let Some(held) = layout.pinned.iter().find(|e| e.id == window && e.mode == PinMode::Detached) {
         next.pinned.push(held.clone());
     }
-    let replaces = !p.evicted.is_empty() || (target == DropTarget::Main && layout.tiles.iter().any(|t| t.id == window && t.locked));
-    Some(DropPreview { layout: next, window: window.to_owned(), target, replaces })
+    let occupied = match target {
+        DropTarget::Main => main_window(layout).is_some_and(|m| m != window),
+        DropTarget::Occupied(_) => true,
+        DropTarget::Side | DropTarget::Home => false,
+    };
+    Some(DropPreview { layout: next, window: window.to_owned(), target, occupied })
 }
 
 /// The id of the main window (the first tile when it is not locked), if any.
@@ -499,6 +544,7 @@ mod tests {
         assert_eq!(d.layout.monitor, two.monitor);
         assert_eq!(d.layout.pinned[0].x, two.tiles[1].x);
         assert_eq!(d.layout.pinned[0].y, two.tiles[1].y);
+        assert_eq!(d.layout.pinned[0].from, Some(0));
         // Re-attached, it becomes the main window again.
         let back = predict(&d.layout, BASE, &Change::Pin { id: "a".into(), mode: None }).unwrap();
         assert_eq!(ids(&back.layout), ["a", "b"]);
@@ -511,36 +557,84 @@ mod tests {
     }
 
     #[test]
-    fn drop_preview_replaces_the_main_window_or_adds_a_side_slot() {
-        let mut one = layout(&["a"], true);
-        one.pinned.push(ExtPinned { id: "d".into(), mode: PinMode::Detached, tile: false, title: String::new(), x: 16.0, y: 1080.0, width: 800.0, height: 600.0, limits: None, capture: None });
-        let p = preview_drop(&one, BASE, "d", DropTarget::Side).unwrap();
-        assert_eq!(ids(&p.layout), ["a", "d"]);
-        assert_eq!(locked(&p.layout), [false, true]);
-        assert!(!p.replaces);
-        assert!(p.layout.pinned.iter().any(|e| e.id == "d" && e.mode == PinMode::Detached), "the carried window stays detached");
-        let p = preview_drop(&one, BASE, "d", DropTarget::Main).unwrap();
-        assert_eq!(ids(&p.layout), ["d"]);
-        assert!(p.replaces);
-        // An occupied side slot: only its window is replaced, in place.
-        let mut three = layout(&["a", "b", "c"], true);
-        three.pinned = one.pinned.clone();
-        let p = preview_drop(&three, BASE, "d", DropTarget::Replace(1)).unwrap();
-        assert_eq!(ids(&p.layout), ["a", "d", "c"]);
-        assert_eq!(locked(&p.layout), [false, true, true]);
-        assert!(p.replaces);
-        assert_eq!(ids(&preview_drop(&three, BASE, "d", DropTarget::Replace(2)).unwrap().layout), ["a", "b", "d"]);
-        assert!(preview_drop(&three, BASE, "d", DropTarget::Replace(3)).is_none(), "no such slot");
-        assert!(preview_drop(&three, BASE, "x", DropTarget::Replace(1)).is_none(), "not a window VR shows");
-        // Dragging the main tile itself onto the side slot locks it.
-        let p = preview_drop(&layout(&["a", "b"], true), BASE, "a", DropTarget::Side).unwrap();
-        assert_eq!(ids(&p.layout), ["b", "a"]);
-        assert_eq!(locked(&p.layout), [true, true]);
-        // A locked tile dropped on the main window swaps with it.
-        let p = preview_drop(&layout(&["a", "b"], true), BASE, "b", DropTarget::Main).unwrap();
-        assert_eq!(ids(&p.layout), ["b", "a"]);
-        assert!(p.replaces);
-        assert!(preview_drop(&one, BASE, "x", DropTarget::Main).is_some(), "unknown ids are shown as new windows");
+    fn dropping_in_the_row_swaps_or_pushes() {
+        // (main, sides, slot, from) -> row; x is the dropped window. windowLayout.test.mjs has the same table.
+        type Case = (&'static str, &'static str, Option<i32>, Option<i32>, &'static str);
+        let cases: [Case; 18] = [
+            // Floating: it goes in, the rest moves right.
+            ("m", "abc", Some(0), None, "x|mabc"),
+            ("", "abc", Some(0), None, "x|abc"),
+            ("m", "abc", Some(1), None, "m|xabc"),
+            ("m", "abc", Some(3), None, "m|abxc"),
+            ("", "ab", Some(2), None, "|axb"),
+            ("m", "ab", Some(-1), None, "m|abx"),
+            // From the main slot.
+            ("", "abc", Some(2), Some(0), "b|axc"),
+            ("", "ab", Some(-1), Some(0), "|abx"),
+            ("", "ab", None, Some(0), "x|ab"),
+            ("n", "ab", Some(1), Some(0), "n|xab"), // another window was opened there meanwhile
+            // From a side slot (the row was m|a x b c for 2).
+            ("m", "abc", Some(0), Some(2), "x|ambc"),
+            ("", "abc", Some(0), Some(2), "x|abc"),
+            ("m", "abc", Some(1), Some(2), "m|xabc"),
+            ("m", "abc", Some(2), Some(2), "m|abxc"),
+            ("m", "abc", Some(3), Some(2), "m|acbx"),
+            ("m", "abc", Some(-1), Some(2), "m|abcx"),
+            ("m", "abc", None, Some(2), "m|axbc"),
+            ("m", "a", None, Some(4), "m|ax"), // the row got shorter meanwhile
+        ];
+        for (main, sides, slot, from, want) in cases {
+            let (m, s) = drop_in_row(main.chars().next(), sides.chars().collect(), 'x', slot, from);
+            let got: String = m.into_iter().chain(['|']).chain(s).collect();
+            assert_eq!(got, want, "{main}|{sides} slot {slot:?} from {from:?}");
+        }
+    }
+
+    /// `layout` with `id` carried out of its slot, as during a drag.
+    fn carried(l: &ExtLayout, id: &str) -> ExtLayout {
+        predict(l, BASE, &Change::Pin { id: id.into(), mode: Some(PinMode::Detached) }).unwrap().layout
+    }
+
+    /// ... and let go in mid-air.
+    fn floating(l: &ExtLayout, id: &str) -> ExtLayout {
+        let l = carried(&carried(l, id), id);
+        assert_eq!(l.pinned.last().unwrap().from, None);
+        l
+    }
+
+    #[test]
+    fn drop_previews() {
+        let row = layout(&["m", "a", "b"], true);
+        let drop = |l: &ExtLayout, id: &str, t| {
+            let p = preview_drop(l, BASE, id, t).unwrap();
+            assert!(p.layout.pinned.iter().any(|e| e.id == id && e.mode == PinMode::Detached), "the carried window stays detached");
+            assert!(p.layout.tiles.iter().skip(1).all(|t| t.locked));
+            (ids(&p.layout).join(""), p.occupied)
+        };
+        // From a slot: the two swap places.
+        let l = carried(&row, "a");
+        assert_eq!(l.pinned[0].from, Some(1));
+        assert_eq!(drop(&l, "a", DropTarget::Main), ("amb".into(), true));
+        assert_eq!(drop(&l, "a", DropTarget::Occupied(1)), ("mba".into(), true));
+        assert_eq!(drop(&l, "a", DropTarget::Home), ("mab".into(), false));
+        assert_eq!(drop(&l, "a", DropTarget::Side), ("mba".into(), false));
+        let l = carried(&row, "m");
+        assert_eq!(l.pinned[0].from, Some(0));
+        assert_eq!(drop(&l, "m", DropTarget::Occupied(2)), ("bam".into(), true));
+        assert_eq!(drop(&l, "m", DropTarget::Main), ("mab".into(), false));
+        // Floating: the others move right.
+        let l = floating(&row, "b");
+        assert_eq!(drop(&l, "b", DropTarget::Main), ("bma".into(), true));
+        assert_eq!(drop(&l, "b", DropTarget::Occupied(1)), ("mba".into(), true));
+        assert!(preview_drop(&l, BASE, "b", DropTarget::Occupied(2)).is_none(), "no such slot");
+        assert!(preview_drop(&l, BASE, "x", DropTarget::Occupied(1)).is_none(), "not a window VR shows");
+        assert!(preview_drop(&l, BASE, "x", DropTarget::Main).is_some(), "unknown ids are shown as new windows");
+        // Tiles that are still in the row.
+        let two = layout(&["a", "b"], true);
+        let p = preview_drop(&two, BASE, "a", DropTarget::Side).unwrap();
+        assert_eq!((ids(&p.layout), locked(&p.layout)), (vec!["b", "a"], vec![true, true]));
+        let p = preview_drop(&two, BASE, "b", DropTarget::Main).unwrap();
+        assert_eq!((ids(&p.layout), locked(&p.layout)), (vec!["b", "a"], vec![false, true]));
     }
 
     #[test]

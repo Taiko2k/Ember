@@ -32,7 +32,7 @@ import * as ModalDialog from 'resource:///org/gnome/shell/ui/modalDialog.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
-import {CELL, desktopRestoreRect, fitsDesktopSize, fitsMonitor, freeCell, fromCell, monitorSize} from './windowLayout.js';
+import {CELL, desktopRestoreRect, dropInRow, fitsDesktopSize, fitsMonitor, freeCell, fromCell, monitorSize} from './windowLayout.js';
 import {WindowStreams} from './windowStreams.js';
 import {dashboardScales, parseState, planLayout, planRestore, snapshotLayout} from './displayLayout.js';
 
@@ -303,9 +303,10 @@ export default class EmberExtension extends Extension {
         // Tiles locked into a side slot (FEATURES 2.12). The one tile not in this set is the
         // main window, always first in `_tiles`; switching apps only ever replaces it.
         this._locked = new Set();
-        // Locked windows carried out of the row in VR: dropped on the main slot they swap with
-        // the main window instead of replacing it.
-        this._wasLocked = new WeakSet();
+        // Detached windows still being carried: the slot they came out of (`_slotOf`). Dropped on
+        // another window they swap with it. VR detaches a window again once it is let go in
+        // mid-air: then it has no slot any more.
+        this._origins = new WeakMap();
         // Pinned windows: MetaWindow -> 'left' | 'right' (a copy docked on that wrist in VR)
         // or 'detached' (floating free in VR, off the dashboard). They stay on the dashboard
         // monitor, and keep the stream running, even while the dashboard is closed. One that
@@ -761,7 +762,7 @@ export default class EmberExtension extends Extension {
 
     _returnWindow(w) {
         this._pins.delete(w);
-        this._wasLocked.delete(w);
+        this._origins.delete(w);
         this._hideWindow(w, false);
         if (this._dash?.viewClosed && this._pins.size === 0)
             this._closeDashboard(true);
@@ -1585,16 +1586,21 @@ export default class EmberExtension extends Extension {
         if (!['', 'left', 'right', 'detached'].includes(mode))
             throw new Error(`bad pin mode ${mode}`);
         const before = this._pins.get(w) ?? '';
-        if (before === mode)
+        if (before === mode) {
+            if (this._origins.delete(w))
+                this._queueLayout(true);
             return;
+        }
+        const from = this._origins.get(w) ?? null;
+        this._origins.delete(w);
         log(`window ${windowId(w)}: pin ${before || 'none'} -> ${mode || 'none'}`);
         if (mode) {
             this._pins.set(w, mode);
             if (mode === 'detached') {
                 const i = this._tiles.indexOf(w);
-                if (this._locked.delete(w))
-                    this._wasLocked.add(w);
                 if (i >= 0) {
+                    this._origins.set(w, this._slotOf(w));
+                    this._locked.delete(w);
                     this._tiles.splice(i, 1);
                     this._forgetFresh(w);
                     this._tileJobs.delete(w);
@@ -1612,6 +1618,9 @@ export default class EmberExtension extends Extension {
                 if (!this._lastShown.includes(windowId(w)))
                     this._lastShown.push(windowId(w));
                 this._restoreFromMonitor(w);
+            } else if (from !== null) {
+                const {main, sides} = this._rowWithout(w);
+                this._setRow(dropInRow(main, sides, w, null, from));
             } else {
                 this._addTile(w);
             }
@@ -2140,66 +2149,36 @@ export default class EmberExtension extends Extension {
             throw new Error(`unknown window ${id}`);
         if (slot < -1)
             throw new Error(`bad slot ${slot}`);
-        if (slot > 0) {
-            this._replaceLocked(w, slot);
-            return;
-        }
-        if (this._pins.get(w) === 'detached') {
-            const main = this._mainWindow();
-            if (slot === 0 && this._wasLocked.has(w) && main) {
-                // It came out of a side slot: the main window takes a side slot instead of
-                // going back to the desktop.
-                this._tiles.splice(this._tiles.indexOf(main), 1);
-                this._locked.add(main);
-                this._tiles.push(main);
-            }
-            this._wasLocked.delete(w);
-            this._showWindow(w, true, 0, slot === -1);
-            return;
-        }
-        if (!this._tiles.includes(w))
+        const tile = this._tiles.includes(w);
+        if (!tile && this._pins.get(w) !== 'detached')
             throw new Error(`window ${id} is not on the dashboard`);
-        if ((slot === -1) === this._locked.has(w))
+        if (tile && slot <= 0 && (slot === -1) === this._locked.has(w))
             return;
-        const i = this._tiles.indexOf(w);
-        if (slot === -1) {
-            log(`window ${windowId(w)}: locked into a side slot`);
-            this._tiles.splice(i, 1);
-            this._locked.add(w);
-            this._tiles.push(w);
-        } else {
-            const main = this._mainWindow();
-            log(`window ${windowId(w)}: unlocked as the main window`);
-            this._locked.delete(w);
-            if (main) {
-                // Swap: the old main window takes the side slot.
-                this._tiles[i] = main;
-                this._tiles[0] = w;
-                this._locked.add(main);
-            } else {
-                this._tiles.splice(i, 1);
-                this._tiles.unshift(w);
-            }
-        }
+        const {main, sides} = this._rowWithout(w);
+        if (slot > sides.length)
+            throw new Error(`no window in side slot ${slot}`);
+        const from = tile ? this._slotOf(w) : this._origins.get(w) ?? null;
+        log(`window ${windowId(w)}: to slot ${slot} from ${from ?? 'mid-air'}`);
+        this._showWindow(w, false, 0, true); // does nothing for a tile
+        if (this._tiles.includes(w))
+            this._setRow(dropInRow(main, sides, w, slot, from));
         this._retile();
-        this._queueLayout(true);
         this._queueItemsChanged();
     }
 
-    _replaceLocked(w, slot) {
-        const old = this._tiles.filter(t => t !== w && this._locked.has(t))[slot - 1];
-        if (!old)
-            throw new Error(`no window in side slot ${slot}`);
-        if (!this._tiles.includes(w) && this._pins.get(w) !== 'detached')
-            throw new Error(`window ${windowId(w)} is not on the dashboard`);
-        log(`window ${windowId(w)}: replaces ${windowId(old)} in side slot ${slot}`);
-        this._wasLocked.delete(w);
-        this._showWindow(w, false, 0, true); // does nothing for a tile
-        this._tiles.splice(this._tiles.indexOf(w), 1);
-        this._locked.add(w);
-        this._tiles.splice(this._tiles.indexOf(old), 0, w);
-        this._hideWindow(old, true);
-        this._queueLayout(true);
+    // The slot of a tile: 0 = main, n = the n-th side slot.
+    _slotOf(w) {
+        return this._locked.has(w) ? this._tiles.filter(t => this._locked.has(t)).indexOf(w) + 1 : 0;
+    }
+
+    _rowWithout(w) {
+        const main = this._mainWindow();
+        return {main: main === w ? null : main, sides: this._tiles.filter(t => t !== w && this._locked.has(t))};
+    }
+
+    _setRow({main, sides}) {
+        this._tiles = main ? [main, ...sides] : [...sides];
+        this._locked = new Set(sides);
     }
 
     _showWindow(w, retile, job = 0, lock = false) {
@@ -2208,6 +2187,7 @@ export default class EmberExtension extends Extension {
         // Shown on the dashboard again (e.g. from the launcher): no longer floating free.
         if (this._pins.get(w) === 'detached')
             this._pins.delete(w);
+        this._origins.delete(w);
         const wid = windowId(w);
         if (!this._saved.has(wid)) {
             const returning = this._restoring.get(w);
@@ -2914,7 +2894,8 @@ export default class EmberExtension extends Extension {
                 capture: why ? null : this._streams.capture(w)});
         }
         for (const [w, mode] of this._pins)
-            out.pinned.push({...slots.get(w), mode, tile: this._tiles.includes(w)});
+            out.pinned.push({...slots.get(w), mode, tile: this._tiles.includes(w),
+                from: this._origins.get(w) ?? null});
         for (const w of this._tiles) {
             const job = this._tileJobs.get(w);
             out.tiles.push({...slots.get(w), locked: this._locked.has(w),

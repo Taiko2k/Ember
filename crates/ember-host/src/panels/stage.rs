@@ -59,7 +59,10 @@ pub fn parse_change(method: &str, args_json: &str) -> Option<Change> {
     }
 }
 
+/// A request the extension has not answered yet.
 struct Pending {
+    change: Change,
+    /// The layout after it (and after the requests before it).
     layout: ExtLayout,
     at: f64,
 }
@@ -85,7 +88,8 @@ pub struct Stage {
     confirmed: Option<ExtLayout>,
     epoch: u64,
     base: Option<[f32; 2]>,
-    pending: Option<Pending>,
+    /// In the order they were sent. Each builds on the one before.
+    pending: Vec<Pending>,
     grace_until: f64,
     preview: Option<DropPreview>,
     vis: HashMap<String, f32>,
@@ -122,8 +126,36 @@ impl Stage {
     }
 
     pub fn main_window(&self) -> Option<&str> {
-        let layout = self.pending.as_ref().map(|p| &p.layout).or(self.confirmed.as_ref())?;
-        predict::main_window(layout)
+        predict::main_window(self.expected()?)
+    }
+
+    /// The layout once everything asked for has happened.
+    fn expected(&self) -> Option<&ExtLayout> {
+        self.pending.last().map(|p| &p.layout).or(self.confirmed.as_ref())
+    }
+
+    /// The slot `window` is in, or was carried out of (0 = main, n = the n-th side slot).
+    pub fn origin(&self, window: &str) -> Option<i32> {
+        let layout = self.expected()?;
+        predict::slot_of(layout, window)
+            .or_else(|| layout.pinned.iter().find(|p| p.id == window).and_then(|p| p.from))
+    }
+
+    /// Forgets the first `n` requests and works out the rest again from `layout`, so that a
+    /// wrong prediction never carries over into the next ones.
+    fn replay(&mut self, n: usize, layout: &ExtLayout, now: f64) {
+        self.pending.drain(..n);
+        let mut from = layout.clone();
+        let base = self.base;
+        self.pending.retain_mut(|p| {
+            let Some(next) = base.and_then(|b| predict::predict(&from, b, &p.change)) else { return false };
+            p.layout = next.layout;
+            from = p.layout.clone();
+            true
+        });
+        if self.pending.is_empty() {
+            self.grace_until = now + GRACE_SECS;
+        }
     }
 
     /// The extension's layout changed (call when its generation counter moves).
@@ -134,28 +166,33 @@ impl Stage {
         self.epoch = epoch;
         // Predictions are in logical pixels and expire with the coordinate system.
         if self.confirmed.as_ref().is_some_and(|old| old.scale() != layout.scale()) {
-            self.pending = None;
+            self.pending.clear();
             self.preview = None;
             self.grace_until = 0.0;
         }
         if !layout.open {
             self.base = None;
             self.grace_until = 0.0;
-            self.pending = None;
+            self.pending.clear();
             self.preview = None;
             self.vis.clear();
         } else if self.base.is_none() || layout.base_logical.is_some() {
             self.base = layout.initial_size().or(self.base);
         }
-        if let Some(p) = &self.pending {
-            // Matches, or the extension's final word (it had time to settle): the prediction is done.
+        if !self.pending.is_empty() {
             // A newly selected app can have a fixed size or client-side
             // minimum. Once its identity is confirmed the bridge knows its size.
-            let switched = self.confirmed.as_ref().is_some_and(|old| !same_windows(old, &layout))
-                && same_windows(&layout, &p.layout);
-            if switched || sizes_match(&layout, &p.layout) || now - p.at >= CORRECT_AFTER_SECS {
-                self.pending = None;
-                self.grace_until = now + GRACE_SECS;
+            let switched = self.confirmed.as_ref().is_some_and(|old| !same_windows(old, &layout));
+            let answered = self.pending.iter().position(|p| sizes_match(&layout, &p.layout) || (switched && same_windows(&layout, &p.layout)));
+            let done = match answered {
+                Some(i) => i + 1,
+                // Other windows moved than predicted: that is the extension's answer.
+                None if switched => 1,
+                // It had time to settle: its final word.
+                None => self.pending.iter().take_while(|p| now - p.at >= CORRECT_AFTER_SECS).count(),
+            };
+            if done > 0 {
+                self.replay(done, &layout, now);
             }
         }
         self.confirmed = Some(layout);
@@ -166,10 +203,9 @@ impl Stage {
     pub fn note_command(&mut self, now: f64, method: &str, args_json: &str) -> bool {
         let Some(change) = parse_change(method, args_json) else { return false };
         let Some(base) = self.base else { return false };
-        let from = self.pending.as_ref().map(|p| &p.layout).or(self.confirmed.as_ref());
-        let Some(next) = from.and_then(|l| predict::predict(l, base, &change)) else { return false };
+        let Some(next) = self.expected().and_then(|l| predict::predict(l, base, &change)) else { return false };
         log::debug!("[stage] predicted {change:?}: {} tile(s)", next.layout.tiles.len());
-        self.pending = Some(Pending { layout: next.layout, at: now });
+        self.pending.push(Pending { change, layout: next.layout, at: now });
         self.preview = None;
         true
     }
@@ -177,24 +213,21 @@ impl Stage {
     /// Drop preview (FEATURES 2.25): the layout after dropping `window` on the main or the side
     /// slot, or none.
     pub fn set_preview(&mut self, drop: Option<(&str, DropTarget)>) {
-        self.preview = match (drop, self.base, self.confirmed.as_ref()) {
-            (Some((w, target)), Some(base), Some(l)) => {
-                let from = self.pending.as_ref().map(|p| &p.layout).unwrap_or(l);
-                predict::preview_drop(from, base, w, target)
-            }
+        self.preview = match (drop, self.base, self.expected()) {
+            (Some((w, target)), Some(base), Some(from)) => predict::preview_drop(from, base, w, target),
             _ => None,
         };
     }
 
-    /// The drop preview: the panel key of the incoming slot and whether it replaces a window.
+    /// The drop preview: the panel key of the incoming slot and whether another window is there now.
     pub fn preview(&self) -> Option<(String, bool)> {
-        self.preview.as_ref().map(|p| (tile_key(&p.window), p.replaces))
+        self.preview.as_ref().map(|p| (tile_key(&p.window), p.occupied))
     }
 
     pub fn tick(&mut self, now: f64) {
-        if self.pending.as_ref().is_some_and(|p| now - p.at >= PREDICTION_TIMEOUT_SECS) {
-            self.pending = None;
-            self.grace_until = now + GRACE_SECS;
+        let late = self.pending.iter().take_while(|p| now - p.at >= PREDICTION_TIMEOUT_SECS).count();
+        if late > 0 && let Some(layout) = self.confirmed.clone() {
+            self.replay(late, &layout, now);
         }
     }
 
@@ -203,7 +236,7 @@ impl Stage {
         if let Some(p) = &self.preview {
             return Some(&p.layout);
         }
-        if let Some(p) = &self.pending {
+        if let Some(p) = self.pending.last() {
             return Some(&p.layout);
         }
         if now < self.grace_until {
@@ -367,7 +400,108 @@ mod tests {
         assert!(stage.effective(1.01).unwrap().pinned.is_empty());
         current.pinned.clear();
         stage.set_layout(3, current, 1.02);
-        assert!(stage.pending.is_none());
+        assert!(stage.pending.is_empty());
+    }
+
+    /// `main` (may be empty) and side windows, as the extension reports them.
+    fn row(main: &str, sides: &[&str], pinned: Value) -> ExtLayout {
+        let ids: Vec<&str> = Some(main).filter(|m| !m.is_empty()).into_iter().chain(sides.iter().copied()).collect();
+        let mut l = layout(&ids, 3);
+        for t in &mut l.tiles {
+            t.locked = t.id != main;
+        }
+        l.pinned = serde_json::from_value(pinned).unwrap();
+        l
+    }
+
+    fn shown(s: &Stage, now: f64) -> Vec<String> {
+        s.effective(now).or(s.confirmed()).unwrap().tiles.iter().map(|t| t.id.clone()).collect()
+    }
+
+    #[test]
+    fn a_wrong_prediction_ends_with_the_extensions_answer() {
+        // An extension that sends the main window away where a swap is predicted.
+        let mut s = Stage::default();
+        s.set_layout(1, row("win:a", &["win:b"], json!([])), 0.0);
+        s.note_command(1.0, "LockWindow", r#"["win:b", 0]"#);
+        assert_eq!(shown(&s, 1.0), ["win:b", "win:a"]);
+        s.set_layout(2, row("win:b", &[], json!([])), 1.01);
+        assert_eq!(shown(&s, 1.01), ["win:b"]);
+        // The next request builds on what is really there.
+        s.note_command(1.1, "ActivateItem", r#"["win:a"]"#);
+        assert_eq!(shown(&s, 1.1), ["win:a"]);
+    }
+
+    #[test]
+    fn quick_requests_are_confirmed_one_by_one() {
+        let held = |from: i32| json!([{"id": "win:b", "mode": "detached", "from": from, "x": 0, "y": 0, "width": 1888, "height": 1048}]);
+        let mut s = Stage::default();
+        s.set_layout(1, row("win:a", &["win:b", "win:c"], json!([])), 0.0);
+        s.note_command(1.0, "SetPin", r#"["win:b", "detached"]"#);
+        assert_eq!(s.origin("win:b"), Some(1));
+        s.note_command(1.01, "LockWindow", r#"["win:b", 0]"#);
+        assert_eq!(shown(&s, 1.01), ["win:b", "win:a", "win:c"]);
+        // The answer to the first must not undo the second.
+        s.set_layout(2, row("win:a", &["win:c"], held(1)), 1.02);
+        assert_eq!(shown(&s, 1.02), ["win:b", "win:a", "win:c"]);
+        s.set_layout(3, row("win:b", &["win:a", "win:c"], json!([])), 1.03);
+        assert!(s.pending.is_empty());
+        assert_eq!(shown(&s, 1.03), ["win:b", "win:a", "win:c"]);
+    }
+
+    /// Moves windows at random, as fast as a hand can and faster, with late answers: once the
+    /// answers are in, exactly the extension's windows are placed, and none is ever lost.
+    #[test]
+    fn no_window_gets_lost_however_fast_they_are_moved() {
+        let mut seed = 7u32;
+        let mut random = move |n: u32| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 16) % n
+        };
+        let start = row("win:a", &["win:b", "win:c"], json!([]));
+        let mut s = Stage::default();
+        s.set_layout(1, start.clone(), 0.0);
+        let base = s.base().unwrap();
+        // The extension's own state, and its answers on the way.
+        let (mut real, mut answers, mut epoch, mut now) = (start, std::collections::VecDeque::new(), 1, 0.0_f64);
+        for _ in 0..5000 {
+            now += [0.01, 0.1, 0.5][random(3) as usize];
+            // GNOME answers within milliseconds; here it takes up to 0.4 s.
+            while answers.front().is_some_and(|(at, _)| now - at > 0.4) {
+                epoch += 1;
+                s.set_layout(epoch, answers.pop_front().unwrap().1, now);
+            }
+            s.tick(now);
+            let id = ["win:a", "win:b", "win:c"][random(3) as usize];
+            let (method, args) = if s.expected().unwrap().tiles.iter().any(|t| t.id == id) {
+                ("SetPin", json!([id, "detached"]))
+            } else {
+                match random(6) {
+                    0 => ("SetPin", json!([id, "detached"])), // let go in mid-air
+                    // Back into its slot (without one it would replace the main window).
+                    1 if s.origin(id).is_some() => ("SetPin", json!([id, ""])),
+                    n => ("LockWindow", json!([id, n.max(2) as i32 - 3])),
+                }
+            };
+            let args = args.to_string();
+            s.note_command(now, method, &args);
+            if let Some(p) = predict::predict(&real, base, &parse_change(method, &args).unwrap()) {
+                real = p.layout;
+                answers.push_back((now, real.clone()));
+            }
+            while random(2) == 0 && let Some((_, l)) = answers.pop_front() {
+                epoch += 1;
+                s.set_layout(epoch, l, now);
+            }
+            for w in ["win:a", "win:b", "win:c"] {
+                let l = s.effective(now).or(s.confirmed()).unwrap();
+                let places = l.tiles.iter().filter(|t| t.id == w).count() + l.pinned.iter().filter(|p| p.id == w).count();
+                assert_eq!(places, 1, "{w} is shown exactly once after {method}({args}), {} answers to come", answers.len());
+            }
+            if answers.is_empty() {
+                assert!(same_windows(s.expected().unwrap(), &real), "back in step with the extension");
+            }
+        }
     }
 
     #[test]
@@ -376,7 +510,7 @@ mod tests {
         s.set_layout(1, layout(&["a"], 3), 0.0);
         s.note_command(1.0, "ActivateItem", r#"["win:b"]"#);
         s.set_layout(2, layout(&["win:b"], 3), 1.1);
-        assert!(s.pending.is_none());
+        assert!(s.pending.is_empty());
     }
 
     #[test]
@@ -389,7 +523,7 @@ mod tests {
         fixed.tiles[0].limits = None;
         stage.set_layout(2, fixed, 1.01);
         assert_eq!(stage.effective(1.01).unwrap().tiles[0].width, 700.0);
-        assert!(stage.pending.is_none());
+        assert!(stage.pending.is_empty());
     }
 
     #[test]
@@ -460,9 +594,9 @@ mod tests {
         l.pinned = serde_json::from_value(json!([{"id": "d", "mode": "detached", "tile": false, "x": 16, "y": 1080, "width": 800, "height": 600}])).unwrap();
         s.set_layout(1, l, 0.0);
         s.set_preview(Some(("d", DropTarget::Side)));
-        let (key, replaces) = s.preview().unwrap();
+        let (key, occupied) = s.preview().unwrap();
         assert_eq!(key, tile_key("d"));
-        assert!(!replaces);
+        assert!(!occupied);
         let preview = s.effective(0.0).unwrap();
         assert_eq!(preview.tiles.len(), 2);
         let main = preview.tiles[0].rect();

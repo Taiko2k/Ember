@@ -998,6 +998,7 @@ fn run_inner(
             anchor: anchor.filter(|_| !page_open),
             main_slot_size: stage.main_slot_size(last_mpp),
             main: stage.main_window(),
+            origin: &|w| stage.origin(w),
             curve_radius: window_curve,
             panels: &mut win_panels,
         });
@@ -1008,8 +1009,7 @@ fn run_inner(
             }
         }
         // Dragging a detached window over the row previews the layout; leaving it restores it.
-        let drop_preview = win_grab.drop_preview();
-        stage.set_preview(drop_preview);
+        stage.set_preview(win_grab.drop_preview());
         // The empty side slot (FEATURES 2.12a) while a window is carried, unless the preview
         // already shows the window in it. Outlined like an insertion slot, drawn below.
         // Both hint outlines (main and side) keep the default slot's shape, whatever window is
@@ -1026,7 +1026,8 @@ fn run_inner(
             Some(p)
         };
         let side_panel = win_grab.side_slot().and_then(|r| slot_panel(SIDE_SLOT_KEY, r));
-        let replaced_panel = win_grab.replaced_slot().and_then(|r| slot_panel(REPLACED_SLOT_KEY, r));
+        let home_panel = win_grab.home_slot().and_then(|r| slot_panel(HOME_SLOT_KEY, r));
+        let occupied_panel = win_grab.occupied_slot().and_then(|r| slot_panel(OCCUPIED_SLOT_KEY, r));
         let main_panel = win_grab.main_slot().and_then(|r| slot_panel(MAIN_SLOT_KEY, r));
         let win_curved = win_layout.curved || win_panels.iter().any(|p| p.curve_radius > 0.0);
         if let Some(l) = &link {
@@ -1057,23 +1058,24 @@ fn run_inner(
                 let icon = app.filter(|a| icons.path(a).is_some()).unwrap_or_else(|| EMBER_ICON.to_owned());
                 windows.icon_slots.push(IconSlot { icon, pos: p.pos, rot: p.rot, curve_radius: p.curve_radius, size: p.size });
             }
-            // The incoming slot of a drop preview: insertion (empty slot) or replacement (FEATURES 2.23).
-            // The drop target's outline is bright: green over an empty slot, yellow when it replaces a window;
-            // the other slot's is a dim hint. The previewed window's own shape is not outlined.
-            let target = drop_preview.map(|(_, t)| t);
-            let replaces = stage.preview().is_some_and(|(_, r)| r);
-            if replaced_panel.is_some() {
-                borders.show(REPLACED_SLOT_KEY, BorderStyle::Replacement, 1.0);
+            // The incoming slot of a drop preview (FEATURES 2.23).
+            // The drop target's outline is bright: green over an empty slot, yellow over a window;
+            // the other empty slots' are dim hints. The previewed window's own shape is not outlined.
+            let target = win_grab.target();
+            let occupied = stage.preview().is_some_and(|(_, o)| o);
+            if occupied_panel.is_some() {
+                borders.show(OCCUPIED_SLOT_KEY, BorderStyle::Replacement, 1.0);
             }
             for (key, shown, this) in [
                 (MAIN_SLOT_KEY, main_panel.is_some(), window_grab::DropTarget::Main),
                 (SIDE_SLOT_KEY, side_panel.is_some(), window_grab::DropTarget::Side),
+                (HOME_SLOT_KEY, home_panel.is_some(), window_grab::DropTarget::Home),
             ] {
                 if !shown {
                     continue;
                 }
                 if target == Some(this) {
-                    borders.show(key, if replaces { BorderStyle::Replacement } else { BorderStyle::Target }, 1.0);
+                    borders.show(key, if occupied { BorderStyle::Replacement } else { BorderStyle::Target }, 1.0);
                 } else {
                     borders.show(key, BorderStyle::Insertion, 0.35);
                 }
@@ -2391,7 +2393,7 @@ fn run_inner(
                 if visible {
                     windows.occluders(shown_panels, &mut scene.occluders);
                     borders.draw(shown_panels, &mut scene.borders);
-                    for p in [&main_panel, &side_panel, &replaced_panel].into_iter().flatten() {
+                    for p in [&main_panel, &side_panel, &occupied_panel, &home_panel].into_iter().flatten() {
                         borders.draw(std::slice::from_ref(p), &mut scene.borders);
                     }
                     buttons.draw(shown_panels, &mut scene.buttons);
@@ -3176,7 +3178,8 @@ fn send_bridge(cmd_tx: Option<&mpsc::Sender<CommandReq>>, stage: &mut Stage, now
 /// the command worker; the result goes nowhere) and haptic cues.
 /// Border key of the empty side slot shown while a window is carried (not a window's panel).
 const SIDE_SLOT_KEY: &str = "side-slot|";
-const REPLACED_SLOT_KEY: &str = "replaced-slot|";
+const OCCUPIED_SLOT_KEY: &str = "occupied-slot|";
+const HOME_SLOT_KEY: &str = "home-slot|";
 const MAIN_SLOT_KEY: &str = "main-slot|";
 
 fn window_grab_actions(acts: Vec<window_grab::Action>, cmd_tx: Option<&mpsc::Sender<CommandReq>>, haptics: &mut Haptics, stage: &mut Stage, now: f64) {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {CELL, captureDimension, desktopRestoreRect, desktopSize, freeCell, fromCell, monitorSize} from '../ember@ember.local/windowLayout.js';
+import {CELL, captureDimension, desktopRestoreRect, desktopSize, dropInRow, freeCell, fromCell, monitorSize} from '../ember@ember.local/windowLayout.js';
 
 test('the resized stream keeps whole logical dimensions at 250%', () => {
     assert.equal(captureDimension(6432, 8192), 6480);
@@ -61,4 +61,32 @@ test('the monitor has the size of one window and grows once', () => {
     // A window with a large minimum size still fits.
     assert.equal(size(base, {width: 6000, height: 1000}).width, 6000);
     assert.equal(size(base, {width: 9000, height: 1000}).width, 8192);
+});
+
+test('a window dropped in the row swaps when it came from a slot and pushes when it floated', () => {
+    // main, sides, slot, from -> row; x is the dropped window. predict.rs has the same table.
+    const cases = [
+        ['m', 'abc', 0, null, 'x|mabc'],
+        ['', 'abc', 0, null, 'x|abc'],
+        ['m', 'abc', 1, null, 'm|xabc'],
+        ['m', 'abc', 3, null, 'm|abxc'],
+        ['', 'ab', 2, null, '|axb'],
+        ['m', 'ab', -1, null, 'm|abx'],
+        ['', 'abc', 2, 0, 'b|axc'],
+        ['', 'ab', -1, 0, '|abx'],
+        ['', 'ab', null, 0, 'x|ab'],
+        ['n', 'ab', 1, 0, 'n|xab'],
+        ['m', 'abc', 0, 2, 'x|ambc'],
+        ['', 'abc', 0, 2, 'x|abc'],
+        ['m', 'abc', 1, 2, 'm|xabc'],
+        ['m', 'abc', 2, 2, 'm|abxc'],
+        ['m', 'abc', 3, 2, 'm|acbx'],
+        ['m', 'abc', -1, 2, 'm|abcx'],
+        ['m', 'abc', null, 2, 'm|axbc'],
+        ['m', 'a', null, 4, 'm|ax'],
+    ];
+    for (const [main, sides, slot, from, want] of cases) {
+        const row = dropInRow(main || null, [...sides], 'x', slot, from);
+        assert.equal(`${row.main ?? ''}|${row.sides.join('')}`, want, `${main}|${sides} slot ${slot} from ${from}`);
+    }
 });

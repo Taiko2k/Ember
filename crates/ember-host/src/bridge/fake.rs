@@ -238,39 +238,19 @@ impl Model {
                 if !self.shown.contains(&w) {
                     bail!("window win:{w} is not on the dashboard");
                 }
-                match slot {
-                    -1 if !self.locked.contains(&w) => {
-                        self.shown.retain(|x| *x != w);
-                        self.shown.push(w);
-                        self.locked.push(w);
-                    }
-                    0 if self.locked.contains(&w) => {
-                        // Swap with the main window, which takes the side slot.
-                        let i = self.shown.iter().position(|x| *x == w).unwrap();
-                        self.locked.retain(|x| *x != w);
-                        match self.main() {
-                            Some(m) => {
-                                self.shown.swap(0, i);
-                                self.locked.push(m);
-                            }
-                            None => {
-                                self.shown.remove(i);
-                                self.shown.insert(0, w);
-                            }
-                        }
-                    }
-                    -1 | 0 => {}
-                    1.. => {
-                        // Takes the place of the n-th locked window, which goes to the desktop.
-                        let old = self.shown.iter().copied().filter(|x| *x != w && self.locked.contains(x)).nth(slot as usize - 1);
-                        let Some(old) = old else { bail!("no window in side slot {slot}") };
-                        self.shown.retain(|x| *x != w);
-                        self.locked.retain(|x| *x != w && *x != old);
-                        self.locked.push(w);
-                        *self.shown.iter_mut().find(|x| **x == old).unwrap() = w;
-                    }
-                    _ => bail!("bad slot {slot}"),
+                let sides: Vec<u32> = self.shown.iter().copied().filter(|x| *x != w && self.locked.contains(x)).collect();
+                if !(-1..=sides.len() as i64).contains(&slot) {
+                    bail!("no window in side slot {slot}");
                 }
+                let locked = self.locked.contains(&w);
+                if (slot == -1 && locked) || (slot == 0 && !locked) {
+                    return Ok(String::new());
+                }
+                let from = if locked { self.shown.iter().filter(|x| self.locked.contains(x)).position(|x| *x == w).unwrap() + 1 } else { 0 };
+                let main = self.main().filter(|m| *m != w);
+                let (main, sides) = ember_layout::predict::drop_in_row(main, sides, w, Some(slot as i32), Some(from as i32));
+                self.shown = main.into_iter().chain(sides.iter().copied()).collect();
+                self.locked = sides;
             }
             "SetDashboardVisible" => self.view_open = a.first().and_then(|v| v.as_bool()).context("SetDashboardVisible: bool")?,
             "TypeText" | "PressEnter" | "KeyCode" => {
