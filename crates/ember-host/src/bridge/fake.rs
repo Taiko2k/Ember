@@ -260,6 +260,15 @@ impl Model {
                         }
                     }
                     -1 | 0 => {}
+                    1.. => {
+                        // Takes the place of the n-th locked window, which goes to the desktop.
+                        let old = self.shown.iter().copied().filter(|x| *x != w && self.locked.contains(x)).nth(slot as usize - 1);
+                        let Some(old) = old else { bail!("no window in side slot {slot}") };
+                        self.shown.retain(|x| *x != w);
+                        self.locked.retain(|x| *x != w && *x != old);
+                        self.locked.push(w);
+                        *self.shown.iter_mut().find(|x| **x == old).unwrap() = w;
+                    }
                     _ => bail!("bad slot {slot}"),
                 }
             }

@@ -24,7 +24,8 @@ pub enum Change {
     /// Show a window as the main window (also what a re-attach does).
     Show(String),
     /// `LockWindow(id, slot)`: -1 locks it into a new side slot at the right end, 0 makes it the
-    /// main window (a locked one swaps places with the current main window).
+    /// main window (a locked one swaps places with the current main window), n >= 1 puts it in
+    /// the place of the n-th locked window, which leaves the row.
     Lock { id: String, slot: i32 },
     HideAll,
     Close(String),
@@ -220,6 +221,20 @@ pub fn predict(layout: &ExtLayout, base: [f32; 2], change: &Change) -> Option<Pr
                 slots.insert(0, s);
             }
         }
+        Change::Lock { id, slot: n @ 1.. } => {
+            let old = slots.iter().filter(|s| s.locked && &s.id != id).nth(*n as usize - 1)?.id.clone();
+            let slot = if let Some(i) = slots.iter().position(|s| &s.id == id) {
+                Slot { locked: true, ..slots.remove(i) }
+            } else {
+                let i = pinned.iter().position(|p| &p.id == id && p.mode == PinMode::Detached)?;
+                let p = pinned.remove(i);
+                Slot { id: id.clone(), title: p.title, limits: p.limits, custom: None, locked: true }
+            };
+            let i = slots.iter().position(|s| s.id == old)?;
+            slots[i] = slot;
+            leave_row(&mut pinned, &old);
+            evicted.push(old);
+        }
         Change::Lock { .. } => return None,
         Change::HideAll => {
             if slots.is_empty() {
@@ -299,6 +314,8 @@ pub enum DropTarget {
     Main,
     /// A new side slot at the right end of the row: it is locked there.
     Side,
+    /// The n-th side slot (from 1), in place of the window locked there.
+    Replace(i32),
 }
 
 /// A layout preview for dropping a window into the row (FEATURES 2.25): the layout after the
@@ -319,6 +336,7 @@ pub fn preview_drop(layout: &ExtLayout, base: [f32; 2], window: &str, target: Dr
             if locked { Change::Lock { id: window.to_owned(), slot: 0 } } else { Change::Show(window.to_owned()) }
         }
         DropTarget::Side => Change::Lock { id: window.to_owned(), slot: -1 },
+        DropTarget::Replace(slot) => Change::Lock { id: window.to_owned(), slot },
     };
     let p = predict(layout, base, &change)?;
     let mut next = p.layout;
@@ -504,6 +522,16 @@ mod tests {
         let p = preview_drop(&one, BASE, "d", DropTarget::Main).unwrap();
         assert_eq!(ids(&p.layout), ["d"]);
         assert!(p.replaces);
+        // An occupied side slot: only its window is replaced, in place.
+        let mut three = layout(&["a", "b", "c"], true);
+        three.pinned = one.pinned.clone();
+        let p = preview_drop(&three, BASE, "d", DropTarget::Replace(1)).unwrap();
+        assert_eq!(ids(&p.layout), ["a", "d", "c"]);
+        assert_eq!(locked(&p.layout), [false, true, true]);
+        assert!(p.replaces);
+        assert_eq!(ids(&preview_drop(&three, BASE, "d", DropTarget::Replace(2)).unwrap().layout), ["a", "b", "d"]);
+        assert!(preview_drop(&three, BASE, "d", DropTarget::Replace(3)).is_none(), "no such slot");
+        assert!(preview_drop(&three, BASE, "x", DropTarget::Replace(1)).is_none(), "not a window VR shows");
         // Dragging the main tile itself onto the side slot locks it.
         let p = preview_drop(&layout(&["a", "b"], true), BASE, "a", DropTarget::Side).unwrap();
         assert_eq!(ids(&p.layout), ["b", "a"]);

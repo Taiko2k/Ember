@@ -1026,6 +1026,7 @@ fn run_inner(
             Some(p)
         };
         let side_panel = win_grab.side_slot().and_then(|r| slot_panel(SIDE_SLOT_KEY, r));
+        let replaced_panel = win_grab.replaced_slot().and_then(|r| slot_panel(REPLACED_SLOT_KEY, r));
         let main_panel = win_grab.main_slot().and_then(|r| slot_panel(MAIN_SLOT_KEY, r));
         let win_curved = win_layout.curved || win_panels.iter().any(|p| p.curve_radius > 0.0);
         if let Some(l) = &link {
@@ -1061,6 +1062,9 @@ fn run_inner(
             // the other slot's is a dim hint. The previewed window's own shape is not outlined.
             let target = drop_preview.map(|(_, t)| t);
             let replaces = stage.preview().is_some_and(|(_, r)| r);
+            if replaced_panel.is_some() {
+                borders.show(REPLACED_SLOT_KEY, BorderStyle::Replacement, 1.0);
+            }
             for (key, shown, this) in [
                 (MAIN_SLOT_KEY, main_panel.is_some(), window_grab::DropTarget::Main),
                 (SIDE_SLOT_KEY, side_panel.is_some(), window_grab::DropTarget::Side),
@@ -2387,7 +2391,7 @@ fn run_inner(
                 if visible {
                     windows.occluders(shown_panels, &mut scene.occluders);
                     borders.draw(shown_panels, &mut scene.borders);
-                    for p in [&main_panel, &side_panel].into_iter().flatten() {
+                    for p in [&main_panel, &side_panel, &replaced_panel].into_iter().flatten() {
                         borders.draw(std::slice::from_ref(p), &mut scene.borders);
                     }
                     buttons.draw(shown_panels, &mut scene.buttons);
@@ -3172,6 +3176,7 @@ fn send_bridge(cmd_tx: Option<&mpsc::Sender<CommandReq>>, stage: &mut Stage, now
 /// the command worker; the result goes nowhere) and haptic cues.
 /// Border key of the empty side slot shown while a window is carried (not a window's panel).
 const SIDE_SLOT_KEY: &str = "side-slot|";
+const REPLACED_SLOT_KEY: &str = "replaced-slot|";
 const MAIN_SLOT_KEY: &str = "main-slot|";
 
 fn window_grab_actions(acts: Vec<window_grab::Action>, cmd_tx: Option<&mpsc::Sender<CommandReq>>, haptics: &mut Haptics, stage: &mut Stage, now: f64) {

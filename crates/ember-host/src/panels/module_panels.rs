@@ -20,7 +20,7 @@ use ember_proto::display::{DISPLAY_LIST_VERSION, DisplayList, Primitive};
 use ember_proto::{ModuleId, PanelId, Placement};
 use ember_ui::render::Renderer;
 
-use super::windows::FOOTPRINT_HYSTERESIS;
+use super::windows::{FOOTPRINT_HYSTERESIS, fits, roomy};
 use crate::gfx::device::VkContext;
 use crate::gfx::ui::{UiGfx, glass_view};
 use crate::modules::retained::Retained;
@@ -94,6 +94,8 @@ fn view_px_per_degree(extent: vk::Extent2D, fov: openxr::Fovf) -> [f32; 2] {
 
 pub struct Surface {
     chain: Chain,
+    /// The allocated size; `extent` is the part in use.
+    cap: vk::Extent2D,
     extent: (u32, u32),
     scale: f32,
     allocated_at: Instant,
@@ -351,11 +353,15 @@ impl ModulePanels {
                 (None, desired) => clamp_scale(dl.size, desired.unwrap_or(dl.scale * detail)),
             };
             let extent = Renderer::scaled_target_size(dl.size, scale, PANEL_BORDER);
-            let recreate = old.is_none_or(|s| s.extent != extent);
-            if recreate && since_resize < RESIZE_INTERVAL {
+            // A shadow must fit its window in every frame, also right after a switch or while the
+            // window settles. It gets a roomy image, so that a new size seldom needs a new one.
+            let need = vk::Extent2D { width: extent.0, height: extent.1 };
+            let shadow = k.0 == super::window_shadow::MODULE;
+            let recreate = old.is_none_or(|s| if shadow { !fits(s.cap, need) } else { s.extent != extent });
+            if recreate && !shadow && since_resize < RESIZE_INTERVAL {
                 continue;
             }
-            if let Some(s) = same_size.filter(|_| !recreate) {
+            if let Some(s) = same_size.filter(|_| !recreate && !shadow) {
                 scale = s.scale;
             }
             let has_glass = dl.prims.iter().any(|p| matches!(p, Primitive::Glass { .. }));
@@ -376,15 +382,13 @@ impl ModulePanels {
                 continue;
             }
 
+            let cap = if shadow { roomy(need) } else { need };
             let mut replacement = if recreate {
                 Some(Chain::new(
                     f,
                     vkc,
                     self.format,
-                    vk::Extent2D {
-                        width: extent.0,
-                        height: extent.1,
-                    },
+                    cap,
                     1,
                     true,
                 )?)
@@ -431,6 +435,7 @@ impl ModulePanels {
                 }
                 let s = Surface {
                     chain,
+                    cap,
                     extent,
                     scale,
                     allocated_at: now,
@@ -456,6 +461,7 @@ impl ModulePanels {
                 }
             }
             let s = self.map.get_mut(k).unwrap();
+            s.extent = extent;
             s.scale = scale;
             s.logical = dl.size;
             s.size_m = (size.0 * grow, size.1 * grow);
@@ -759,6 +765,52 @@ mod tests {
         assert_eq!(panels.reallocated, extents.len());
         assert!((2..=1 + FRAMES / 45).contains(&panels.reallocated));
         baseline.destroy(&gpu.device);
+        panels.destroy(&gpu.device);
+        drop(ui);
+        unsafe { gpu.destroy() };
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires Vulkan"]
+    fn a_window_edge_fits_its_window_in_every_frame() -> Result<()> {
+        use crate::gfx::icons::Icons;
+        use crate::panels::placement::WinPanel;
+        use crate::panels::window_shadow::{MODULE, WindowShadows};
+
+        let mut gpu = VkContext::standalone()?;
+        let mut ui = unsafe { UiGfx::new(&gpu, Icons::default()) }?;
+        let mut panels = ModulePanels::new(vk::Format::R8G8B8A8_SRGB);
+        panels.set_views(vk::Extent2D { width: 1280, height: 1280 }, [test_fov(); 2]);
+        let frames = Frames { anchor: None, head: Some((Vec3::new(0.0, 1.6, 0.0), Quat::IDENTITY)), hands: [None, None] };
+        let (mut retained, mut shadows) = (Retained::default(), WindowShadows::default());
+        let start = Instant::now();
+        // A switch and a window that settles, all well within `RESIZE_INTERVAL`.
+        let sizes = [(1.6, 0.9), (0.7, 0.5), (0.72, 0.5), (1.2, 0.95), (1.6, 0.9)];
+        for (i, size) in sizes.into_iter().enumerate() {
+            let window = WinPanel {
+                key: format!("{i}"),
+                window: format!("{i}"),
+                popup_of: None,
+                instance: ember_proto::windows::WindowInstance::Tile,
+                pos: Vec3::new(0.0, 1.6, -1.5),
+                rot: Quat::IDENTITY,
+                size,
+                source: [0.0, 0.0, 1000.0, 600.0],
+                radius_m: 0.012,
+                curve_radius: 0.0,
+                interactive: true,
+            };
+            panels.window_shadows = shadows.sync(&mut retained, [window].iter());
+            let now = start + Duration::from_millis(11 * i as u64);
+            panels.sync(&Factory::Local, &gpu, &retained, &frames, &mut ui, false, false, true, now)?;
+            panels.release()?;
+            let key = (MODULE, PanelId(0));
+            let (drawn, want) = (&panels.map[&key], &retained.panels[&key]);
+            assert_eq!(drawn.logical, want.size(), "frame {i}");
+            assert_eq!(drawn.drawn_revision, Some(want.revision), "frame {i}");
+            assert!(drawn.extent.0 <= drawn.cap.width && drawn.extent.1 <= drawn.cap.height);
+        }
         panels.destroy(&gpu.device);
         drop(ui);
         unsafe { gpu.destroy() };

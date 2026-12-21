@@ -179,6 +179,10 @@ const STUCK_ATTEMPTS = 3;
 const X11_KEEP_MS = [250, 700, 1500, 3000];
 // The desk mouse has the pointer again once it moves this long after the last VR motion.
 const VR_POINTER_MS = 150;
+// Input this long (ms) after the last of VR's own came from the desk's mouse or keyboard.
+const DESK_INPUT_MS = 300;
+// A window that appears this soon (s) after a click or key press in VR was opened by it.
+const VR_LAUNCH_S = 30;
 // Windows that close as soon as the user does something else, and are always on top.
 const MENU_TYPES = new Set([Meta.WindowType.DROPDOWN_MENU, Meta.WindowType.POPUP_MENU, Meta.WindowType.TOOLTIP,
     Meta.WindowType.NOTIFICATION, Meta.WindowType.COMBO, Meta.WindowType.DND, Meta.WindowType.OVERRIDE_OTHER]);
@@ -349,6 +353,8 @@ export default class EmberExtension extends Extension {
         this._textFocusSince = 0;
         this._x11TextFocus = null;
         this._fence = []; // Meta.Barriers around the dashboard monitor
+        this._vrInputAt = this._vrPressAt = 0; // monotonic us: VR's last input, and last click or key
+        this._openedFrom = new WeakMap(); // new MetaWindow -> {vr, pressed}: where the user was then
         this._vrPointer = null; // {x, y, at (monotonic us), desk: [x, y]}: the last VR motion
         this._timeouts = new Set(); // one-shot GLib timeouts to cancel on disable
         this._layoutRead = null; // GetCurrentState in flight while the dashboard opens
@@ -1018,6 +1024,7 @@ export default class EmberExtension extends Extension {
             }
             if (!this._mayPress(`b:${button}`, pressed, mon && this._pointerOn(mon)))
                 return;
+            this._noteVrInput(pressed);
             this._pointerDevice().notify_button(GLib.get_monotonic_time(), button,
                 pressed ? Clutter.ButtonState.PRESSED : Clutter.ButtonState.RELEASED);
         }, {owner: true});
@@ -1028,6 +1035,7 @@ export default class EmberExtension extends Extension {
             const mon = this._inputMonitor();
             if (!mon || this._pointerWaits || !this._pointerOn(mon) || !Number.isFinite(dx) || !Number.isFinite(dy))
                 return;
+            this._noteVrInput();
             this._pointerDevice().notify_scroll_continuous(GLib.get_monotonic_time(), dx, dy,
                 Clutter.ScrollSource.CONTINUOUS, Clutter.ScrollFinishFlags.NONE);
         }, {owner: true});
@@ -1038,6 +1046,7 @@ export default class EmberExtension extends Extension {
             const ok = pressed && this._inputMonitor() && this._focusOnDashboard();
             if (!this._mayPress(`v:${keyval}`, pressed, ok))
                 return;
+            this._noteVrInput(pressed);
             this._keyboardDevice().notify_keyval(GLib.get_monotonic_time(), keyval,
                 pressed ? Clutter.KeyState.PRESSED : Clutter.KeyState.RELEASED);
         }, {owner: true});
@@ -1055,6 +1064,7 @@ export default class EmberExtension extends Extension {
             const ok = pressed && this._inputMonitor() && this._focusOnDashboard();
             if (!this._mayPress(`k:${keycode}`, pressed, ok))
                 return;
+            this._noteVrInput(pressed);
             this._keyboardDevice().notify_key(GLib.get_monotonic_time(), keycode,
                 pressed ? Clutter.KeyState.PRESSED : Clutter.KeyState.RELEASED);
         }, {owner: true});
@@ -1128,6 +1138,7 @@ export default class EmberExtension extends Extension {
             const keyval = this._typeQueue.shift();
             try {
                 const kb = this._keyboardDevice();
+                this._noteVrInput(true);
                 kb.notify_keyval(GLib.get_monotonic_time(), keyval, Clutter.KeyState.PRESSED);
                 kb.notify_keyval(GLib.get_monotonic_time(), keyval, Clutter.KeyState.RELEASED);
             } catch (e) {
@@ -1198,6 +1209,7 @@ export default class EmberExtension extends Extension {
     }
 
     _vrPointerTo(mon, x, y) {
+        this._noteVrInput();
         const inside = this._pointerOn(mon);
         const desk = inside ? this._vrPointer?.desk ?? null : global.get_pointer().slice(0, 2);
         // The barriers stop VR's jump onto the monitor as well.
@@ -1218,6 +1230,38 @@ export default class EmberExtension extends Extension {
             return GLib.SOURCE_REMOVE;
         });
         this._timeouts.add(id);
+    }
+
+    _noteVrInput(press = false) {
+        this._vrInputAt = GLib.get_monotonic_time();
+        if (press)
+            this._vrPressAt = this._vrInputAt;
+    }
+
+    // Whether the last input of all came from VR, and whether it clicked or typed there recently.
+    // The idle time counts the desk's devices as well as VR's virtual ones.
+    _inputOrigin() {
+        const now = GLib.get_monotonic_time();
+        const last = now - global.backend.get_core_idle_monitor().get_idletime() * 1000;
+        return {
+            vr: this._vrInputAt > 0 && last - this._vrInputAt < DESK_INPUT_MS * 1000,
+            pressed: this._vrPressAt > 0 && now - this._vrPressAt < VR_LAUNCH_S * GLib.USEC_PER_SEC,
+        };
+    }
+
+    // Where a new window that VR's launcher did not ask for goes: to VR if the user was working
+    // there when it appeared and it was opened from there (just after a click or key press, or by
+    // an app VR shows), else to the desktop.
+    _opensInVr(w) {
+        const from = this._openedFrom.get(w);
+        if (!from?.vr)
+            return false;
+        if (from.pressed)
+            return true;
+        const tracker = Shell.WindowTracker.get_default();
+        const app = tracker.get_window_app(w);
+        return [...this._tiles, ...this._pins.keys()].some(shown =>
+            (app && tracker.get_window_app(shown) === app) || (w.get_pid() > 0 && shown.get_pid() === w.get_pid()));
     }
 
     _deskMouseMoved() {
@@ -1827,6 +1871,7 @@ export default class EmberExtension extends Extension {
     }
 
     _activateItem(itemId, job = 0) {
+        this._noteVrInput(true);
         // GNOME unmaps every window while the overview is open: VR would only get the icon.
         this._leaveOverview();
         if (itemId.startsWith('app:')) {
@@ -1874,13 +1919,15 @@ export default class EmberExtension extends Extension {
         if (!this._dash || this._dash.viewClosed || !isEligible(w))
             return false;
         const appId = Shell.WindowTracker.get_default().get_window_app(w)?.get_id();
-        return !this._dash.hidden || this._pendingApps.get(appId)?.expiry > GLib.get_monotonic_time();
+        return (!this._dash.hidden && this._opensInVr(w)) || this._pendingApps.get(appId)?.expiry > GLib.get_monotonic_time();
     }
 
     _onWindowCreated(w) {
         // Menus, popovers and dialogs on the dashboard become their own panels in VR, so the
         // layout must follow them too.
         if (this._dash) {
+            // Now, before the new window takes the focus or the user moves on.
+            this._openedFrom.set(w, this._inputOrigin());
             const sigs = this._popupSignals ??= [];
             for (const signal of ['shown', 'position-changed', 'size-changed', 'unmanaged'])
                 sigs.push([w, w.connect(signal, () => this._queueLayout())]);
@@ -1908,9 +1955,9 @@ export default class EmberExtension extends Extension {
                     return;
                 }
             }
-            // A user-requested launch above takes the main slot. An unsolicited
-            // top-level window joins on the right without evicting the current app.
-            if (viewOpen) {
+            // A launch from VR's dock (above) takes the main slot. A window opened from inside VR
+            // joins on the right without evicting the current app; others stay on the desktop.
+            if (viewOpen && this._opensInVr(w)) {
                 this._showWindow(w, true, 0, true);
                 return;
             }
@@ -2083,15 +2130,20 @@ export default class EmberExtension extends Extension {
 
     // `slot` -1: lock the main window (or a detached one) into a new side slot at the right
     // end. `slot` 0: make a locked (or detached) window the main one; a locked window swaps
-    // places with the current main window.
+    // places with the current main window. `slot` n >= 1: put it in the place of the n-th
+    // locked window, which goes back to the desktop.
     _lockWindow(id, slot) {
         if (!this._dash)
             throw new Error('dashboard is not open');
         const w = this._shownWindow(id);
         if (!w)
             throw new Error(`unknown window ${id}`);
-        if (slot !== -1 && slot !== 0)
+        if (slot < -1)
             throw new Error(`bad slot ${slot}`);
+        if (slot > 0) {
+            this._replaceLocked(w, slot);
+            return;
+        }
         if (this._pins.get(w) === 'detached') {
             const main = this._mainWindow();
             if (slot === 0 && this._wasLocked.has(w) && main) {
@@ -2132,6 +2184,22 @@ export default class EmberExtension extends Extension {
         this._retile();
         this._queueLayout(true);
         this._queueItemsChanged();
+    }
+
+    _replaceLocked(w, slot) {
+        const old = this._tiles.filter(t => t !== w && this._locked.has(t))[slot - 1];
+        if (!old)
+            throw new Error(`no window in side slot ${slot}`);
+        if (!this._tiles.includes(w) && this._pins.get(w) !== 'detached')
+            throw new Error(`window ${windowId(w)} is not on the dashboard`);
+        log(`window ${windowId(w)}: replaces ${windowId(old)} in side slot ${slot}`);
+        this._wasLocked.delete(w);
+        this._showWindow(w, false, 0, true); // does nothing for a tile
+        this._tiles.splice(this._tiles.indexOf(w), 1);
+        this._locked.add(w);
+        this._tiles.splice(this._tiles.indexOf(old), 0, w);
+        this._hideWindow(old, true);
+        this._queueLayout(true);
     }
 
     _showWindow(w, retile, job = 0, lock = false) {

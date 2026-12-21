@@ -8,6 +8,8 @@ use crate::{Dashboard, LIFT, METRES_PER_PX, MainFrame, Rail, TIP_H, TIP_TOP, set
 
 pub const PANEL: PanelId = PanelId(7);
 const WINDOW_GAP_M: f32 = 0.055;
+/// Room above the first icon, px: its round highlight rises by `LIFT` and has a soft edge.
+const TOP: f32 = LIFT + 5.0;
 /// The marker beside the current page's icon, px.
 const MARKER: [f32; 2] = [4.0, 22.0];
 
@@ -57,7 +59,7 @@ impl SystemRail {
                 .col()
                 .items(Align::CENTER)
                 .gap(gap)
-                .pad_ltrb(gutter, 0.0, 0.0, cell * 0.5),
+                .pad_ltrb(gutter, TOP, 0.0, cell * 0.5),
         );
         for (rail, active) in Rail::ALL.into_iter().zip(active) {
             if rail == Rail::Settings {
@@ -195,7 +197,7 @@ impl SystemRail {
             return;
         };
         let size_m = glam::Vec2::from_array(size) * METRES_PER_PX;
-        let pose = frame.attach(frame.left() - WINDOW_GAP_M, frame.top(), size_m, 1.0, 1.0);
+        let pose = frame.attach(frame.left() - WINDOW_GAP_M, frame.top() + TOP * METRES_PER_PX, size_m, 1.0, 1.0);
         let placement = Placement::Anchor(pose);
         let set = full || self.sent.is_none_or(|(_, old)| old != size);
         if let Some(mut display) = dl {

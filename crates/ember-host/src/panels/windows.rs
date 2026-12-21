@@ -57,13 +57,13 @@ pub struct Windows {
 }
 
 /// The size to allocate: rounded up, so interactive resizes don't recreate every frame.
-fn roomy(need: vk::Extent2D) -> vk::Extent2D {
+pub(super) fn roomy(need: vk::Extent2D) -> vk::Extent2D {
     vk::Extent2D { width: need.width.next_multiple_of(128), height: need.height.next_multiple_of(128) }
 }
 
 /// Large enough, and not wastefully large. Compared with what would be allocated instead: a
 /// small menu needs far less than the smallest allocation.
-fn fits(cap: vk::Extent2D, need: vk::Extent2D) -> bool {
+pub(super) fn fits(cap: vk::Extent2D, need: vk::Extent2D) -> bool {
     let area = |e: vk::Extent2D| e.width as u64 * e.height as u64;
     cap.width >= need.width && cap.height >= need.height && area(cap) <= 3 * area(roomy(need))
 }

@@ -311,6 +311,38 @@ def main():
         stats = json.loads(ctl("stats"))
         print("   stats:", {k: v for k, v in stats.items() if re.search("copies|cpu|gpu|stream|fps|received", k)})
 
+    if PARTS == ["life"]:
+        print("-- side slots and new windows")
+        act("for (const w of [...ember._tiles]) ember._returnWindow(w)")
+        time.sleep(1)
+        act("ember._showWindow(win('Red'), true); ember._showWindow(win('Green'), true, 0, true); ember._showWindow(win('Blue'), true, 0, true);"
+            "ember._setPin('win:' + win('Red').get_id(), 'detached'); ember._lockWindow('win:' + win('Red').get_id(), 1)")
+        time.sleep(1)
+        titles = [q["title"] for q in layout()["tiles"]]
+        check("a window dropped on an occupied side slot replaces it", titles == ["Red", "Blue"], str(titles))
+        act("ember._showWindow(win('Pink'), true)")
+        time.sleep(0.6)
+
+        def launched(title):
+            apps[title] = spawn(title, [sys.executable, ROOT + "/tools/test_window.py", title, "808080", "static"], env=wayland)
+            wait(title, 8, lambda: shell(f"!!win('{title}')"))
+            time.sleep(1)
+            return title in [q["title"] for q in layout()["tiles"]]
+
+        def desk_input():
+            act("globalThis.desk ??= global.stage.context.get_backend().get_default_seat().create_virtual_device("
+                "imports.gi.Clutter.InputDeviceType.POINTER_DEVICE);"
+                "desk.notify_relative_motion(imports.gi.GLib.get_monotonic_time(), 9, 9)")
+
+        click("Pink", 0.5, 0.5)
+        check("a window opened from VR appears there", launched("FromVr"))
+        time.sleep(0.5)
+        desk_input()
+        time.sleep(0.2)
+        check("one opened at the desk stays there", not launched("FromDesk"))
+        monitors = shell("[win('FromDesk').get_monitor(), ember._dashMonitorIndex()]")
+        check("on one of the desk's monitors", monitors[0] != monitors[1], str(monitors))
+
     print("-- closing")
     shell("Main.layoutManager.monitors.length")
     act("ember._closeDashboard(true)")

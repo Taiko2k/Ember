@@ -6,7 +6,8 @@
 //!   sideways; then the window detaches (`SetPin(id, "detached")`) and follows the laser.
 //! * Grip a detached window: it follows the laser. While it is carried an empty side slot
 //!   waits right of the row (FEATURES 2.12a). Released over the side slot it is locked there
-//!   (`LockWindow(id, -1)`); over the rest of the row it becomes the main window
+//!   (`LockWindow(id, -1)`); over an occupied side slot it replaces the window there
+//!   (`LockWindow(id, n)`, n from 1); over the rest of the row it becomes the main window
 //!   (`LockWindow(id, 0)`; a window that was locked swaps with the main one); released near
 //!   the other hand's wrist it docks there (`SetPin(id, "left" | "right")`); anywhere else it
 //!   stays where it is.
@@ -32,7 +33,8 @@ use crate::xr::surface;
 pub enum Action {
     /// `SetPin(window, mode)` on the extension ("" = back into the row).
     SetPin { window: String, mode: &'static str },
-    /// `LockWindow(window, slot)`: -1 = lock into the side slot, 0 = make it the main window.
+    /// `LockWindow(window, slot)`: -1 = lock into a new side slot, 0 = make it the main window,
+    /// n = replace the window in the n-th side slot.
     Lock { window: String, slot: i32 },
     /// A light pulse on this hand: the drop target under the gripped window changed.
     Hover(usize),
@@ -46,6 +48,16 @@ enum Phase {
     Pulling { start: Vec3, normal: Vec3 },
     /// Following the laser.
     Moving,
+}
+
+/// The slot the laser was on when the carrying began. Its window, or the one that moved up into
+/// it, must not be replaced just because the grip is let go again there.
+#[derive(Clone, Copy, Debug)]
+enum Home {
+    Unknown,
+    /// `own`: the window was pulled out of this slot.
+    Slot { rect: DropRect, own: bool },
+    Left,
 }
 
 #[derive(Clone, Debug)]
@@ -62,8 +74,11 @@ struct Grab {
     tilt: f32,
     /// What a release over the row would do: the main slot or the side slot.
     target: DropTarget,
-    /// The side slot's rect, frozen while it is the target (its preview moves the row).
+    home: Home,
+    /// The empty side slot's rect, frozen while a side slot is the target (the preview moves the row).
     side: Option<DropRect>,
+    /// The occupied side slots, frozen likewise.
+    taken: Vec<DropRect>,
     /// The main slot's rect (the default shape), for its hint outline.
     main: Option<DropRect>,
 }
@@ -104,6 +119,10 @@ fn pin_mode(w: Wrist) -> &'static str {
     }
 }
 
+fn rect_of(p: &WinPanel) -> DropRect {
+    DropRect { pose: Pose::new(p.pos, p.rot), half: Vec2::new(p.size.0, p.size.1) * 0.5 }
+}
+
 /// Continue on the same cylinder as the dashboard, including for an empty row.
 fn next_slot(last: DropRect, radius: f32) -> DropRect {
     let arc = last.half.x * 2.0 + grab::SIDE_SLOT_GAP;
@@ -112,10 +131,10 @@ fn next_slot(last: DropRect, radius: f32) -> DropRect {
     DropRect { pose: Pose::new(centre, tangent), half: last.half }
 }
 
-fn slot_hit(ray: &Ray, slot: DropRect, radius: f32) -> Option<f32> {
+fn slot_hit(ray: &Ray, slot: DropRect, radius: f32, margin: f32) -> Option<f32> {
     let local = slot.pose.inverse_transform_point(ray.origin);
     let (t, x, y) = surface::ray_hit(local, slot.pose.rotation.inverse() * ray.dir, radius)?;
-    let half = slot.half + Vec2::splat(grab::ROW_DROP_MARGIN);
+    let half = slot.half + Vec2::splat(margin);
     (x.abs() <= half.x && y.abs() <= half.y).then_some(t)
 }
 
@@ -137,6 +156,13 @@ impl WindowGrab {
     /// The empty side slot to outline while a window is carried (FEATURES 2.12a), if any.
     pub fn side_slot(&self) -> Option<DropRect> {
         self.grabs.iter().flatten().find(|g| g.phase == Phase::Moving).and_then(|g| g.side)
+    }
+
+    /// The occupied side slot a release would take over.
+    pub fn replaced_slot(&self) -> Option<DropRect> {
+        let g = self.grabs.iter().flatten().find(|g| g.phase == Phase::Moving && g.drop.over && g.wrist.is_none())?;
+        let DropTarget::Replace(n) = g.target else { return None };
+        g.taken.get(n as usize - 1).copied()
     }
 
     /// The main slot's hint rect while a window is carried.
@@ -176,7 +202,12 @@ impl WindowGrab {
             wrist: None,
             tilt: self.tilts.get(&panel.window).copied().unwrap_or(0.0),
             target: DropTarget::Main,
+            home: match phase {
+                Phase::Pulling { .. } => Home::Slot { rect: rect_of(panel), own: true },
+                Phase::Moving => Home::Unknown,
+            },
             side: None,
+            taken: Vec::new(),
             main: None,
         });
         (true, out)
@@ -230,9 +261,8 @@ impl WindowGrab {
             let wrists: Vec<(Wrist, Vec3)> = other.iter().filter_map(|(w, p)| p.map(|p| (*w, p))).collect();
             let wrist = grab::wrist_target(origin, dir, point, &wrists);
             let tile = |p: &&WinPanel| p.instance == WindowInstance::Tile && p.popup_of.is_none() && p.window != g.window;
-            let rect = |p: &WinPanel| DropRect { pose: Pose::new(p.pos, p.rot), half: Vec2::new(p.size.0, p.size.1) * 0.5 };
             let main = f.panels.iter().filter(tile).find(|p| Some(p.window.as_str()) == f.main)
-                .map(rect)
+                .map(rect_of)
                 .map(|mut r| {
                     r.half = r.half.max(f.main_slot_size * 0.5);
                     r
@@ -242,27 +272,44 @@ impl WindowGrab {
             // World X is unreliable on a curved or rotated dashboard.
             if f.anchor.is_none() {
                 g.side = None;
-            } else if !g.drop.over || g.target != DropTarget::Side || g.side.is_none() {
-                let last = f.panels.iter().rev().filter(tile)
-                    .find(|p| Some(p.window.as_str()) != f.main).map(rect).or(main);
-                g.side = last.map(|r| next_slot(r, f.curve_radius));
+                g.taken.clear();
+            } else if !g.drop.over || g.target == DropTarget::Main || g.side.is_none() {
+                g.taken = f.panels.iter().filter(tile).filter(|p| Some(p.window.as_str()) != f.main).map(rect_of).collect();
+                g.side = g.taken.last().copied().or(main).map(|r| next_slot(r, f.curve_radius));
             }
             g.main = main;
             let ray = Ray::new(origin, dir);
-            let side_t = g.side.and_then(|s| slot_hit(&ray, s, f.curve_radius));
-            let main_t = main.and_then(|m| slot_hit(&ray, m, f.curve_radius));
+            let slots: Vec<(DropTarget, DropRect)> = g.taken.iter().enumerate().map(|(i, r)| (DropTarget::Replace(i as i32 + 1), *r))
+                .chain(g.side.map(|r| (DropTarget::Side, r)))
+                .chain(main.map(|r| (DropTarget::Main, r)))
+                .collect();
+            // The margins of neighbours overlap: the slot itself comes first.
+            let hit = [0.0, grab::ROW_DROP_MARGIN].into_iter().find_map(|margin| {
+                slots.iter().find_map(|(target, r)| slot_hit(&ray, *r, f.curve_radius, margin).map(|t| (*target, *r, t)))
+            });
             let was_over = g.drop.over;
             let was_target = g.target;
             // Moving directly from the centre to the side crosses no empty
             // space. Arm that explicit target even if the hand pulled forward.
-            if side_t.is_some() {
+            if matches!(hit, Some((DropTarget::Side, ..))) {
                 g.drop.update(None, g.reach);
             }
-            let over = g.drop.update(side_t.or(main_t), g.reach) && wrist.is_none();
-            if side_t.is_some() {
-                g.target = DropTarget::Side;
-            } else if main_t.is_some() {
-                g.target = DropTarget::Main;
+            match g.home {
+                Home::Unknown => g.home = hit.map_or(Home::Left, |(_, rect, _)| Home::Slot { rect, own: false }),
+                Home::Slot { rect, .. } if slot_hit(&ray, rect, f.curve_radius, grab::ROW_DROP_MARGIN).is_none() => {
+                    g.home = Home::Left;
+                    g.drop.update(None, g.reach);
+                }
+                _ => {}
+            }
+            if matches!((g.home, hit), (Home::Slot { own: true, .. }, Some((DropTarget::Replace(_), ..)))) {
+                g.drop.over = false;
+            } else {
+                g.drop.update(hit.map(|(.., t)| t), g.reach);
+            }
+            let over = g.drop.over && wrist.is_none();
+            if let Some((target, ..)) = hit {
+                g.target = target;
             }
             if wrist != g.wrist && wrist.is_some() || (over && (!was_over || g.target != was_target)) {
                 out.push(Action::Hover(hand));
@@ -312,7 +359,11 @@ impl WindowGrab {
             out.push(Action::SetPin { window: g.window, mode: pin_mode(w) });
             out.push(Action::Click(hand));
         } else if g.drop.over {
-            let slot = if g.target == DropTarget::Side { -1 } else { 0 };
+            let slot = match g.target {
+                DropTarget::Side => -1,
+                DropTarget::Main => 0,
+                DropTarget::Replace(n) => n,
+            };
             log::info!("[window-grab] {} dropped on the {:?} slot", g.window, g.target);
             self.poses.remove(&g.window);
             self.tilts.remove(&g.window);
@@ -445,6 +496,54 @@ mod tests {
         assert_eq!(acts, vec![Action::Hover(1)]);
         assert_eq!(g.drop_preview(), Some(("a", DropTarget::Side)));
         assert_eq!(g.release(1)[0], Action::Lock { window: "a".into(), slot: -1 });
+    }
+
+    #[test]
+    fn an_occupied_side_slot_can_be_replaced() {
+        let side = Vec3::new(0.86, 1.68, -1.55);
+        let mut panels = vec![
+            panel("b", WindowInstance::Tile, Vec3::new(0.0, 1.68, -1.55)),
+            panel("s", WindowInstance::Tile, side),
+            panel("a", WindowInstance::Detached, Vec3::new(-1.2, 1.6, -0.8)),
+        ];
+        let origin = Vec3::new(0.2, 1.3, -0.4);
+        let mut g = WindowGrab::default();
+        let a = panels[2].pos;
+        g.begin(0, &panels[2], (500.0, 281.25), a, origin);
+        g.update(frame(&mut panels, 0, origin, a - origin, [None, None]));
+        assert_eq!(g.drop_preview(), None);
+        g.update(frame(&mut panels, 0, origin, side - origin, [None, None]));
+        assert_eq!(g.drop_preview(), Some(("a", DropTarget::Replace(1))));
+        assert!(g.replaced_slot().unwrap().pose.position.abs_diff_eq(side, 1e-5));
+        // The preview takes "s" out of the row: the target stays.
+        panels.remove(1);
+        g.update(frame(&mut panels, 0, origin, side - origin, [None, None]));
+        assert_eq!(g.release(0)[0], Action::Lock { window: "a".into(), slot: 1 });
+    }
+
+    #[test]
+    fn a_side_window_pulled_out_does_not_replace_the_one_that_moves_up() {
+        let place = |i: i32| Vec3::new(0.86 * i as f32, 1.68, -1.55);
+        let mut panels = vec![
+            panel("b", WindowInstance::Tile, place(0)),
+            panel("a", WindowInstance::Tile, place(1)),
+            panel("s", WindowInstance::Tile, place(2)),
+        ];
+        let origin = Vec3::new(0.2, 1.3, -0.4);
+        let mut g = WindowGrab::default();
+        g.begin(0, &panels[1], (500.0, 281.25), place(1), origin);
+        let closer = origin + Vec3::new(0.0, 0.0, 0.15);
+        let dir = place(1) - origin;
+        g.update(frame(&mut panels, 0, closer, dir, [None, None]));
+        assert!(g.moving(0));
+        panels[1] = panel("a", WindowInstance::Detached, place(1));
+        panels[2].pos = place(1);
+        g.update(frame(&mut panels, 0, closer, dir, [None, None]));
+        assert_eq!(g.drop_preview(), None);
+        // Elsewhere and back: now it is meant.
+        g.update(frame(&mut panels, 0, closer, Vec3::Y, [None, None]));
+        g.update(frame(&mut panels, 0, closer, place(1) - closer, [None, None]));
+        assert_eq!(g.drop_preview(), Some(("a", DropTarget::Replace(1))));
     }
 
     #[test]
