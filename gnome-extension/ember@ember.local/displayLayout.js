@@ -19,6 +19,12 @@ export const LAYOUT_PHYSICAL = 2;
 
 const SCALE_EPSILON = 0.001;
 
+// GPUs draw nothing beyond this coordinate, and Mutter draws a monitor at its position times
+// its scale. A monitor reaching past it is captured shifted, with parts missing.
+const MAX_COORDINATE = 16384;
+// Largest side the capture can grow to; its place must stay right while it grows.
+const MAX_CAPTURE = 8192;
+
 // [serial, monitors, logical, props] -> a friendlier shape.
 export function parseState(unpacked) {
     const [serial, monitors, logical, props] = unpacked;
@@ -114,9 +120,25 @@ function sameSet(a, b) {
     return b.every(x => s.has(x));
 }
 
+// Where the virtual monitor goes: right of the rightmost monitor, top-aligned with it (the
+// topmost one if several end at the same edge). When a full-size capture there would pass
+// MAX_COORDINATE: below the lowest monitor, left-aligned with it.
+function placeVirtual(others, factor) {
+    if (others.length === 0)
+        return {x: 0, y: 0};
+    const right = others.reduce((a, p) => p.x + p.width > a.x + a.width ||
+        (p.x + p.width === a.x + a.width && p.y < a.y) ? p : a);
+    const low = others.reduce((a, p) => p.y + p.height > a.y + a.height ||
+        (p.y + p.height === a.y + a.height && p.x < a.x) ? p : a);
+    const beside = {x: right.x + right.width, y: right.y};
+    const below = {x: low.x, y: low.y + low.height};
+    const reach = p => Math.max(p.x, p.y) * factor + MAX_CAPTURE;
+    return reach(beside) <= MAX_COORDINATE || reach(beside) <= reach(below) ? beside : below;
+}
+
 // Plan the configuration that restores `snapshot` for the other monitors and adds the
-// virtual monitor `virtual` (connector) at `scale`, to the right of the rightmost monitor,
-// top-aligned with it. Nothing the snapshot covers moves.
+// virtual monitor `virtual` (connector) at `scale` beside them (placeVirtual). Nothing the
+// snapshot covers moves.
 //
 // Returns null when the virtual monitor is not in `state` yet. Otherwise
 // {configs, needsApply, virtualRect, snapshot, stale}: `configs` is ApplyMonitorsConfig's
@@ -153,15 +175,8 @@ export function planLayout(snapshot, state, virtual, scale) {
             primary: lm.primary, monitors});
     }
 
-    // Beside the rightmost monitor (the topmost one if several end at the same edge).
-    let anchor = null;
-    for (const p of planned) {
-        if (!anchor || p.x + p.width > anchor.x + anchor.width ||
-            (p.x + p.width === anchor.x + anchor.width && p.y < anchor.y))
-            anchor = p;
-    }
     const vsize = logicalSize(vmode.width, vmode.height, scale, 0, layoutMode);
-    const vrect = {x: anchor ? anchor.x + anchor.width : 0, y: anchor ? anchor.y : 0, ...vsize};
+    const vrect = {...placeVirtual(planned, layoutMode === LAYOUT_PHYSICAL ? 1 : scale), ...vsize};
     if (!planned.some(p => p.primary)) {
         // No monitor was primary (only the dashboard monitor before?): keep Mutter's choice.
         const cur = state.logical.find(lm => lm.primary);

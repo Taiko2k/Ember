@@ -65,6 +65,17 @@ export function captureDimension(pixels, maxPixels) {
     return maxPixels;
 }
 
+// The capture size, in physical pixels. Every change of it makes Mutter reconfigure all
+// monitors, the real ones included, so it starts with room for two full-size windows side
+// by side and afterwards only grows. `previous` is the last result, or null.
+export function captureSize(base, previous, packed, maxPixels) {
+    const from = previous ?? {width: 2 * base.width, height: base.height};
+    return {
+        width: captureDimension(Math.max(from.width, base.width, packed.width), maxPixels),
+        height: captureDimension(Math.max(from.height, base.height, packed.height), maxPixels),
+    };
+}
+
 export function fitsMonitor(rect, monitor) {
     return rect.x >= monitor.x && rect.y >= monitor.y &&
         rect.x + rect.width <= monitor.x + monitor.width + 0.00001 &&
@@ -79,6 +90,11 @@ function intersection(a, b) {
     const width = Math.min(a.x + a.width, b.x + b.width) - x;
     const height = Math.min(a.y + a.height, b.y + b.height) - y;
     return width > 0 && height > 0 ? {x, y, width, height} : null;
+}
+
+// Why `captureRect` gives nothing: 'covered' by one of `others`, else 'misplaced'.
+export function cropFailure(slot, frame, monitor) {
+    return captureRect(slot, frame, monitor, []) ? 'covered' : 'misplaced';
 }
 
 export function captureRect(slot, frame, monitor, others) {

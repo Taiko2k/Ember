@@ -128,9 +128,10 @@ test('a monitor unplugged meanwhile: keep the current layout of the rest', () =>
 
 test('no snapshot (it could not be read): behaves as before, scale only', () => {
     const plan = planLayout(null, reset(), 'Meta-0', 2);
+    // At x = 4480 and 200% a full-size capture would pass the GPU limit, so it goes below.
     assert.equal(plan.stale, true);
     assert.deepEqual(byConnector(plan.configs, 'HDMI-1').slice(0, 5), [2560, 0, 1, 0, false]);
-    assert.deepEqual(byConnector(plan.configs, 'Meta-0').slice(0, 3), [4480, 0, 2]);
+    assert.deepEqual(byConnector(plan.configs, 'Meta-0').slice(0, 3), [0, 1440, 2]);
 });
 
 test('a disabled monitor stays disabled', () => {
@@ -197,4 +198,17 @@ test('dashboard UI scale uses only the current virtual mode and keeps physical m
     assert.equal(scaled.virtualRect.height, 720);
     assert.deepEqual(dashboardScales({...now, globalScale: true}, 'Meta-0'), []);
     assert.deepEqual(dashboardScales({...now, layoutMode: 2}, 'Meta-0'), []);
+});
+
+test('the dashboard monitor goes below when it would pass the GPU coordinate limit', () => {
+    // At 250% and x = 3640, 7680 px end at 16780, past 16384.
+    const plan = planLayout(snapshotLayout(before()), reset(), 'Meta-0', 2.5);
+    assert.deepEqual(byConnector(plan.configs, 'Meta-0').slice(0, 2), [0, 1920]);
+    assert.deepEqual(byConnector(plan.configs, 'DP-1').slice(0, 5), [1080, 322, 1, 0, true]);
+    assert.deepEqual(byConnector(plan.configs, 'HDMI-1').slice(0, 5), [0, 0, 1, 1, false]);
+    // One ordinary monitor leaves enough room on the right.
+    const one = state([landscape()], [lm(0, 0, 1, 0, true, ['DP-1'])]);
+    const now = state([landscape(), virtualMon(7680)], [
+        lm(0, 0, 1, 0, true, ['DP-1']), lm(2560, 0, 1, 0, false, ['Meta-0'])]);
+    assert.deepEqual(byConnector(planLayout(snapshotLayout(one), now, 'Meta-0', 2.5).configs, 'Meta-0').slice(0, 2), [2560, 0]);
 });

@@ -78,6 +78,12 @@ pub fn capture_dimension(pixels: f32) -> f32 {
         .unwrap_or(DASH_MAX_PX)
 }
 
+/// The capture size the extension starts with (physical px): room for two full-size windows side
+/// by side. It only grows from there, because every change makes GNOME reconfigure all monitors.
+pub fn reserved_capture((width, height): (u32, u32)) -> (u32, u32) {
+    (capture_dimension(2.0 * width as f32) as u32, capture_dimension(height as f32) as u32)
+}
+
 /// The layout the extension reports once `layout`'s tiles are replaced by `slots`.
 fn retile(layout: &ExtLayout, base: [f32; 2], slots: &[Slot], pinned: Vec<ExtPinned>) -> Option<ExtLayout> {
     let mon = layout.monitor.as_ref()?;
@@ -87,8 +93,9 @@ fn retile(layout: &ExtLayout, base: [f32; 2], slots: &[Slot], pinned: Vec<ExtPin
     let mut sizes: Vec<_> = slots.iter().map(|s| s.custom.unwrap_or(default)).collect();
     sizes.extend(pinned.iter().filter(|p| !p.tile).map(|p| (p.width.max(1.0), p.height.max(1.0))));
     let (rects, width, height) = pack_tiles(&sizes, g, DASH_MAX_PX / scale, default.1);
-    let width_px = capture_dimension(base[0].max(width) * scale);
-    let height_px = capture_dimension(base[1].max(height) * scale);
+    // The capture never shrinks while the dashboard is open.
+    let width_px = capture_dimension(base[0].max(width) * scale).max(layout.desired_width_px.unwrap_or(0) as f32);
+    let height_px = capture_dimension(base[1].max(height) * scale).max(layout.desired_height_px.unwrap_or(0) as f32);
     let (mw, mh) = (width_px / scale, height_px / scale);
     let row_area = rects.iter().take(slots.len()).map(|r| r.bottom() + g).fold(base[1].floor(), f32::max).min(mh);
     let mut rects = rects.into_iter();
@@ -453,6 +460,18 @@ mod tests {
         assert!(predict(&three.layout, BASE, &Change::Lock { id: "c".into(), slot: 0 }).is_none());
         assert!(predict(&three.layout, BASE, &Change::Lock { id: "zz".into(), slot: -1 }).is_none());
         assert!(predict(&three.layout, BASE, &Change::Lock { id: "a".into(), slot: 3 }).is_none());
+    }
+
+    #[test]
+    fn the_capture_keeps_its_size_when_windows_leave() {
+        assert_eq!(reserved_capture((3840, 2160)), (7680, 2160));
+        assert_eq!(reserved_capture((5120, 2880)), (8192, 2880));
+        let three = layout(&["a", "b", "c"], true);
+        let size = |l: &ExtLayout| (l.desired_width_px, l.desired_height_px);
+        assert_eq!(size(&three), (Some(7680), Some(4320)));
+        let two = predict(&three, BASE, &Change::Toggle("a".into())).unwrap().layout;
+        assert_eq!(size(&two), size(&three));
+        assert_eq!(two.monitor, three.monitor);
     }
 
     #[test]

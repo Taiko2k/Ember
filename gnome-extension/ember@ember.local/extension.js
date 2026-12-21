@@ -32,7 +32,7 @@ import * as ModalDialog from 'resource:///org/gnome/shell/ui/modalDialog.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
-import {captureDimension, captureRect, desktopRestoreRect, fitsDesktopSize, fitsMonitor, packTiles} from './windowLayout.js';
+import {captureRect, captureSize, cropFailure, desktopRestoreRect, fitsDesktopSize, fitsMonitor, packTiles} from './windowLayout.js';
 import {dashboardScales, parseState, planLayout, planRestore, snapshotLayout} from './displayLayout.js';
 
 Gio._promisify(Gio.DBusConnection.prototype, 'call');
@@ -171,6 +171,13 @@ const SETTLE_RETRY_MS = [150, 400, 900, 1600];
 // Hold the slot while waiting for the requested size. After this deadline
 // a client that enforces its own size may use a clipped, unobstructed crop.
 const FRESH_HIDE_MS = 350;
+// A window VR still can't show after this long is placed again, up to STUCK_ATTEMPTS times.
+const STUCK_MS = 2000;
+const STUCK_ATTEMPTS = 3;
+// X11 clients take a new display scale at their own pace: check their windows at these times.
+const X11_KEEP_MS = [250, 700, 1500, 3000];
+// The desk mouse has the pointer again once it moves this long after the last VR motion.
+const VR_POINTER_MS = 150;
 const TILE_SIZE_TOLERANCE = 8; // logical pixels, including client resize increments
 // A tile that changes size on its own (a client applying its saved size late) is put back,
 // at most this many times per window within CORRECTION_WINDOW_MS, so we never fight a client.
@@ -303,6 +310,8 @@ export default class EmberExtension extends Extension {
         this._tileJobs = new Map(); // MetaWindow -> traced dock activation
         this._pendingCorrections = new Set();
         this._corrections = new Map(); // MetaWindow -> {since (monotonic us), count, level, until}
+        this._blockedBy = new Map(); // MetaWindow -> why its capture is unsafe now
+        this._stuck = new Map(); // MetaWindow -> {since (monotonic us), attempts, timer}: blocked
         this._cropFlips = new WeakMap(); // MetaWindow -> recent crop safe/unsafe changes (diagnostics)
         this._settleSources = new Set(); // pending SETTLE_RETRY_MS timeouts
         this._saved = new Map(); // windowId -> saved desktop state
@@ -335,6 +344,8 @@ export default class EmberExtension extends Extension {
         this._textFocusPending = this._textFocusSent = null;
         this._textFocusSince = 0;
         this._x11TextFocus = null;
+        this._fence = []; // Meta.Barriers around the dashboard monitor
+        this._vrPointer = null; // {x, y, at (monotonic us), desk: [x, y]}: the last VR motion
         this._timeouts = new Set(); // one-shot GLib timeouts to cancel on disable
         this._layoutRead = null; // GetCurrentState in flight while the dashboard opens
         this._layoutRestore = null; // the running _restoreLayoutAfter
@@ -358,6 +369,8 @@ export default class EmberExtension extends Extension {
         this._injections = new InjectionManager();
         this._hookDockActivation();
         const appSys = Shell.AppSystem.get_default();
+        this._connect(global.backend.get_cursor_tracker(), 'position-invalidated', () => this._deskMouseMoved());
+        this._connect(Main.overview, 'hidden', () => this._queueLayout(true));
         this._connect(appSys, 'app-state-changed', () => this._queueItemsChanged());
         this._connect(AppFavorites.getAppFavorites(), 'changed', () => this._queueItemsChanged());
         this._connect(global.display, 'window-created', (_d, w) => this._onWindowCreated(w));
@@ -453,6 +466,7 @@ export default class EmberExtension extends Extension {
         this._cancelSettle();
         for (const w of [...this._fresh.keys()])
             this._forgetFresh(w);
+        this._forgetStuck();
         this._corrections.clear();
         if (this._itemsIdle)
             GLib.source_remove(this._itemsIdle);
@@ -939,7 +953,7 @@ export default class EmberExtension extends Extension {
                 return;
             const cx = Math.min(Math.max(x, 0), mon.width - 1);
             const cy = Math.min(Math.max(y, 0), mon.height - 1);
-            this._pointerDevice().notify_absolute_motion(GLib.get_monotonic_time(), mon.x + cx, mon.y + cy);
+            this._vrPointerTo(mon, mon.x + cx, mon.y + cy);
         }, {owner: true});
     }
 
@@ -1094,6 +1108,85 @@ export default class EmberExtension extends Extension {
         return this._pointer;
     }
 
+    // ---- the desk mouse stays off the dashboard monitor
+    //
+    // Nobody can see that monitor at the desk. One-way barriers keep the mouse from sliding
+    // onto it; after VR has moved the pointer there, the first nudge of the mouse brings it back.
+
+    _fencePointer() {
+        this._unfencePointer();
+        const mon = this._dashMonitor();
+        if (!mon)
+            return;
+        const {x, y, width, height} = mon;
+        const {POSITIVE_X, NEGATIVE_X, POSITIVE_Y, NEGATIVE_Y} = Meta.BarrierDirection;
+        // It lies right of or below the others. The pointer stops on the line itself, so the
+        // line is the last visible pixel. `directions` are the ones let through: all but inwards
+        // (a diagonal move needs both of its directions).
+        if (x > 0) {
+            this._fence.push(new Meta.Barrier({backend: global.backend,
+                x1: x - 1, x2: x - 1, y1: y, y2: y + height,
+                directions: NEGATIVE_X | POSITIVE_Y | NEGATIVE_Y}));
+        }
+        if (y > 0) {
+            this._fence.push(new Meta.Barrier({backend: global.backend,
+                x1: x, x2: x + width, y1: y - 1, y2: y - 1,
+                directions: NEGATIVE_Y | POSITIVE_X | NEGATIVE_X}));
+        }
+    }
+
+    _unfencePointer() {
+        for (const barrier of this._fence)
+            barrier.destroy();
+        this._fence = [];
+    }
+
+    _vrPointerTo(mon, x, y) {
+        const inside = this._pointerOn(mon);
+        const desk = inside ? this._vrPointer?.desk ?? null : global.get_pointer().slice(0, 2);
+        // The barriers stop VR's jump onto the monitor as well.
+        if (!inside)
+            this._unfencePointer();
+        else if (this._fence.length === 0)
+            this._fencePointer();
+        const target = {x, y, at: GLib.get_monotonic_time(), desk};
+        this._vrPointer = target;
+        this._pointerDevice().notify_absolute_motion(GLib.get_monotonic_time(), x, y);
+        if (inside)
+            return;
+        // The input thread may still have clipped the jump at the barrier: send it once more.
+        const id = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 30, () => {
+            this._timeouts.delete(id);
+            if (this._vrPointer === target)
+                this._pointerDevice().notify_absolute_motion(GLib.get_monotonic_time(), x, y);
+            return GLib.SOURCE_REMOVE;
+        });
+        this._timeouts.add(id);
+    }
+
+    _deskMouseMoved() {
+        const vr = this._vrPointer;
+        const mon = vr && this._dashMonitor();
+        if (!mon || GLib.get_monotonic_time() - vr.at < VR_POINTER_MS * 1000)
+            return;
+        if (this._fence.length === 0)
+            this._fencePointer();
+        const [x, y] = global.get_pointer();
+        if (this._held.size === 0 && this._pointerOn(mon) && Math.hypot(x - vr.x, y - vr.y) > 2)
+            this._returnPointer();
+    }
+
+    // Back to where the pointer was at the desk before VR took it.
+    _returnPointer() {
+        const mon = this._dashMonitor();
+        if (!mon || !this._pointerOn(mon))
+            return;
+        const main = Main.layoutManager.primaryMonitor;
+        const [x, y] = this._vrPointer?.desk ?? [main.x + main.width / 2, main.y + main.height / 2];
+        this._vrPointer = null;
+        this._pointerDevice().notify_absolute_motion(GLib.get_monotonic_time(), x, y);
+    }
+
     // ------------------------------------------------------- dashboard monitor
 
     _existingVirtualConnectors() {
@@ -1143,7 +1236,10 @@ export default class EmberExtension extends Extension {
         }
         if (this._dash)
             return this._openDashboard(width, height, scale, ownerName);
+        const x11Rects = this._x11Rects();
         const dash = {
+            x11Rects, // X11 windows before the monitor joined; null once they have settled
+            returned: new Map(), // MetaWindow -> desktop rect of windows put back by the close
             width, height, scale, preferredScale: scale, ownerName, hidden: false,
             knownConnectors: this._existingVirtualConnectors(),
             connector: null,
@@ -1153,6 +1249,7 @@ export default class EmberExtension extends Extension {
             rescaling: false,
             scales: [],
             gap: Math.round(2 * TILE_GAP / scale),
+            captureSize: null, // physical px asked of the stream so far; only grows
             layoutAgain: false,
             nodeId: 0,
             subscriptions: [],
@@ -1234,6 +1331,7 @@ export default class EmberExtension extends Extension {
             this._queueItemsChanged();
             return;
         }
+        dash.returned.clear();
         if (!dash.viewClosed)
             this._rememberShown();
         for (const w of [...this._tiles])
@@ -1254,6 +1352,9 @@ export default class EmberExtension extends Extension {
             } catch {}
         }
         this._popupSignals = [];
+        this._returnPointer();
+        this._unfencePointer();
+        this._vrPointer = null;
         this._removeBlackout();
         const conn = Gio.DBus.session;
         for (const id of dash.subscriptions)
@@ -1266,11 +1367,22 @@ export default class EmberExtension extends Extension {
         // Keep the monitor alive while pending restores finish their bounded
         // resize retries. Dropping it can trigger Mutter's own migration.
         return Promise.allSettled(dash.restores).then(() => {
+            // Every window is back on the desktop, and the monitor still exists.
+            // For those that came from VR, go by where they belong: some are still settling.
+            const x11Rects = this._enabled ? this._x11Rects() : new Map();
+            for (const w of x11Rects.keys()) {
+                if (dash.returned.has(w))
+                    x11Rects.set(w, dash.returned.get(w));
+            }
             if (dash.sessionPath)
                 conn.call('org.gnome.Mutter.ScreenCast', dash.sessionPath, 'org.gnome.Mutter.ScreenCast.Session',
                     'Stop', null, null, Gio.DBusCallFlags.NONE, -1, null)
                     .catch(() => {})
-                    .then(() => this._restoreLayoutAfter(dash));
+                    .then(() => {
+                        if (this._enabled && !this._dash)
+                            this._keepX11Rects(x11Rects);
+                        return this._restoreLayoutAfter(dash);
+                    });
         });
     }
 
@@ -1319,6 +1431,7 @@ export default class EmberExtension extends Extension {
             this._ensureLayout().catch(e => logError(e, '[ember] monitor layout')).then(() => {
                 if (this._dash === dash) {
                     this._hideBackground();
+                    this._fencePointer();
                     this._retile();
                 }
             });
@@ -1335,7 +1448,9 @@ export default class EmberExtension extends Extension {
         }
         if (this._dash !== dash)
             return;
+        this._keepX11Rects(dash.x11Rects, {}, () => (dash.x11Rects = null));
         this._hideBackground();
+        this._fencePointer();
         this._restoreLastShown();
         this._retile();
     }
@@ -1451,7 +1566,7 @@ export default class EmberExtension extends Extension {
             null, Gio.DBusCallFlags.NONE, -1, null);
     }
 
-    // Give the dashboard monitor its scale and a place to the right of the other monitors,
+    // Give the dashboard monitor its scale and a place beside the other monitors,
     // and keep those exactly as they were before it appeared: Mutter has no stored layout
     // for the set of monitors that includes it, so it lays them all out afresh (rotation,
     // positions and primary lost). One temporary ApplyMonitorsConfig, nothing saved.
@@ -1653,6 +1768,8 @@ export default class EmberExtension extends Extension {
     }
 
     _activateItem(itemId, job = 0) {
+        // GNOME unmaps every window while the overview is open: VR would only get the icon.
+        this._leaveOverview();
         if (itemId.startsWith('app:')) {
             const appId = itemId.slice(4);
             const app = Shell.AppSystem.get_default().lookup_app(appId);
@@ -1877,6 +1994,7 @@ export default class EmberExtension extends Extension {
         this._untrackWindow(wid);
         this._saved.delete(wid);
         this._sizes.delete(w);
+        this._forgetStuck(w);
         this._forgetFresh(w);
         this._tileJobs.delete(w);
         this._pendingCorrections.delete(w);
@@ -2004,6 +2122,11 @@ export default class EmberExtension extends Extension {
                 this._noteNatural(w);
                 this._saved.set(wid, null);
             }
+            // Its size now may be the client's reaction to the new display scale.
+            const kept = this._dash.x11Rects?.get(w);
+            const saved = this._saved.get(wid);
+            if (kept && saved && !returning)
+                this._saved.set(wid, {...saved, rect: kept});
         }
         this._watchGeometry(w);
         this._trackWindow(w);
@@ -2014,6 +2137,8 @@ export default class EmberExtension extends Extension {
         if (job)
             this._tileJobs.set(w, job);
         this._addTile(w, lock);
+        // A desktop window reaching over the edge of this monitor would cover the crop.
+        w.raise();
         const {width, height} = this._row();
         if (width !== before.width || height !== before.height) {
             this._dash.resizeTrace = job ? {job, width, height} : null;
@@ -2030,6 +2155,7 @@ export default class EmberExtension extends Extension {
     }
 
     _hideWindow(w, retile, options) {
+        this._forgetStuck(w);
         this._forgetFresh(w);
         this._tileJobs.delete(w);
         this._pendingCorrections.delete(w);
@@ -2095,6 +2221,7 @@ export default class EmberExtension extends Extension {
             `on monitor ${monitor} (${reason}${state})`);
 
         const job = {target};
+        this._dash?.returned.set(w, rect);
         const dashboardConnector = this._dash?.connector;
         this._restoring.set(w, job);
         const active = () => this._restoring.get(w) === job && !job.unmanaging && w.get_monitor() >= 0;
@@ -2241,9 +2368,10 @@ export default class EmberExtension extends Extension {
         const tiles = packed.rects.slice(0, this._tiles.length);
         const rowHeight = this._dash.viewClosed ? 0 :
             Math.max(defaultH + 2 * g, ...tiles.map(r => r.y + r.height + g));
-        return {tiles, shelf, rects: packed.rects, rowHeight,
-            width: captureDimension(Math.max(width, packed.width * scale), DASH_MAX_PX),
-            height: captureDimension(Math.max(height, packed.height * scale), DASH_MAX_PX)};
+        const capture = captureSize({width, height}, this._dash.captureSize,
+            {width: packed.width * scale, height: packed.height * scale}, DASH_MAX_PX);
+        this._dash.captureSize = capture;
+        return {tiles, shelf, rects: packed.rects, rowHeight, ...capture};
     }
 
     _placements(mon, row = this._row()) {
@@ -2423,6 +2551,138 @@ export default class EmberExtension extends Extension {
         }
     }
 
+    // ---- X11 windows on the desktop
+
+    // All X11 clients share one display scale, which Mutter takes from the monitor with the
+    // highest scale. The dashboard monitor (250%) changes it for the whole desktop when it
+    // comes and goes, and clients then resize themselves, even those never shown in VR.
+    _x11Rects() {
+        return new Map(allWindows()
+            .filter(w => w.get_client_type() === Meta.WindowClientType.X11 && isEligible(w) && w.allows_resize() &&
+                w.get_monitor() >= 0 && w.get_monitor() !== this._dashMonitorIndex() &&
+                !w.is_fullscreen() && !w.get_maximize_flags())
+            .map(w => [w, rectOf(w)]));
+    }
+
+    // Puts windows a scale change resized back to `rects`, for as long as clients take to react.
+    _keepX11Rects(rects, token = {}, settled = null) {
+        this._x11Keep = token;
+        for (const ms of X11_KEEP_MS) {
+            const id = GLib.timeout_add(GLib.PRIORITY_DEFAULT, ms, () => {
+                this._timeouts.delete(id);
+                if (this._x11Keep === token) {
+                    const alive = new Set(allWindows());
+                    for (const [w, rect] of rects) {
+                        if (!alive.has(w))
+                            continue;
+                        this._keepX11Rect(w, rect);
+                        if (w.minimized && ms === X11_KEEP_MS.at(-1))
+                            this._keepX11RectOnceShown(w, rect, token);
+                    }
+                }
+                if (ms === X11_KEEP_MS.at(-1))
+                    settled?.();
+                return GLib.SOURCE_REMOVE;
+            });
+            this._timeouts.add(id);
+        }
+    }
+
+    // A minimised client only reacts to the scale once it is visible again.
+    _keepX11RectOnceShown(w, rect, token) {
+        const stop = () => {
+            w.disconnect(shown);
+            w.disconnect(gone);
+        };
+        const gone = w.connect('unmanaging', stop);
+        const shown = w.connect('shown', () => {
+            stop();
+            if (this._enabled && this._x11Keep === token)
+                this._keepX11Rects(new Map([[w, rect]]), token);
+        });
+    }
+
+    _keepX11Rect(w, rect) {
+        // Shown in VR since, changed state, or being dragged by the user.
+        if (this._saved.has(windowId(w)) || this._restoring.has(w) || w.minimized || w.is_fullscreen() ||
+            w.get_maximize_flags() || (global.get_pointer()[2] & Clutter.ModifierType.BUTTON1_MASK))
+            return;
+        const now = rectOf(w);
+        if (Math.abs(now.width - rect.width) <= TILE_SIZE_TOLERANCE &&
+            Math.abs(now.height - rect.height) <= TILE_SIZE_TOLERANCE)
+            return;
+        log(`window ${windowId(w)} went from ${rect.width}x${rect.height} to ${now.width}x${now.height} ` +
+            'with the display scale; putting it back');
+        withoutWindowEffect(w, () => w.move_resize_frame(false, rect.x, rect.y, rect.width, rect.height));
+    }
+
+    // ---- windows VR can't show
+
+    // Called with every layout: starts the clock of a window that became blocked and drops
+    // those that are fine again.
+    _watchStuck() {
+        for (const [w, s] of this._stuck) {
+            if (this._blockedBy.has(w))
+                continue;
+            if (s.attempts > 0) {
+                const ms = Math.round((GLib.get_monotonic_time() - s.since) / 1000);
+                log(`window ${windowId(w)} is back in VR after ${ms} ms (${s.attempts} attempts)`);
+            }
+            this._forgetStuck(w);
+        }
+        for (const w of this._blockedBy.keys()) {
+            if (!this._stuck.has(w)) {
+                const s = {since: GLib.get_monotonic_time(), attempts: 0, timer: 0};
+                this._stuck.set(w, s);
+                this._armStuck(w, s);
+            }
+        }
+    }
+
+    _armStuck(w, s) {
+        s.timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, STUCK_MS, () => {
+            s.timer = 0;
+            // The state may have changed without a signal: read it again first.
+            this._emitLayout();
+            if (this._stuck.get(w) === s) {
+                // Opened at the desk: placing windows again can't help until it closes.
+                if (Main.overview.visible)
+                    this._armStuck(w, s);
+                else
+                    this._recoverStuck(w, s);
+            }
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    // Everything lowering and raising the window by hand would redo. The journal gets the
+    // condition that failed (no titles).
+    _recoverStuck(w, s) {
+        const why = this._blockedBy.get(w);
+        if (s.attempts >= STUCK_ATTEMPTS) {
+            log(`window ${windowId(w)} still can't be shown in VR (${why}); giving up`);
+            return;
+        }
+        s.attempts++;
+        log(`window ${windowId(w)} can't be shown in VR (${why}); placing it again (${s.attempts}/${STUCK_ATTEMPTS})`);
+        // Above whatever covers it; this doesn't move the keyboard focus.
+        w.raise();
+        this._corrections.delete(w);
+        this._lastLayoutJson = ''; // send the layout again, with the size asked of the stream
+        this._retile();
+        w.get_compositor_private()?.queue_redraw();
+        this._armStuck(w, s);
+    }
+
+    _forgetStuck(w = null) {
+        for (const key of w ? [w] : [...this._stuck.keys()]) {
+            const s = this._stuck.get(key);
+            if (s?.timer)
+                GLib.source_remove(s.timer);
+            this._stuck.delete(key);
+        }
+    }
+
     // ---- joining windows are kept out of VR until they reach their tile size
 
     _markFresh(w) {
@@ -2465,7 +2725,20 @@ export default class EmberExtension extends Extension {
             GLib.get_monotonic_time() - f.since >= FRESH_HIDE_MS * 1000;
     }
 
+    _blockReason(w, slot, frame, mon, idx, ready) {
+        if (!frame)
+            return w.minimized ? 'minimised' : 'not mapped';
+        if (!fitsMonitor(slot, mon))
+            return `slot outside the ${mon.width}x${mon.height} monitor`;
+        if (w.get_monitor() !== idx)
+            return 'on another monitor';
+        if (w.is_fullscreen() || w.get_maximize_flags())
+            return 'maximised or fullscreen';
+        return ready ? cropFailure(slot, frame, mon) : 'not at its tile size';
+    }
+
     _layout() {
+        this._blockedBy.clear();
         const mon = this._dashMonitor();
         const out = {
             open: Boolean(this._dash),
@@ -2529,6 +2802,7 @@ export default class EmberExtension extends Extension {
             out.capture_after[id] = this._captureAfter.get(w) ?? 0;
             if (!crop) {
                 out.blocked.push(id);
+                this._blockedBy.set(w, this._blockReason(w, slot, frame, mon, idx, ready));
                 this._needsRedraw.add(w);
             } else {
                 // Static clients may have painted before the final geometry signal.
@@ -2601,6 +2875,7 @@ export default class EmberExtension extends Extension {
             return;
         // Window signals fire for moves anywhere; only tell VR when its layout really changed.
         const layout = this._layout();
+        this._watchStuck();
         const json = JSON.stringify(layout);
         if (json !== this._lastLayoutJson) {
             this._lastLayoutJson = json;

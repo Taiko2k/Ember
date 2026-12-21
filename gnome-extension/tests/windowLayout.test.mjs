@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {captureDimension, captureRect, desktopRestoreRect, desktopSize, fitsMonitor, packTiles} from '../ember@ember.local/windowLayout.js';
+import {captureDimension, captureRect, captureSize, cropFailure, desktopRestoreRect, desktopSize, fitsMonitor, packTiles} from '../ember@ember.local/windowLayout.js';
 
 test('the resized stream keeps whole logical dimensions at 250%', () => {
     assert.equal(captureDimension(6432, 8192), 6480);
@@ -71,4 +71,23 @@ test('client increments are clipped and off-monitor slots stay hidden', () => {
     const smaller = {...main, width: main.width - 5};
     assert.deepEqual(captureRect(main, smaller, monitor, [side]), smaller);
     assert.equal(captureRect(side, side, {...monitor, width: 1920}, []), null);
+});
+
+test('the capture starts with room for two windows and only grows', () => {
+    const base = {width: 3840, height: 2160};
+    const one = {width: 3840, height: 2160};
+    const start = captureSize(base, null, one, 8192);
+    assert.deepEqual(start, {width: 7680, height: 2160});
+    // Raising and lowering a second window asks for nothing new.
+    assert.deepEqual(captureSize(base, start, {width: 3059 * 2.5, height: 2160}, 8192), start);
+    assert.deepEqual(captureSize(base, start, one, 8192), start);
+    const grown = captureSize(base, start, {width: 3059 * 2.5, height: 1715 * 2.5}, 8192);
+    assert.deepEqual(grown, {width: 7680, height: 4320});
+    assert.deepEqual(captureSize(base, grown, one, 8192), grown);
+    assert.deepEqual(captureSize({width: 5120, height: 2880}, null, one, 8192), {width: 8192, height: 2880});
+});
+
+test('a blocked crop says whether the window is covered or misplaced', () => {
+    assert.equal(cropFailure(main, main, monitor), 'covered');
+    assert.equal(cropFailure(main, side, monitor), 'misplaced');
 });

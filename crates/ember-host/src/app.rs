@@ -2900,6 +2900,12 @@ fn headless_views() -> [xr::View; 2] {
     [-0.032f32, 0.032].map(|x| xr::View { pose: crate::xr::math::to_posef(Vec3::new(x, 1.6, 0.0), Quat::IDENTITY), fov })
 }
 
+/// The first stream size. Through the extension it is the size the extension will ask for, so
+/// opening the dashboard doesn't resize the monitor straight away.
+fn stream_start_size(args: &Args) -> (u32, u32) {
+    if args.direct { args.size } else { ember_layout::predict::reserved_capture(args.size) }
+}
+
 /// The dmabuf importer and the modifiers it accepts per pixel format.
 fn stream_importer(vkc: &VkContext, args: &Args) -> (Importer, HashMap<PixFmt, Vec<ModifierInfo>>) {
     if !vkc.dmabuf_ok {
@@ -2908,13 +2914,13 @@ fn stream_importer(vkc: &VkContext, args: &Args) -> (Importer, HashMap<PixFmt, V
     let importer = Importer::new(vkc);
     let mut mods = HashMap::new();
     for f in PixFmt::ALL {
-        mods.insert(f, importer.importable_modifiers(f.vk(), args.size));
+        mods.insert(f, importer.importable_modifiers(f.vk(), stream_start_size(args)));
     }
     (importer, mods)
 }
 
 fn start_stream(args: &Args, importer: Importer, mods: HashMap<PixFmt, Vec<ModifierInfo>>, node_id: u32) -> Result<StreamCtx> {
-    let capture = Capture::start(node_id, args.size, mods, importer.opaque_fd_timeline_ok)?;
+    let capture = Capture::start(node_id, stream_start_size(args), mods, importer.opaque_fd_timeline_ok)?;
     Ok(StreamCtx { importer, capture, cache: Cache::new(), copy: None, stats: ImportStats::default(), implicit_warned: false, logged_first: false })
 }
 
