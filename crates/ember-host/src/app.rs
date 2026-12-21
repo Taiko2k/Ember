@@ -889,7 +889,7 @@ fn run_inner(
         }
         let over_game = env.mode() == EnvMode::OverGame;
 
-        // ---- anchor: centre the primary slot at eye height at start / on show
+        // ---- anchor: centre the primary slot in front of the head at start / on show
         if place_pending {
             if let Some((hp, hr)) = head {
                 let (p, r) = place_by_yaw(hp, hr, dashboard_distance);

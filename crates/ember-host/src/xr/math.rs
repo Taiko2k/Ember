@@ -46,11 +46,19 @@ pub fn view_proj(v: &xr::View) -> Mat4 {
     projection(v.fov, NEAR, FAR) * pose_to_mat(v.pose).inverse()
 }
 
-/// Level dashboard placement with the primary slot centred at eye height.
+/// Dashboard placement with the primary slot centred in front of the head: level at eye height,
+/// or, when looking steeply up (lying on the back), overhead where the viewer looks.
 /// `distance` is measured to the anchor's depth, before the slot's depth offset.
 pub fn place_by_yaw(head: Vec3, head_rot: Quat, distance: f32) -> (Vec3, Quat) {
     let slot = ember_layout::spec::PIVOT_OFFSET;
-    let rot = Quat::from_rotation_y(ember_layout::Anchor::yaw_of(head_rot));
+    let yaw = Quat::from_rotation_y(ember_layout::Anchor::yaw_of(head_rot));
+    let gaze = yaw.inverse() * (head_rot * Vec3::NEG_Z);
+    let pitch = if gaze.y > ember_layout::spec::STEEP_GAZE.sin() {
+        gaze.y.atan2(-gaze.z).min(std::f32::consts::FRAC_PI_2)
+    } else {
+        0.0
+    };
+    let rot = yaw * Quat::from_rotation_x(pitch);
     let centre = head + rot * Vec3::NEG_Z * (distance - slot.z);
     (centre - rot * slot, rot)
 }
@@ -77,5 +85,19 @@ mod tests {
         let forward = Quat::from_rotation_y(0.5) * Vec3::NEG_Z;
         assert!((p + r * slot).abs_diff_eq(head + forward * (1.2 - slot.z), 1e-5));
         assert!((r * Vec3::NEG_Z).abs_diff_eq(forward, 1e-5));
+    }
+
+    #[test]
+    fn placement_is_overhead_when_lying_on_the_back() {
+        let head = Vec3::new(0.3, 0.5, -0.2);
+        // Looking 50° up is still sitting; 75° up, straight up and slightly past it are lying down.
+        for (gaze, want) in [(50f32, 0f32), (75.0, 75.0), (90.0, 90.0), (100.0, 90.0)] {
+            let rot = Quat::from_rotation_y(0.5) * Quat::from_rotation_x(gaze.to_radians());
+            let (p, r) = place_by_yaw(head, rot, 1.2);
+            let expected = Quat::from_rotation_y(0.5) * Quat::from_rotation_x(want.to_radians());
+            assert!(r.angle_between(expected) < 2e-3, "gaze {gaze}");
+            let slot = ember_layout::spec::PIVOT_OFFSET;
+            assert!((p + r * slot).abs_diff_eq(head + expected * Vec3::NEG_Z * (1.2 - slot.z), 3e-3));
+        }
     }
 }

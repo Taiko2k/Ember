@@ -26,12 +26,13 @@ impl Anchor {
     pub fn at_open(head: Vec3, head_yaw: f32, distance: f32) -> Self {
         Self { head, yaw: head_yaw, pitch: 0.0, distance: clamp_distance(distance) }
     }
-    /// Extract the yaw of a head orientation (forward projected on the floor plane).
+    /// Extract the yaw of a head orientation (forward projected on the floor plane). Looking steeply up or
+    /// down (more than 60 degrees, as when lying down) it comes from the top of the head instead.
     pub fn yaw_of(head_rotation: Quat) -> f32 {
         let f = head_rotation * Vec3::NEG_Z;
-        if f.x.abs() < 1e-6 && f.z.abs() < 1e-6 {
-            // looking straight up/down: use the up vector's horizontal part instead
-            let u = head_rotation * Vec3::Y;
+        if f.y.abs() > STEEP_GAZE.sin() {
+            // The top of the head points backwards when looking up and forwards when looking down.
+            let u = head_rotation * Vec3::Y * -f.y.signum();
             return (-u.x).atan2(-u.z);
         }
         (-f.x).atan2(-f.z)

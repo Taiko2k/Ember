@@ -88,6 +88,8 @@ pub const DISTANCE_MAX_DT: f32 = 0.05;
 pub const DETACHED_DISTANCE_MIN: f32 = 0.35;
 pub const DETACHED_DISTANCE_MAX: f32 = 4.0;
 pub const DETACHED_SPEED: f32 = 0.9;
+/// Gaze elevation beyond which the viewer counts as lying down (radians): the dashboard opens overhead.
+pub const STEEP_GAZE: f32 = 60.0 * core::f32::consts::PI / 180.0;
 /// FEATURES 3.14: mover elevation limit (radians).
 pub const MOVER_MAX_ELEVATION: f32 = 65.0 * core::f32::consts::PI / 180.0;
 
