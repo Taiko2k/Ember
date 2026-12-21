@@ -1,10 +1,10 @@
-//! Window placement (PLAN 3.4, 6.3): which part of the dashboard stream goes where in 3D.
+//! Window placement (PLAN 3.4, 6.3): which window goes where in 3D.
 //!
 //! The module that owns the dashboard decides the placement (flat for one or two windows,
 //! curved for three or more, popups in front of their parents, docks and detached windows) from
-//! the extension's layout, and sends it whole whenever it changes. The host crops each panel's
-//! `source` out of the stream into its own quad layer, hit-tests lasers against the panels,
-//! maps hits back to virtual-monitor pixels for the extension's pointer calls, and builds the
+//! the extension's layout, and sends it whole whenever it changes. The host draws the window
+//! that each panel's `source` names into its own quad layer, hit-tests lasers against the panels,
+//! maps hits back to the extension's pixels for the extension's pointer calls, and builds the
 //! laser occluders. The host never re-derives the placement per frame: it only resolves
 //! [`Placement`] frames (the anchor moves, hands move).
 

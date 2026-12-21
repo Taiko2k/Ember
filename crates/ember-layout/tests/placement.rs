@@ -288,8 +288,9 @@ fn overlay_hidden_drops_tiles_and_popups_keeps_pins() {
         width: 600.0,
         height: 400.0,
         limits: None,
+        capture: None,
     });
-    l.popups.push(ExtPopup { id: "win:p1".into(), parent: Some("win:100".into()), x: 100.0, y: 100.0, width: 200.0, height: 200.0 });
+    l.popups.push(ExtPopup { id: "win:p1".into(), parent: Some("win:100".into()), x: 100.0, y: 100.0, width: 200.0, height: 200.0, capture: None });
     let shown = run(&l);
     assert!(shown.panels.iter().any(|p| p.id.window == "win:p1"));
     let hidden = place(&l, &anchor(), &LayoutSettings::default(), &PinState::default(), &Wrists::default(), false);
@@ -313,7 +314,7 @@ fn not_ready_or_view_closed_gives_no_tiles() {
 #[test]
 fn popup_floats_1cm_in_front_of_parent_at_the_right_spot_and_wins_the_hit() {
     let mut l = layout_n(1);
-    l.popups.push(ExtPopup { id: "win:p".into(), parent: Some("win:100".into()), x: 300.0, y: 120.0, width: 240.0, height: 300.0 });
+    l.popups.push(ExtPopup { id: "win:p".into(), parent: Some("win:100".into()), x: 300.0, y: 120.0, width: 240.0, height: 300.0, capture: None });
     let p = run(&l);
     let parent = p.tile("win:100").unwrap();
     let pop = p.panels.iter().find(|x| x.id.window == "win:p").unwrap();
@@ -341,7 +342,7 @@ fn popup_floats_1cm_in_front_of_parent_at_the_right_spot_and_wins_the_hit() {
 fn popup_follows_curved_parent() {
     let mut l = layout_n(4);
     let t = l.tiles[3].clone();
-    l.popups.push(ExtPopup { id: "p".into(), parent: Some(t.id.clone()), x: t.x + 10.0, y: 50.0, width: 100.0, height: 100.0 });
+    l.popups.push(ExtPopup { id: "p".into(), parent: Some(t.id.clone()), x: t.x + 10.0, y: 50.0, width: 100.0, height: 100.0, capture: None });
     let p = run(&l);
     let par = p.tile(&t.id).unwrap();
     let pop = p.panels.iter().find(|x| x.id.window == "p").unwrap();
@@ -370,7 +371,7 @@ fn popup_parent_resolution_rules() {
 // ------------------------------------------------------------ docked and detached
 
 fn pinned(id: &str, mode: PinMode, tile: bool, w: f32, h: f32) -> ExtPinned {
-    ExtPinned { id: id.into(), mode, tile, title: String::new(), x: 16.0, y: 1100.0, width: w, height: h, limits: None }
+    ExtPinned { id: id.into(), mode, tile, title: String::new(), x: 16.0, y: 1100.0, width: w, height: h, limits: None, capture: None }
 }
 
 #[test]
@@ -437,7 +438,7 @@ fn faded_dock_is_not_interactive_but_still_occludes() {
 fn popups_attach_to_docked_copies_with_3mm_offset() {
     let mut l = layout_n(1);
     l.pinned.push(pinned("win:100", PinMode::Left, true, 1888.0, 1048.0));
-    l.popups.push(ExtPopup { id: "pp".into(), parent: Some("win:100".into()), x: 100.0, y: 100.0, width: 200.0, height: 100.0 });
+    l.popups.push(ExtPopup { id: "pp".into(), parent: Some("win:100".into()), x: 100.0, y: 100.0, width: 200.0, height: 100.0, capture: None });
     let p = place(&l, &anchor(), &LayoutSettings::default(), &PinState::default(), &wrist_pair(), true);
     let pops: Vec<_> = p.panels.iter().filter(|x| x.id.window == "pp").collect();
     assert_eq!(pops.len(), 2); // one over the tile, one over the dock
@@ -482,7 +483,7 @@ fn detach_keeps_the_tile_pose_exactly() {
     st.remember_detach_pose(id, &before);
     // extension: window 101 leaves the row and goes to the shelf
     let t = l.tiles.remove(1);
-    l.pinned.push(ExtPinned { id: id.into(), mode: PinMode::Detached, tile: false, title: String::new(), x: 16.0, y: 1100.0, width: t.width, height: t.height, limits: None });
+    l.pinned.push(ExtPinned { id: id.into(), mode: PinMode::Detached, tile: false, title: String::new(), x: 16.0, y: 1100.0, width: t.width, height: t.height, limits: None, capture: None });
     let after = st.update(&l, &Wrists::default());
     let d = after.panels.iter().find(|x| x.id.window == id).unwrap();
     assert_eq!(d.id.instance, Instance::Detached);
@@ -493,7 +494,7 @@ fn detach_keeps_the_tile_pose_exactly() {
 #[test]
 fn occluders_cover_every_visible_panel() {
     let mut l = layout_n(3);
-    l.popups.push(ExtPopup { id: "p".into(), parent: Some("win:100".into()), x: 20.0, y: 20.0, width: 50.0, height: 50.0 });
+    l.popups.push(ExtPopup { id: "p".into(), parent: Some("win:100".into()), x: 20.0, y: 20.0, width: 50.0, height: 50.0, capture: None });
     let p = run(&l);
     let o = p.occluders();
     assert_eq!(o.len(), p.panels.len());

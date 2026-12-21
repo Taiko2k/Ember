@@ -29,10 +29,10 @@ use crate::agent::{Agent, AgentCfg, AgentState};
 use crate::bridge::fake::{FakeBridge, test_texture};
 use crate::bridge::connect::Connector;
 use crate::bridge::{Bridge, CommandReq, InputCmd, Link, ShowState};
-use crate::capture::dmabuf::{Importer, ModifierInfo, PixFmt};
-use crate::capture::import::{self, Cache, ImportStats, InFlightCopy, StreamCopy};
+use crate::capture::dmabuf::{Importer, PixFmt};
+use crate::capture::feeds::{self, Feeds, Picture};
 use crate::capture::mutter;
-use crate::capture::stream::{self, Capture, Event as CapEvent};
+use crate::capture::stream;
 use crate::config::Args;
 use crate::context::{self, PointTarget, Recorder};
 use crate::dev::{self, Request};
@@ -115,17 +115,6 @@ impl Drop for DashboardGuard {
     }
 }
 
-/// Everything the dashboard stream needs (XR mode only).
-struct StreamCtx {
-    importer: Importer,
-    capture: Capture,
-    cache: Cache,
-    copy: Option<StreamCopy>,
-    stats: ImportStats,
-    implicit_warned: bool,
-    logged_first: bool,
-}
-
 pub fn run(args: Args) -> Result<()> {
     stream::MAX_FPS.store(args.stream_fps, Ordering::Relaxed);
     log::info!(
@@ -163,11 +152,11 @@ pub fn run(args: Args) -> Result<()> {
 
     // ------------------------------------------------------------ D-Bus: approval first
     let icons = Icons::default();
-    let conn = if args.headless || args.no_stream || args.fake_bridge { None } else { Some(zbus::blocking::Connection::session().context("session bus")?) };
+    let conn = if (args.headless && !args.headless_bridge) || args.no_stream || args.fake_bridge { None } else { Some(zbus::blocking::Connection::session().context("session bus")?) };
     let link = if args.fake_bridge { Some(Link::Fake(FakeBridge::new(args.size, args.scale, icons.clone())?)) } else { None };
     // The extension is reached after OpenXR is up (a worker thread; the headset shows a notice
     // until it answers), so a missing or unapproved extension does not hide the problem.
-    let connector = match (&conn, args.fake_bridge || args.direct || args.headless) {
+    let connector = match (&conn, args.fake_bridge || args.direct || (args.headless && !args.headless_bridge)) {
         (Some(c), false) => Some(Connector::spawn(c, icons.clone(), args.size, args.scale)),
         _ => None,
     };
@@ -287,7 +276,7 @@ fn run_inner(
 
     // ------------------------------------------------------------ dashboard + stream
     let mut dash = DashboardGuard(None);
-    let mut stream_ctx: Option<StreamCtx> = None;
+    let mut stream_ctx: Option<Feeds> = None;
     // --direct: the monitor is made here. Through the extension, the stream starts when the
     // connector has an approved bridge (in the loop).
     if let (Some(_), Some(conn), None) = (&rt, conn, &connector) {
@@ -305,7 +294,7 @@ fn run_inner(
                 node
             }
         };
-        stream_ctx = Some(start_stream(args, importer, mods, node_id)?);
+        stream_ctx = Some(Feeds::new(importer, mods, node_id, args.size)?);
     }
     let mut pointer_tx: Option<mpsc::Sender<InputCmd>> = link.as_ref().map(|l| l.spawn_input_worker());
     let (mut cmd_tx, mut cmd_rx) = match link.as_ref().map(|l| l.spawn_command_worker()) {
@@ -536,7 +525,7 @@ fn run_inner(
                 log::info!("[dbus] GNOME extension connected; starting the stream");
                 dash.0 = Some(Dashboard::Bridge(b.clone()));
                 let (importer, mods) = stream_importer(&vkc, args);
-                stream_ctx = Some(start_stream(args, importer, mods, node_id)?);
+                stream_ctx = Some(Feeds::new(importer, mods, node_id, args.size)?);
                 let l = Link::Real(b.clone());
                 pointer_tx = Some(l.spawn_input_worker());
                 let (t, r) = l.spawn_command_worker();
@@ -723,19 +712,9 @@ fn run_inner(
 
         // ---- stream events
         if let Some(s) = stream_ctx.as_mut() {
-            while let Ok(ev) = s.capture.events.try_recv() {
-                match ev {
-                    CapEvent::Format(n) => log::info!("[stream] format {}x{} {:?}", n.width, n.height, n.fmt),
-                    CapEvent::Forget(serial) => {
-                        if let Some(c) = s.cache.remove(&serial) {
-                            import::drop_cached(&s.importer, c);
-                        }
-                    }
-                    CapEvent::StreamError(e) => {
-                        log::error!("[stream] error: {e}");
-                        notices.set_for(crate::panels::failures::CAPTURE_KEY, crate::panels::failures::capture_notice(&e), Instant::now() + NOTICE_SECS);
-                    }
-                }
+            for e in s.poll(&device) {
+                log::error!("[stream] error: {e}");
+                notices.set_for(crate::panels::failures::CAPTURE_KEY, crate::panels::failures::capture_notice(&e), Instant::now() + NOTICE_SECS);
             }
         }
 
@@ -946,12 +925,15 @@ fn run_inner(
             if g != stage_gen {
                 stage_gen = g;
                 if let Ok(ext) = serde_json::from_value::<ember_layout::ExtLayout>(l.state().layout.lock().unwrap().clone()) {
-                    // Use the very same snapshot for monitor scaling and crop
-                    // coordinates, even if another LayoutChanged arrives now.
+                    // Use the very same snapshot for monitor scaling and window
+                    // places, even if another LayoutChanged arrives now.
                     if let Some(m) = &ext.monitor {
                         logical = (m.width as f64, m.height as f64);
                     }
                     window_controls.set_monitor_scale(ext.scale());
+                    if let Some(s) = stream_ctx.as_mut() {
+                        s.follow(&ext.capture_nodes(), &device);
+                    }
                     stage.set_layout(g, ext, now);
                 }
             }
@@ -986,17 +968,12 @@ fn run_inner(
         let page_open = dashboard_module.is_some_and(|module| [6, 20, 21].into_iter().any(|id| {
             retained.panels.contains_key(&(module, ember_proto::PanelId(id)))
         }));
-        // Only draw crops confirmed for the current stream.
+        // Only draw windows there is a picture of.
         let stage_out = {
-            let stream_px = stream_ctx
-                .as_ref()
-                .and_then(|s| s.copy.as_ref())
-                .map(|c| c.img.extent)
-                .or(fake_stream.as_ref().map(|f| f.img.extent))
-                .map(|e| (e.width, e.height));
             let has_frame = |k: &str| windows.has_frame(k);
-            let received_us = stream_ctx.as_ref().and_then(|s| s.copy.as_ref()).map_or(0, |c| c.received_us);
-            let out = stage.process(dt as f32, &mut win_panels, &FrameCtx { stream: stream_px, received_us, has_frame: &has_frame });
+            let captured = |p: &WinPanel| picture_of(p, &stage, stream_ctx.as_ref(), fake_stream.as_ref(), logical, false).is_some();
+            let shown: std::collections::HashSet<String> = win_panels.iter().filter(|p| captured(p)).map(|p| p.key.clone()).collect();
+            let out = stage.process(dt as f32, &mut win_panels, &FrameCtx { captured: &|p| shown.contains(&p.key), has_frame: &has_frame });
             windows.alpha.clone_from(&out.alpha);
             out
         };
@@ -2208,7 +2185,6 @@ fn run_inner(
                     }
                     let img = GpuImage::new(&vkc, vk::Format::R8G8B8A8_UNORM, ext, vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::SAMPLED)?;
                     let staging = HostBuffer::new(&vkc, ext.width as u64 * ext.height as u64 * 4, vk::BufferUsageFlags::TRANSFER_SRC)?;
-                    downsampler.set_source(img.view, ext);
                     fake_stream = Some(FakeStream { img, staging, generation });
                 }
                 let fs = fake_stream.as_mut().unwrap();
@@ -2227,44 +2203,13 @@ fn run_inner(
             }
         }
 
-        // ---- stream frame? (copied into our own image so a footprint change can refilter)
-        let mut copy: Option<(InFlightCopy, import::Prepared)> = None;
-        if let Some(s) = stream_ctx.as_mut() {
-            if let Some(frame) = s.capture.take_frame() {
-                notices.clear(crate::panels::failures::CAPTURE_KEY);
-                if !s.logged_first {
-                    s.logged_first = true;
-                    log::info!("[stream] first frame: {}x{} {:?}", frame.neg.width, frame.neg.height, frame.neg.fmt);
-                }
-                match import::prepare_frame(&s.importer, &s.capture, &mut s.cache, &frame, &mut s.stats, &mut s.implicit_warned) {
-                    Ok(Some(prep)) => {
-                        let fmt = frame.neg.fmt;
-                        let ext = vk::Extent2D { width: frame.neg.width, height: frame.neg.height };
-                        if s.copy.as_ref().is_none_or(|c| c.fmt != fmt || c.img.extent != ext) {
-                            if let Some(old) = s.copy.take() {
-                                unsafe { old.img.destroy(&device) };
-                            }
-                            let img = GpuImage::new(
-                                &vkc,
-                                fmt.vk(),
-                                ext,
-                                vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_SRC,
-                            )?;
-                            downsampler.set_source(img.view, ext);
-                            s.copy = Some(StreamCopy { img, fmt, received_us: frame.received_us });
-                        } else if let Some(copy) = &mut s.copy {
-                            copy.received_us = frame.received_us;
-                        }
-                        let temp_sem = prep.2;
-                        copy = Some((InFlightCopy { frame, temp_sem }, prep));
-                    }
-                    Ok(None) => s.capture.release(&frame),
-                    Err(e) => {
-                        log::error!("[stream] frame: {e:#}");
-                        s.capture.release(&frame);
-                    }
-                }
-            }
+        // ---- new frames? (copied into our own images so a footprint change can refilter)
+        let (copies, copy_waits, copy_signals) = match stream_ctx.as_mut() {
+            Some(s) => s.take_frames(&vkc)?,
+            None => Default::default(),
+        };
+        if !copies.is_empty() {
+            notices.clear(crate::panels::failures::CAPTURE_KEY);
         }
 
         // ---- what to draw. Home: env + lasers always, windows/panels while shown.
@@ -2302,25 +2247,19 @@ fn run_inner(
         }
 
         // ---- footprint (swapchain scale follows the head distance, with hysteresis)
-        let stream_ext = stream_ctx.as_ref().and_then(|s| s.copy.as_ref()).map(|c| c.img.extent).or(fake_stream.as_ref().map(|f| f.img.extent));
+        // The producer may have renegotiated since hit testing at the start of this frame.
+        let picture = |p: &WinPanel| picture_of(p, &stage, stream_ctx.as_ref(), fake_stream.as_ref(), logical, fake_upload);
         let mut rescaled = false;
-        if let (Some(main), Some(ext)) = (win_panels.iter().find(|p| p.popup_of.is_none()), stream_ext) {
+        if let Some((main, src)) = win_panels.iter().filter(|p| p.popup_of.is_none()).find_map(|p| Some((p, picture(p)?))) {
             let ppt = *px_per_tan.get_or_insert_with(|| filter::px_per_tan(eye_extent.width, views[0].fov));
             let headc = (to_vec3(views[0].pose.position) + to_vec3(views[1].pose.position)) * 0.5;
             let dist = (headc - main.pos).dot(main.normal());
-            if main.mpp() > 0.0 {
-                rescaled = windows.footprint.update(ppt, dist, ext.width as f32 / logical.0 as f32 / main.mpp());
+            if main.mpp() > 0.0 && main.source[2] > 0.0 {
+                rescaled = windows.footprint.update(ppt, dist, src.rect[2] / main.source[2] as f32 / main.mpp());
             }
         }
-        let new_pixels = copy.is_some() || fake_upload;
-        // The producer may have renegotiated since hit testing at the start of this frame.
-        if !stage.stream_ok(stream_ext.map(|e| (e.width, e.height))) {
-            windows.alpha.extend(win_panels.iter().map(|p| (p.key.clone(), 0.0)));
-        }
-        let (jobs, job_surfaces) = match stream_ext {
-            Some(ext) => windows.sync(&fact(&rt), &vkc, &win_panels, logical, ext, new_pixels || rescaled, visible && (has_content || new_pixels))?,
-            None => (Vec::new(), Vec::new()),
-        };
+        let new_pixels = !copies.is_empty() || fake_upload;
+        let (jobs, job_surfaces) = windows.sync(&fact(&rt), &vkc, &win_panels, &picture, rescaled, visible && (has_content || new_pixels))?;
         if !jobs.is_empty() {
             downsampler.prepare(&vkc, &jobs)?;
         }
@@ -2364,10 +2303,8 @@ fn run_inner(
             device.begin_command_buffer(cmd, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT))?;
             device.cmd_reset_query_pool(cmd, query_pool, 0, TS_COUNT);
             device.cmd_write_timestamp2(cmd, vk::PipelineStageFlags2::TOP_OF_PIPE, query_pool, 0);
-            if let (Some((c, _)), Some(s)) = (&copy, stream_ctx.as_ref()) {
-                let sc = s.copy.as_ref().unwrap();
-                s.importer.record_copy(cmd, &s.cache[&c.frame.serial].img, sc.img.image);
-                filter::copy_to_sampled(&device, cmd, sc.img.image);
+            if let Some(s) = stream_ctx.as_ref() {
+                s.record(&device, cmd, &copies);
             }
             if let (true, Some(fs)) = (fake_upload, fake_stream.as_ref()) {
                 record_upload(&device, cmd, fs);
@@ -2475,11 +2412,7 @@ fn run_inner(
             }
             device.end_command_buffer(cmd)?;
             let cmds = [vk::CommandBufferSubmitInfo::default().command_buffer(cmd)];
-            let (waits, signals): (&[vk::SemaphoreSubmitInfo], &[vk::SemaphoreSubmitInfo]) = match &copy {
-                Some((_, p)) => (&p.0, &p.1),
-                None => (&[], &[]),
-            };
-            let submit = vk::SubmitInfo2::default().wait_semaphore_infos(waits).command_buffer_infos(&cmds).signal_semaphore_infos(signals);
+            let submit = vk::SubmitInfo2::default().wait_semaphore_infos(&copy_waits).command_buffer_infos(&cmds).signal_semaphore_infos(&copy_signals);
             device.queue_submit2(vkc.queue, &[submit], fence)?;
             device.wait_for_fences(&[fence], true, u64::MAX)?;
             device.reset_fences(&[fence])?;
@@ -2584,12 +2517,9 @@ fn run_inner(
         stats.w.filtered += jobs.len() as u32;
         windows.release(&job_surfaces)?;
         mpanels.release()?;
-        if let (Some((c, _)), Some(s)) = (copy.take(), stream_ctx.as_mut()) {
-            s.capture.release(&c.frame);
-            if let Some(sem) = c.temp_sem {
-                s.importer.destroy_semaphore(sem);
-            }
-            stats.w.copies += 1;
+        if let (false, Some(s)) = (copies.is_empty(), stream_ctx.as_mut()) {
+            stats.w.copies += copies.len() as u32;
+            s.finish(copies);
             if !has_content {
                 has_content = true;
                 log::info!("first stream frame copied");
@@ -2662,10 +2592,7 @@ fn run_inner(
 
         // ---- once a second
         if stats.due() {
-            let (received, superseded, imports_total) = stream_ctx
-                .as_ref()
-                .map(|s| (s.capture.shared.frames_received.load(Ordering::Relaxed), s.capture.shared.superseded.load(Ordering::Relaxed), s.stats.imports_total))
-                .unwrap_or_default();
+            let (received, superseded, imports_total) = stream_ctx.as_ref().map(Feeds::counts).unwrap_or_default();
             stats.roll(Snapshot {
                 frame_sync_timeouts: rt.as_ref().and_then(Runtime::frame_timeouts),
                 mode: if rt.is_none() {
@@ -2783,20 +2710,12 @@ fn run_inner(
     // Close the dashboard first: the extension restores windows to the desktop while the
     // virtual monitor still exists, then stops the stream; only then stop our consumer.
     drop(dash);
-    if let Some(s) = stream_ctx.as_mut() {
-        s.capture.stop();
-    }
     unsafe {
         device.device_wait_idle()?;
         // OpenVR must release all overlays before the Vulkan images they reference.
         if steamvr { drop(rt.take()); }
-        if let Some(mut s) = stream_ctx.take() {
-            for (_, c) in s.cache.drain() {
-                import::drop_cached(&s.importer, c);
-            }
-            if let Some(c) = s.copy.take() {
-                c.img.destroy(&device);
-            }
+        if let Some(s) = stream_ctx.take() {
+            s.destroy(&device);
         }
         drop(orb.take());
         drop(env);
@@ -2900,28 +2819,36 @@ fn headless_views() -> [xr::View; 2] {
     [-0.032f32, 0.032].map(|x| xr::View { pose: crate::xr::math::to_posef(Vec3::new(x, 1.6, 0.0), Quat::IDENTITY), fov })
 }
 
-/// The first stream size. Through the extension it is the size the extension will ask for, so
-/// opening the dashboard doesn't resize the monitor straight away.
-fn stream_start_size(args: &Args) -> (u32, u32) {
-    if args.direct { args.size } else { ember_layout::predict::reserved_capture(args.size) }
+/// The picture to draw a window panel from: its own stream, the monitor's (menus, `--direct`) or
+/// the `--fake-bridge` test texture.
+fn picture_of(p: &WinPanel, stage: &Stage, feeds: Option<&Feeds>, fake: Option<&FakeStream>, logical: (f64, f64), fake_fresh: bool) -> Option<Picture> {
+    let layout = stage.confirmed();
+    let size = (p.source[2], p.source[3]);
+    let from_monitor = ember_layout::ExtCapture { node: feeds::MONITOR, x: p.source[0] as f32, y: p.source[1] as f32, width: logical.0 as f32, height: logical.1 as f32 };
+    let capture = match layout {
+        Some(l) => l.capture_of(&p.window)?,
+        None => from_monitor,
+    };
+    if let Some(f) = fake {
+        let e = f.img.extent;
+        let rect = feeds::rect_in(&capture, size, (e.width as f32, e.height as f32))?;
+        return Some(Picture { view: f.img.view, extent: e, rect, fresh: fake_fresh });
+    }
+    let monitor_px = layout.and_then(|l| l.monitor.as_ref()).map(|m| (m.width * m.scale, m.height * m.scale));
+    feeds?.source(&capture, size, monitor_px)
 }
 
 /// The dmabuf importer and the modifiers it accepts per pixel format.
-fn stream_importer(vkc: &VkContext, args: &Args) -> (Importer, HashMap<PixFmt, Vec<ModifierInfo>>) {
+fn stream_importer(vkc: &VkContext, args: &Args) -> (Importer, stream::Modifiers) {
     if !vkc.dmabuf_ok {
         log::warn!("[stream] the device lacks the dmabuf import extensions; the stream will fail");
     }
     let importer = Importer::new(vkc);
-    let mut mods = HashMap::new();
+    let mut mods = stream::Modifiers::new();
     for f in PixFmt::ALL {
-        mods.insert(f, importer.importable_modifiers(f.vk(), stream_start_size(args)));
+        mods.insert(f, importer.importable_modifiers(f.vk(), args.size));
     }
     (importer, mods)
-}
-
-fn start_stream(args: &Args, importer: Importer, mods: HashMap<PixFmt, Vec<ModifierInfo>>, node_id: u32) -> Result<StreamCtx> {
-    let capture = Capture::start(node_id, stream_start_size(args), mods, importer.opaque_fd_timeline_ok)?;
-    Ok(StreamCtx { importer, capture, cache: Cache::new(), copy: None, stats: ImportStats::default(), implicit_warned: false, logged_first: false })
 }
 
 /// The `--fake-bridge` stream: the test texture and its upload buffer.

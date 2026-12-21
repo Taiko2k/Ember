@@ -15,7 +15,7 @@
 //!
 //! Kernel choice (spikes/xr-dashboard `--filter-test`): Mitchell-Netravali (B = C = 1/3).
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use ash::vk;
 
 use super::device::VkContext;
@@ -56,6 +56,9 @@ impl Kernel {
 /// One window to resample.
 #[derive(Clone, Copy, Debug)]
 pub struct Job {
+    /// The image to read from; it must be in SHADER_READ_ONLY_OPTIMAL when `record` runs.
+    pub source: vk::ImageView,
+    pub source_extent: vk::Extent2D,
     /// Source rectangle in stream px (x, y, w, h); may be fractional.
     pub rect: [f32; 4],
     /// Content size in output px (without the border).
@@ -92,12 +95,29 @@ pub struct Downsampler {
     layout: vk::PipelineLayout,
     set_layout: vk::DescriptorSetLayout,
     pool: vk::DescriptorPool,
-    /// [0]: the stream copy, [1]: the intermediate.
-    sets: [vk::DescriptorSet; 2],
+    /// [0]: the intermediate, then one per job: its source.
+    sets: Vec<vk::DescriptorSet>,
     sampler: vk::Sampler,
     tmp: Option<GpuImage>,
-    src_extent: vk::Extent2D,
-    has_src: bool,
+}
+
+unsafe fn alloc_sets(d: &ash::Device, layout: vk::DescriptorSetLayout, n: usize) -> Result<(vk::DescriptorPool, Vec<vk::DescriptorSet>)> {
+    unsafe {
+        let pool = d.create_descriptor_pool(
+            &vk::DescriptorPoolCreateInfo::default()
+                .max_sets(n as u32)
+                .pool_sizes(&[vk::DescriptorPoolSize { ty: vk::DescriptorType::COMBINED_IMAGE_SAMPLER, descriptor_count: n as u32 }]),
+            None,
+        )?;
+        let layouts = vec![layout; n];
+        match d.allocate_descriptor_sets(&vk::DescriptorSetAllocateInfo::default().descriptor_pool(pool).set_layouts(&layouts)) {
+            Ok(sets) => Ok((pool, sets)),
+            Err(e) => {
+                d.destroy_descriptor_pool(pool, None);
+                Err(e.into())
+            }
+        }
+    }
 }
 
 impl Downsampler {
@@ -111,14 +131,7 @@ impl Downsampler {
                 .descriptor_count(1)
                 .stage_flags(vk::ShaderStageFlags::FRAGMENT)];
             let set_layout = d.create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings), None)?;
-            let pool = d.create_descriptor_pool(
-                &vk::DescriptorPoolCreateInfo::default()
-                    .max_sets(2)
-                    .pool_sizes(&[vk::DescriptorPoolSize { ty: vk::DescriptorType::COMBINED_IMAGE_SAMPLER, descriptor_count: 2 }]),
-                None,
-            )?;
-            let sl = [set_layout, set_layout];
-            let sets = d.allocate_descriptor_sets(&vk::DescriptorSetAllocateInfo::default().descriptor_pool(pool).set_layouts(&sl))?;
+            let (pool, sets) = alloc_sets(d, set_layout, 9)?;
             // texelFetch ignores the sampler, but a combined image sampler needs one.
             let sampler = d.create_sampler(
                 &vk::SamplerCreateInfo::default()
@@ -142,11 +155,9 @@ impl Downsampler {
                 layout,
                 set_layout,
                 pool,
-                sets: [sets[0], sets[1]],
+                sets,
                 sampler,
                 tmp: None,
-                src_extent: vk::Extent2D::default(),
-                has_src: false,
             })
         }
     }
@@ -217,28 +228,28 @@ impl Downsampler {
         };
     }
 
-    /// The stream copy to read from; it must be in SHADER_READ_ONLY_OPTIMAL when `record` runs.
-    /// Call only while no recorded work using the old source is pending.
-    pub fn set_source(&mut self, view: vk::ImageView, extent: vk::Extent2D) {
-        self.write_set(self.sets[0], view);
-        self.src_extent = extent;
-        self.has_src = true;
-    }
-
     fn rows_for(rect: [f32; 4], src_h: u32) -> (i32, u32) {
         let base = (rect[1].floor() as i32).clamp(0, src_h as i32 - 1);
         let end = ((rect[1] + rect[3]).ceil() as i32).clamp(base + 1, src_h as i32);
         (base, (end - base) as u32)
     }
 
-    /// Makes sure the intermediate image can hold every job. Call before recording, while
-    /// nothing that uses the intermediate is in flight.
+    /// Points at the jobs' sources and makes sure the intermediate image can hold every job.
+    /// Call before recording the same jobs, while nothing recorded earlier is in flight.
     pub fn prepare(&mut self, vkc: &VkContext, jobs: &[Job]) -> Result<()> {
-        if !self.has_src {
-            bail!("downsampler has no source");
+        if self.sets.len() < jobs.len() + 1 {
+            let (pool, sets) = unsafe { alloc_sets(&self.device, self.set_layout, (jobs.len() + 1).next_power_of_two())? };
+            unsafe { self.device.destroy_descriptor_pool(std::mem::replace(&mut self.pool, pool), None) };
+            self.sets = sets;
+            if let Some(t) = &self.tmp {
+                self.write_set(self.sets[0], t.view);
+            }
+        }
+        for (j, set) in jobs.iter().zip(&self.sets[1..]) {
+            self.write_set(*set, j.source);
         }
         let need_w = jobs.iter().map(|j| j.out.0).max().unwrap_or(1).max(1);
-        let need_h = jobs.iter().map(|j| Self::rows_for(j.rect, self.src_extent.height).1).max().unwrap_or(1).max(1);
+        let need_h = jobs.iter().map(|j| Self::rows_for(j.rect, j.source_extent.height).1).max().unwrap_or(1).max(1);
         let fits = self.tmp.as_ref().is_some_and(|t| t.extent.width >= need_w && t.extent.height >= need_h);
         if !fits {
             let (w, h) = match &self.tmp {
@@ -251,7 +262,7 @@ impl Downsampler {
             let ext = vk::Extent2D { width: w.next_multiple_of(64), height: h.next_multiple_of(64) };
             let t = GpuImage::new(vkc, TMP_FORMAT, ext, vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::SAMPLED)?;
             log::info!("[filter] intermediate {}x{} RGBA16F ({:.0} MB)", ext.width, ext.height, ext.width as f64 * ext.height as f64 * 8.0 / 1e6);
-            self.write_set(self.sets[1], t.view);
+            self.write_set(self.sets[0], t.view);
             self.tmp = Some(t);
         }
         Ok(())
@@ -263,13 +274,13 @@ impl Downsampler {
         let d = &self.device;
         let tmp = self.tmp.as_ref().expect("prepare() first");
         let range = range(vk::ImageAspectFlags::COLOR, 1);
-        for j in jobs {
-            let (base, rows) = Self::rows_for(j.rect, self.src_extent.height);
+        for (j, source) in jobs.iter().zip(&self.sets[1..]) {
+            let (base, rows) = Self::rows_for(j.rect, j.source_extent.height);
             let push = Push {
                 rect: j.rect,
                 outp: [j.out.0 as f32, j.out.1 as f32, j.border as f32, j.radius],
                 misc: [base as f32, j.phase.0, j.phase.1, j.alpha],
-                lim: [j.kernel as i32, self.src_extent.width as i32, self.src_extent.height as i32, rows as i32],
+                lim: [j.kernel as i32, j.source_extent.width as i32, j.source_extent.height as i32, rows as i32],
             };
             let bytes = unsafe { std::slice::from_raw_parts(&push as *const _ as *const u8, size_of::<Push>()) };
             unsafe {
@@ -292,7 +303,7 @@ impl Downsampler {
                     .store_op(vk::AttachmentStoreOp::STORE)];
                 d.cmd_begin_rendering(cmd, &vk::RenderingInfo::default().render_area(area).layer_count(1).color_attachments(&att));
                 d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, self.h_pipe);
-                d.cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::GRAPHICS, self.layout, 0, &[self.sets[0]], &[]);
+                d.cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::GRAPHICS, self.layout, 0, &[*source], &[]);
                 d.cmd_set_viewport(cmd, 0, &[vk::Viewport { x: 0.0, y: 0.0, width: j.out.0 as f32, height: rows as f32, min_depth: 0.0, max_depth: 1.0 }]);
                 d.cmd_set_scissor(cmd, 0, &[area]);
                 d.cmd_push_constants(cmd, self.layout, vk::ShaderStageFlags::FRAGMENT, 0, bytes);
@@ -339,7 +350,7 @@ impl Downsampler {
                     .clear_value(vk::ClearValue { color: vk::ClearColorValue { float32: [0.0; 4] } })];
                 d.cmd_begin_rendering(cmd, &vk::RenderingInfo::default().render_area(full).layer_count(1).color_attachments(&att));
                 d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, self.v_pipe);
-                d.cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::GRAPHICS, self.layout, 0, &[self.sets[1]], &[]);
+                d.cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::GRAPHICS, self.layout, 0, &[self.sets[0]], &[]);
                 d.cmd_set_viewport(cmd, 0, &[vk::Viewport { x: 0.0, y: 0.0, width: j.target_extent.width as f32, height: j.target_extent.height as f32, min_depth: 0.0, max_depth: 1.0 }]);
                 d.cmd_set_scissor(cmd, 0, &[used]);
                 d.cmd_push_constants(cmd, self.layout, vk::ShaderStageFlags::FRAGMENT, 0, bytes);

@@ -25,6 +25,7 @@ ember-host [options]
   --filter KERNEL  --oversample X (1.25)  --corner-radius PX (8)
   --env-dir DIR          laid out like crates/ember-env (shaders/, env-params.toml), watched
   --shader-dir DIR       host shader overrides, watched (default: the crate's shaders/ if present)
+  --headless-bridge      --headless with the GNOME extension and its window streams (for tests in a private GNOME)
   --fake-bridge          no GNOME: canned app list, emulated tiling, a test texture as the stream
   --theme FILE           ember-ui theme TOML, watched (default: ember-ui's Ember Float)
   --module NAME=PATH     load a wasm module (repeatable); default: the dashboard module
@@ -65,6 +66,7 @@ pub struct Args {
     pub runtime: crate::runtime::select::Request,
     pub direct: bool,
     pub headless: bool,
+    pub headless_bridge: bool,
     pub no_stream: bool,
     pub show: Option<String>,
     pub size: (u32, u32),
@@ -155,6 +157,7 @@ pub fn parse() -> Result<Args> {
         runtime: crate::runtime::select::Request::Auto,
         direct,
         headless: false,
+        headless_bridge: false,
         no_stream: false,
         show: None,
         // FEATURES 1.5: the GNOME scale is applied to this physical stream size.
@@ -215,6 +218,10 @@ pub fn parse() -> Result<Args> {
             "--runtime" => runtime = val("auto|openxr|openvr")?,
             "--direct" => {}
             "--headless" => a.headless = true,
+            "--headless-bridge" => {
+                a.headless = true;
+                a.headless_bridge = true;
+            }
             "--no-stream" => a.no_stream = true,
             "--show" => a.show = Some(val("APP_ID")?),
             "--size" => {

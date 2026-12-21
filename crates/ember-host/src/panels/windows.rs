@@ -1,5 +1,5 @@
-//! Desktop windows from the dashboard stream: one footprint-sized quad per window panel (PLAN
-//! 6.5), cut out of the stream at the panel's source rect, with hysteresis, a 2 px transparent
+//! Desktop windows from their streams: one footprint-sized quad per window panel (PLAN
+//! 6.5), drawn from the picture [`crate::capture::feeds`] has of it, with hysteresis, a 2 px transparent
 //! border, rounded corners, and the occluder rects for the lasers layer. Where each quad goes
 //! comes from [`super::placement`] (the dashboard module's placement).
 
@@ -11,6 +11,7 @@ use glam::{Mat4, Vec3, Vec4};
 
 use super::placeholder::{IconSlot, PlaceholderIcons};
 use super::placement::WinPanel;
+use crate::capture::feeds::Picture;
 use crate::gfx::device::VkContext;
 use crate::gfx::filter::{self, Job, Kernel};
 use crate::xr::layers::Layer;
@@ -55,22 +56,33 @@ pub struct Windows {
     pub icon_time: f64,
 }
 
+/// The size to allocate: rounded up, so interactive resizes don't recreate every frame.
+fn roomy(need: vk::Extent2D) -> vk::Extent2D {
+    vk::Extent2D { width: need.width.next_multiple_of(128), height: need.height.next_multiple_of(128) }
+}
+
+/// Large enough, and not wastefully large. Compared with what would be allocated instead: a
+/// small menu needs far less than the smallest allocation.
+fn fits(cap: vk::Extent2D, need: vk::Extent2D) -> bool {
+    let area = |e: vk::Extent2D| e.width as u64 * e.height as u64;
+    cap.width >= need.width && cap.height >= need.height && area(cap) <= 3 * area(roomy(need))
+}
+
 impl Windows {
     pub fn new(format: vk::Format, kernel: Kernel, oversample: f32) -> Self {
         Self { surfaces: HashMap::new(), footprint: filter::Footprint { oversample, hysteresis: FOOTPRINT_HYSTERESIS, scale: None }, kernel, format, alpha: HashMap::new(), icons: PlaceholderIcons::default(), icon_slots: Vec::new(), icon_time: 0.0 }
     }
 
     /// Matches the surfaces to the panels (by key), (re)creates swapchains, and returns the
-    /// filter jobs for the surfaces to redraw (their images are acquired). `stream`: the
-    /// stream copy's extent; `logical`: the monitor's logical size.
+    /// filter jobs for the surfaces to redraw (their images are acquired). `source`: the
+    /// current picture of a panel, if there is one.
     #[allow(clippy::too_many_arguments)]
     pub fn sync(
         &mut self,
         f: &Factory,
         vkc: &VkContext,
         panels: &[WinPanel],
-        logical: (f64, f64),
-        stream: vk::Extent2D,
+        source: &dyn Fn(&WinPanel) -> Option<Picture>,
         force_dirty: bool,
         draw: bool,
     ) -> Result<(Vec<Job>, Vec<String>)> {
@@ -83,28 +95,18 @@ impl Windows {
             .filter(|key| !panels.iter().any(|p| &p.key == *key))
             .cloned()
             .collect();
-        let (sx, sy) = (stream.width as f64 / logical.0, stream.height as f64 / logical.1);
-        let (sw, sh) = (stream.width as f64, stream.height as f64);
         for p in panels {
-            let [x, y, w, h] = p.source;
-            let x0 = (x * sx).clamp(0.0, sw);
-            let y0 = (y * sy).clamp(0.0, sh);
-            let x1 = ((x + w) * sx).clamp(0.0, sw);
-            let y1 = ((y + h) * sy).clamp(0.0, sh);
-            if x1 - x0 < 1.0 || y1 - y0 < 1.0 {
+            let Some(src) = source(p) else {
                 if let Some(s) = self.surfaces.get_mut(&p.key) {
                     s.ready = false;
                     s.dirty = true;
                 }
                 continue;
-            }
-            let rect_src = [x0 as f32, y0 as f32, (x1 - x0) as f32, (y1 - y0) as f32];
-            let out = (((x1 - x0) * scale as f64).round().max(4.0) as u32, ((y1 - y0) * scale as f64).round().max(4.0) as u32);
-            let need = vk::Extent2D { width: out.0 + 2 * WIN_BORDER, height: out.1 + 2 * WIN_BORDER };
-            let fits = |s: &WinSurface| {
-                s.cap.width >= need.width && s.cap.height >= need.height
-                    && (s.cap.width as u64 * s.cap.height as u64) <= 3 * (need.width as u64 * need.height as u64)
             };
+            let rect_src = src.rect;
+            let out = ((rect_src[2] * scale).round().max(4.0) as u32, (rect_src[3] * scale).round().max(4.0) as u32);
+            let need = vk::Extent2D { width: out.0 + 2 * WIN_BORDER, height: out.1 + 2 * WIN_BORDER };
+            let fits = |s: &WinSurface| fits(s.cap, need);
             if !self.surfaces.contains_key(&p.key)
                 && let Some(index) = gone.iter().position(|key| fits(&self.surfaces[key]))
             {
@@ -115,8 +117,7 @@ impl Windows {
             }
             let recreate = !self.surfaces.get(&p.key).is_some_and(fits);
             if recreate {
-                // Round up so interactive resizes don't recreate every frame.
-                let cap = vk::Extent2D { width: need.width.next_multiple_of(128), height: need.height.next_multiple_of(128) };
+                let cap = roomy(need);
                 let chain = Chain::new(f, vkc, self.format, cap, 1, true)?;
                 log::info!(
                     "[windows] {}: swapchain {}x{} for {}x{} content (+{WIN_BORDER} px border) from {:.0}x{:.0} stream px",
@@ -135,7 +136,7 @@ impl Windows {
             }
             let s = self.surfaces.get_mut(&p.key).unwrap();
             let alpha = self.alpha.get(&p.key).copied().unwrap_or(1.0);
-            if s.out != out || s.rect_src != rect_src || force_dirty || s.alpha != alpha {
+            if s.out != out || s.rect_src != rect_src || force_dirty || src.fresh || s.alpha != alpha {
                 s.dirty = true;
             }
             s.alpha = alpha;
@@ -145,10 +146,12 @@ impl Windows {
                 s.chain.acquire()?;
                 let radius_px = if p.mpp() > 0.0 { p.radius_m / p.mpp() } else { 0.0 } as f64;
                 jobs.push(Job {
+                    source: src.view,
+                    source_extent: src.extent,
                     rect: rect_src,
                     out,
                     border: WIN_BORDER,
-                    radius: (radius_px * sx * scale as f64) as f32,
+                    radius: (radius_px * rect_src[2] as f64 / p.source[2].max(1.0) * scale as f64) as f32,
                     kernel: self.kernel,
                     phase: (0.0, 0.0),
                     alpha: s.alpha.max(0.0),
@@ -243,4 +246,20 @@ pub(super) fn family_of(p: &WinPanel) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (p.popup_of.as_deref().unwrap_or(&p.window), p.instance as u8).hash(&mut h);
     h.finish() | 1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_allocation_always_fits() {
+        // Even for a tiny menu; else it is made anew every frame and never drawn.
+        for (width, height) in [(5, 5), (42, 59), (128, 128), (816, 455), (3000, 20)] {
+            let need = vk::Extent2D { width, height };
+            assert!(fits(roomy(need), need), "{width}x{height}");
+        }
+        let small = vk::Extent2D { width: 100, height: 100 };
+        assert!(!fits(vk::Extent2D { width: 1024, height: 640 }, small));
+    }
 }

@@ -1,9 +1,11 @@
 //! PipeWire consumer on its own thread (DMA-BUF only), adapted from spikes/pw-dmabuf.
 //!
 //! Negotiation: EnumFormat pods per pixel format with the
-//! importable modifiers (MANDATORY|DONT_FIXATE) at a fixed size (= the virtual monitor size);
+//! importable modifiers (MANDATORY|DONT_FIXATE), at a fixed size for the virtual monitor (it
+//! becomes the monitor's size) and at any size for a window (Mutter picks a buffer that fits
+//! every size the window can take, and says with VideoCrop which part the window fills);
 //! Mutter fixates and emits Format twice (ignore the unfixated one); we answer with Buffers
-//! (explicit sync preferred) and Meta (Header, VideoDamage, SyncTimeline).
+//! (explicit sync preferred) and Meta (Header, VideoCrop, VideoDamage, SyncTimeline).
 //!
 //! Threading (new): the PipeWire loop runs on this thread; Vulkan stays on the frame thread.
 //! `process` drains the queue, requeues empties at once and puts the newest real frame into a
@@ -18,7 +20,7 @@
 
 use std::collections::HashMap;
 use std::io::Cursor;
-use std::os::fd::RawFd;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, mpsc};
 use std::time::{Duration, Instant};
@@ -63,7 +65,7 @@ fn prop(key: u32, value: Value) -> Property {
 }
 
 /// EnumFormat pod. `modifiers = Some(..)` => DMA-BUF offer, `None` => shm offer.
-fn enum_format(fmt: PixFmt, size: (u32, u32), modifiers: Option<&[ModifierInfo]>) -> Vec<u8> {
+fn enum_format(fmt: PixFmt, size: Option<(u32, u32)>, modifiers: Option<&[ModifierInfo]>) -> Vec<u8> {
     let mut props = vec![
         prop(FormatProperties::MediaType.as_raw(), Value::Id(spa::utils::Id(MediaType::Video.as_raw()))),
         prop(
@@ -90,7 +92,17 @@ fn enum_format(fmt: PixFmt, size: (u32, u32), modifiers: Option<&[ModifierInfo]>
     }
     props.push(prop(
         FormatProperties::VideoSize.as_raw(),
-        Value::Rectangle(Rectangle { width: size.0, height: size.1 }),
+        match size {
+            Some((width, height)) => Value::Rectangle(Rectangle { width, height }),
+            None => Value::Choice(ChoiceValue::Rectangle(Choice(
+                ChoiceFlags::empty(),
+                ChoiceEnum::Range {
+                    default: Rectangle { width: 3840, height: 2160 },
+                    min: Rectangle { width: 1, height: 1 },
+                    max: Rectangle { width: MAX_WINDOW_BUFFER, height: MAX_WINDOW_BUFFER },
+                },
+            ))),
+        },
     ));
     props.push(prop(
         FormatProperties::VideoFramerate.as_raw(),
@@ -122,6 +134,12 @@ fn enum_format(fmt: PixFmt, size: (u32, u32), modifiers: Option<&[ModifierInfo]>
     })
 }
 
+/// Largest buffer side accepted for a window stream (px).
+const MAX_WINDOW_BUFFER: u32 = 8192;
+/// Buffers per stream. Mutter allocates the maximum it is offered, and they are most of a
+/// stream's memory: one waits in the mailbox, one is being copied, one is Mutter's to draw.
+const BUFFERS: i32 = 3;
+
 fn max_fps() -> u32 {
     MAX_FPS.load(Ordering::Relaxed)
 }
@@ -145,7 +163,7 @@ fn buffers_param(dmabuf: bool, size: (u32, u32), explicit_sync: bool) -> Vec<u8>
             spa_sys::SPA_PARAM_BUFFERS_buffers,
             Value::Choice(ChoiceValue::Int(Choice(
                 ChoiceFlags::empty(),
-                ChoiceEnum::Range { default: 4, min: 2, max: 16 },
+                ChoiceEnum::Range { default: BUFFERS, min: 2, max: BUFFERS },
             ))),
         ),
         prop(spa_sys::SPA_PARAM_BUFFERS_dataType, flags_int(data_type)),
@@ -202,7 +220,8 @@ pub struct ExplicitSync {
 /// A dequeued buffer with fresh content, handed to the frame thread.
 #[derive(Debug)]
 pub struct Frame {
-    pub received_us: u64,
+    /// The part of the buffer that holds the picture: x, y, width, height.
+    pub crop: [u32; 4],
     /// The `pw_buffer` pointer (as usize so it can cross threads).
     pub pwb: usize,
     /// Unique per PipeWire buffer allocation; the import cache key.
@@ -210,7 +229,13 @@ pub struct Frame {
     pub neg: Negotiated,
     pub planes: Vec<DmaBufPlane>,
     pub sync: Option<ExplicitSync>,
+    /// Keeps the fds in `planes` and `sync` open.
+    _fds: Fds,
 }
+
+/// Our own duplicates of a buffer's fds, one per `spa_data` (`None` for memory without one).
+/// PipeWire may close its fds shortly before it says that the buffer is gone.
+type Fds = Arc<Vec<Option<OwnedFd>>>;
 
 /// Frame thread -> PipeWire thread.
 enum Cmd {
@@ -264,10 +289,12 @@ pub struct Capture {
 }
 
 impl Capture {
+    /// `size`: the virtual monitor's size, or `None` for a window (does not wait for the
+    /// connection then; failures arrive as [`Event::StreamError`]).
     pub fn start(
         node_id: u32,
-        size: (u32, u32),
-        modifiers: HashMap<PixFmt, Vec<ModifierInfo>>,
+        size: Option<(u32, u32)>,
+        modifiers: Arc<Modifiers>,
         explicit_sync_ok: bool,
     ) -> Result<Self> {
         let shared = Arc::new(Shared {
@@ -291,11 +318,12 @@ impl Capture {
                 let _ = ev_tx.send(Event::StreamError(format!("{e:#}")));
             }
         })?;
-        // Wait until the stream is connected (or failed).
-        match ready_rx.recv() {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => anyhow::bail!("PipeWire connect failed: {e}"),
-            Err(_) => anyhow::bail!("PipeWire thread died during setup"),
+        if size.is_some() {
+            match ready_rx.recv() {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => anyhow::bail!("PipeWire connect failed: {e}"),
+                Err(_) => anyhow::bail!("PipeWire thread died during setup"),
+            }
         }
         Ok(Self { shared, events: ev_rx, cmd: cmd_tx, thread: Some(thread) })
     }
@@ -314,6 +342,13 @@ impl Capture {
             let _ = t.join();
         }
     }
+
+    /// Stops without waiting for the thread, so the frame loop doesn't stall.
+    pub fn stop_later(&mut self) {
+        if self.thread.take().is_some() {
+            let _ = self.cmd.send(Cmd::Quit);
+        }
+    }
 }
 
 impl Drop for Capture {
@@ -322,9 +357,12 @@ impl Drop for Capture {
     }
 }
 
+pub type Modifiers = HashMap<PixFmt, Vec<ModifierInfo>>;
+
 struct LoopState {
-    modifiers: HashMap<PixFmt, Vec<ModifierInfo>>,
-    size: (u32, u32),
+    fds: HashMap<usize, Fds>,
+    modifiers: Arc<Modifiers>,
+    size: Option<(u32, u32)>,
     explicit_sync_ok: bool,
     format: Option<Negotiated>,
     resize_job: u64,
@@ -340,10 +378,11 @@ fn as_pods(bufs: &[Vec<u8>]) -> Vec<&Pod> {
     bufs.iter().map(|b| Pod::from_bytes(b).expect("pod")).collect()
 }
 
-fn format_offers(modifiers: &HashMap<PixFmt, Vec<ModifierInfo>>, size: (u32, u32)) -> Vec<Vec<u8>> {
+fn format_offers(modifiers: &Modifiers, size: Option<(u32, u32)>) -> Vec<Vec<u8>> {
+    let need = size.unwrap_or((MAX_WINDOW_BUFFER, MAX_WINDOW_BUFFER));
     PixFmt::ALL.into_iter().filter_map(|fmt| {
         let compatible: Vec<_> = modifiers.get(&fmt)?.iter().copied()
-            .filter(|m| m.max_extent.0 >= size.0 && m.max_extent.1 >= size.1)
+            .filter(|m| m.max_extent.0 >= need.0 && m.max_extent.1 >= need.1)
             .collect();
         (!compatible.is_empty()).then(|| enum_format(fmt, size, Some(&compatible)))
     }).collect()
@@ -352,8 +391,8 @@ fn format_offers(modifiers: &HashMap<PixFmt, Vec<ModifierInfo>>, size: (u32, u32
 #[allow(clippy::too_many_arguments)]
 fn run(
     node_id: u32,
-    size: (u32, u32),
-    modifiers: HashMap<PixFmt, Vec<ModifierInfo>>,
+    size: Option<(u32, u32)>,
+    modifiers: Arc<Modifiers>,
     explicit_sync_ok: bool,
     shared: Arc<Shared>,
     events: mpsc::Sender<Event>,
@@ -371,6 +410,7 @@ fn run(
         }
     };
     let state = std::rc::Rc::new(std::cell::RefCell::new(LoopState {
+        fds: HashMap::new(),
         modifiers,
         size,
         explicit_sync_ok,
@@ -432,17 +472,17 @@ fn run(
         }
         Cmd::Dashboard(DashboardUpdate::Resize { size, job }) => {
             let mut st = st_cmd.borrow_mut();
-            if st.size == size {
+            if st.size == Some(size) {
                 return;
             }
-            let offers = format_offers(&st.modifiers, size);
+            let offers = format_offers(&st.modifiers, Some(size));
             if offers.is_empty() {
                 activation_stage(job, "resize_unsupported");
                 log::warn!("no importable format for dashboard size {}x{}", size.0, size.1);
                 return;
             }
             let previous = st.size;
-            st.size = size;
+            st.size = Some(size);
             st.resize_job = job;
             st.resized_frame_job = 0;
             drop(st);
@@ -503,7 +543,7 @@ fn on_param_changed(stream: &pw::stream::Stream, state: &std::rc::Rc<std::cell::
         return;
     }
     let mut st = state.borrow_mut();
-    if (neg.width, neg.height) == st.size && st.resize_job != 0 {
+    if Some((neg.width, neg.height)) == st.size && st.resize_job != 0 {
         activation_stage(st.resize_job, "pipewire_format_fixed");
         st.resized_frame_job = std::mem::take(&mut st.resize_job);
     }
@@ -520,6 +560,7 @@ fn on_param_changed(stream: &pw::stream::Stream, state: &std::rc::Rc<std::cell::
     params.push(buffers_param(true, size, false));
     params.push(meta_param(spa_sys::SPA_META_Header, Value::Int(std::mem::size_of::<spa_sys::spa_meta_header>() as i32)));
     let region = std::mem::size_of::<spa_sys::spa_meta_region>() as i32;
+    params.push(meta_param(spa_sys::SPA_META_VideoCrop, Value::Int(region)));
     params.push(meta_param(
         spa_sys::SPA_META_VideoDamage,
         Value::Choice(ChoiceValue::Int(Choice(
@@ -543,11 +584,19 @@ fn on_add_buffer(state: &std::rc::Rc<std::cell::RefCell<LoopState>>, buf: *mut p
     let mut st = state.borrow_mut();
     let serial = st.next_serial;
     st.next_serial += 1;
+    let sb = unsafe { &*(*buf).buffer };
+    let datas = unsafe { std::slice::from_raw_parts(sb.datas, sb.n_datas as usize) };
+    let fds = datas.iter().map(|d| {
+        let fd = unsafe { libc::fcntl(RawFd::try_from(d.fd).unwrap_or(-1), libc::F_DUPFD_CLOEXEC, 0) };
+        (fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd) })
+    });
+    st.fds.insert(buf as usize, Arc::new(fds.collect()));
     st.shared.live.lock().unwrap().insert(buf as usize, serial);
 }
 
 fn on_remove_buffer(state: &std::rc::Rc<std::cell::RefCell<LoopState>>, buf: *mut pw_sys::pw_buffer) {
-    let st = state.borrow();
+    let mut st = state.borrow_mut();
+    st.fds.remove(&(buf as usize));
     let serial = st.shared.live.lock().unwrap().remove(&(buf as usize));
     {
         let mut mb = st.shared.mailbox.lock().unwrap();
@@ -578,7 +627,7 @@ fn on_process(stream: &pw::stream::Stream, state: &std::rc::Rc<std::cell::RefCel
         match unsafe { make_frame(&mut st, b) } {
             Some(frame) => {
                 let size = (frame.neg.width, frame.neg.height);
-                if size == st.size && st.resized_frame_job != 0 {
+                if Some(size) == st.size && st.resized_frame_job != 0 {
                     activation_stage(std::mem::take(&mut st.resized_frame_job), "pipewire_first_resized_buffer");
                 }
                 st.tile_frames.retain(|&job, (expected, ready)| {
@@ -642,29 +691,44 @@ unsafe fn make_frame(st: &mut LoopState, pwb: *mut pw_sys::pw_buffer) -> Option<
         return None;
     }
     let serial = *st.shared.live.lock().unwrap().get(&(pwb as usize))?;
-    let planes: Vec<DmaBufPlane> = datas
-        .iter()
-        .filter(|d| d.type_ == spa_sys::SPA_DATA_DmaBuf)
-        .map(|d| {
+    let fds = st.fds.get(&(pwb as usize))?.clone();
+    let of_type = |ty| {
+        datas.iter().zip(fds.iter()).filter(move |(d, _)| d.type_ == ty).map(|(d, fd)| Some((d, fd.as_ref()?.as_raw_fd())))
+    };
+    let planes: Vec<DmaBufPlane> = of_type(spa_sys::SPA_DATA_DmaBuf)
+        .map(|p| {
+            let (d, fd) = p?;
             let c = unsafe { &*d.chunk };
-            DmaBufPlane { fd: d.fd as RawFd, offset: c.offset, stride: c.stride as u32 }
+            Some(DmaBufPlane { fd, offset: c.offset, stride: c.stride as u32 })
         })
-        .collect();
-    let syncobjs: Vec<&spa_sys::spa_data> = datas.iter().filter(|d| d.type_ == spa_sys::SPA_DATA_SyncObj).collect();
+        .collect::<Option<_>>()?;
+    let syncobjs: Vec<RawFd> = of_type(spa_sys::SPA_DATA_SyncObj).map(|p| Some(p?.1)).collect::<Option<_>>()?;
     let sync = match (unsafe { find_meta(sb, spa_sys::SPA_META_SyncTimeline) }, syncobjs.as_slice()) {
-        (Some(m), [acq, rel]) => {
+        (Some(m), &[acquire_fd, release_fd]) => {
             let tl = unsafe { &*(m.data as *const spa_sys::spa_meta_sync_timeline) };
             Some(ExplicitSync {
-                acquire_fd: acq.fd as RawFd,
+                acquire_fd,
                 acquire_point: tl.acquire_point,
-                release_fd: rel.fd as RawFd,
+                release_fd,
                 release_point: tl.release_point,
                 timeline_meta: m.data as usize,
             })
         }
         _ => None,
     };
-    Some(Frame { received_us: crate::bridge::monotonic_us(), pwb: pwb as usize, serial, neg, planes, sync })
+    let crop = unsafe { find_meta(sb, spa_sys::SPA_META_VideoCrop) }
+        .map(|m| unsafe { &*(m.data as *const spa_sys::spa_meta_region) }.region)
+        .map(|r| (r.position.x.max(0) as u32, r.position.y.max(0) as u32, r.size.width, r.size.height));
+    let crop = clamp_crop(crop, (neg.width, neg.height));
+    Some(Frame { crop, pwb: pwb as usize, serial, neg, planes, sync, _fds: fds })
+}
+
+/// The picture inside a buffer of `size`; all of it without a (non-empty) crop.
+fn clamp_crop(crop: Option<(u32, u32, u32, u32)>, size: (u32, u32)) -> [u32; 4] {
+    match crop {
+        Some((x, y, w, h)) if w > 0 && h > 0 && x < size.0 && y < size.1 => [x, y, w.min(size.0 - x), h.min(size.1 - y)],
+        _ => [0, 0, size.0, size.1],
+    }
 }
 
 /// Promise to signal the release point (clears SPA_META_SYNC_TIMELINE_UNSCHEDULED_RELEASE).
@@ -685,3 +749,18 @@ fn data_type_name(t: u32) -> &'static str {
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::clamp_crop;
+
+    #[test]
+    fn a_crop_stays_inside_the_buffer_and_an_empty_one_means_everything() {
+        let buffer = (4608, 2592);
+        assert_eq!(clamp_crop(Some((0, 0, 3845, 2168)), buffer), [0, 0, 3845, 2168]);
+        assert_eq!(clamp_crop(Some((4000, 0, 3845, 9000)), buffer), [4000, 0, 608, 2592]);
+        assert_eq!(clamp_crop(Some((0, 0, 0, 0)), buffer), [0, 0, 4608, 2592]);
+        assert_eq!(clamp_crop(Some((5000, 0, 10, 10)), buffer), [0, 0, 4608, 2592]);
+        assert_eq!(clamp_crop(None, buffer), [0, 0, 4608, 2592]);
+    }
+}

@@ -6,7 +6,7 @@
 //!   `ember_layout::predict` for the layout the extension will report. Until the extension's layout
 //!   matches (or corrects it), the host places the windows from the predicted layout.
 //! * **Readiness.** Put each panel directly in its destination rectangle. Fade in
-//!   only once a matching, unobstructed capture is available.
+//!   only once there is a picture of the window at its size.
 
 use std::collections::HashMap;
 
@@ -74,10 +74,8 @@ pub struct StageOut {
 }
 
 pub struct FrameCtx<'a> {
-    /// Stream size in physical px, when there is a stream.
-    pub stream: Option<(u32, u32)>,
-    /// Receipt time of the stream copy, on the same monotonic clock as the bridge.
-    pub received_us: u64,
+    /// Whether there is a picture of the panel's window now.
+    pub captured: &'a dyn Fn(&WinPanel) -> bool,
     /// Whether the window's surface has an image yet.
     pub has_frame: &'a dyn Fn(&str) -> bool,
 }
@@ -214,26 +212,23 @@ impl Stage {
         None
     }
 
-    /// Whether the stream is at the monitor's size (not mid-renegotiation).
-    pub fn stream_ok(&self, stream: Option<(u32, u32)>) -> bool {
-        let (Some((w, h)), Some(m)) = (stream, self.confirmed.as_ref().and_then(|c| c.monitor.as_ref())) else { return true };
-        (w as f32 - m.width * m.scale).abs() <= SIZE_TOL_PX && (h as f32 - m.height * m.scale).abs() <= SIZE_TOL_PX
+    /// The extension's last layout.
+    pub fn confirmed(&self) -> Option<&ExtLayout> {
+        self.confirmed.as_ref()
     }
 
-    /// Use the current capture coordinates even while predicting a different slot.
-    /// Never animate through a neighbour or expose a speculative monitor crop.
+    /// Decides which windows can be seen. Input goes to the window's current place even while a
+    /// different slot is predicted.
     pub fn process(&mut self, dt: f32, panels: &mut [WinPanel], ctx: &FrameCtx) -> StageOut {
         let mut out = StageOut::default();
-        let stream_ok = self.stream_ok(ctx.stream);
         let held = self.preview.as_ref().map(|p| tile_key(&p.window));
         for p in panels.iter_mut() {
             let tile = p.instance == WindowInstance::Tile && p.popup_of.is_none();
             let preview = held.as_deref() == Some(&p.key);
-            let mut safe = stream_ok && !preview;
+            let mut safe = !preview;
             if let Some(layout) = &self.confirmed {
                 let owner = p.popup_of.as_ref().unwrap_or(&p.window);
-                safe &= !layout.blocked.contains(owner)
-                    && ctx.received_us >= layout.capture_after.get(owner).copied().unwrap_or(0);
+                safe &= !layout.blocked.contains(owner);
                 let actual = if p.popup_of.is_some() {
                     layout.popups.iter().find(|t| t.id == p.window).map(|t| t.rect())
                 } else {
@@ -258,6 +253,7 @@ impl Stage {
                     safe = false;
                 }
             }
+            safe &= (ctx.captured)(p);
             let alpha = if tile {
                 let level = self.vis.entry(p.key.clone()).or_default();
                 *level = if safe && !self.debug_hold && (ctx.has_frame)(&p.key) {
@@ -397,27 +393,26 @@ mod tests {
     }
 
     #[test]
-    fn a_stale_or_obstructed_crop_never_becomes_visible_on_a_timer() {
+    fn a_window_without_a_picture_never_becomes_visible_on_a_timer() {
         let mut stage = Stage::default();
         let mut l = layout(&["a"], 3);
-        l.capture_after.insert("a".into(), 200);
         let r = l.tiles[0].rect();
         let mut ps = vec![panel("a", [16.0, 16.0, r.w as f64, r.h as f64])];
-        let mut ctx = FrameCtx { stream: Some((3840, 2160)), received_us: 199, has_frame: &|_| true };
+        let without = FrameCtx { captured: &|_| false, has_frame: &|_| true };
+        let with = FrameCtx { captured: &|_| true, has_frame: &|_| true };
         stage.set_layout(1, l.clone(), 0.0);
-        assert_eq!(stage.process(2.0, &mut ps, &ctx).placeholders.len(), 1);
-        ctx.received_us = 201;
-        assert!(stage.process(0.01, &mut ps, &ctx).placeholders.is_empty());
+        assert_eq!(stage.process(2.0, &mut ps, &without).placeholders.len(), 1);
+        assert!(stage.process(0.01, &mut ps, &with).placeholders.is_empty());
         l.blocked.push("a".into());
         stage.set_layout(2, l, 0.1);
         for _ in 0..3 {
-            assert_eq!(stage.process(2.0, &mut ps, &ctx).alpha[&ps[0].key], 0.0);
+            assert_eq!(stage.process(2.0, &mut ps, &with).alpha[&ps[0].key], 0.0);
         }
         assert!(!ps[0].interactive);
     }
 
     #[test]
-    fn windows_wait_for_the_stream_and_their_size() {
+    fn windows_wait_for_their_picture_and_size() {
         let mut s = Stage::default();
         let l = layout(&["a"], 3);
         let rect = l.tiles[0].rect();
@@ -425,36 +420,36 @@ mod tests {
         let slot = [rect.x as f64, rect.y as f64, rect.w as f64, rect.h as f64];
         let frame = |_: &str| true;
         let mut ps = vec![panel("a", slot)];
-        // Stream still at the old size (mid-renegotiation): a placeholder.
-        let out = s.process(0.016, &mut ps, &FrameCtx { received_us: 0, stream: Some((1000, 1000)), has_frame: &frame });
+        // Its stream has not started yet: a placeholder.
+        let out = s.process(0.016, &mut ps, &FrameCtx { captured: &|_| false, has_frame: &frame });
         assert_eq!(out.placeholders.len(), 1);
         assert!(!ps[0].interactive);
-        // Stream at the monitor's size: ready, fading in.
+        // The picture is there: ready, fading in.
         ps[0].interactive = true;
-        let out = s.process(0.016, &mut ps, &FrameCtx { received_us: 0, stream: Some((3840, 2160)), has_frame: &frame });
+        let out = s.process(0.016, &mut ps, &FrameCtx { captured: &|_| true, has_frame: &frame });
         assert!(out.placeholders.is_empty());
         assert!(out.alpha[&ps[0].key] > 0.0 && out.alpha[&ps[0].key] < 1.0);
-        // A slot that no window of the stream matches (predicted size): placeholder.
+        // A slot of another size than the window (predicted): placeholder.
         let mut ps = vec![panel("a", [0.0, 0.0, slot[2] / 2.0, slot[3]])];
-        let out = s.process(0.016, &mut ps, &FrameCtx { received_us: 0, stream: Some((3840, 2160)), has_frame: &frame });
+        let out = s.process(0.016, &mut ps, &FrameCtx { captured: &|_| true, has_frame: &frame });
         assert_eq!(out.placeholders.len(), 1);
         // No frame yet: placeholder as well.
         let mut ps = vec![panel("a", slot)];
         let none = |_: &str| false;
-        let out = s.process(0.016, &mut ps, &FrameCtx { received_us: 0, stream: Some((3840, 2160)), has_frame: &none });
+        let out = s.process(0.016, &mut ps, &FrameCtx { captured: &|_| true, has_frame: &none });
         assert_eq!(out.placeholders.len(), 1);
     }
 
     #[test]
-    fn ready_windows_are_cropped_where_the_stream_holds_them() {
+    fn input_goes_to_where_the_window_really_is() {
         let mut s = Stage::default();
         let l = layout(&["a"], 3);
         let r = l.tiles[0].rect();
         s.set_layout(1, l, 0.0);
-        // The slot is somewhere else (predicted), same size: ready, cropped from the real rect.
+        // The slot is somewhere else (predicted), same size: ready, at the real rect.
         let mut ps = vec![panel("a", [500.0, 40.0, r.w as f64, r.h as f64])];
         let frame = |_: &str| true;
-        s.process(0.016, &mut ps, &FrameCtx { received_us: 0, stream: Some((3840, 2160)), has_frame: &frame });
+        s.process(0.016, &mut ps, &FrameCtx { captured: &|_| true, has_frame: &frame });
         assert_eq!(ps[0].source, [r.x as f64, r.y as f64, r.w as f64, r.h as f64]);
     }
 
@@ -473,7 +468,7 @@ mod tests {
         let main = preview.tiles[0].rect();
         let mut panels = [panel("a", [main.x as f64, main.y as f64, main.w as f64, main.h as f64])];
         let slot = panels[0].size;
-        let ctx = FrameCtx { stream: Some((3840, 2160)), received_us: 0, has_frame: &|_| true };
+        let ctx = FrameCtx { captured: &|_| true, has_frame: &|_| true };
         let out = s.process(0.1, &mut panels, &ctx);
         assert!(out.placeholders.is_empty());
         assert!(panels[0].size.0 <= slot.0 && panels[0].size.1 <= slot.1);

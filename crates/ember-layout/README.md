@@ -11,7 +11,7 @@ Units: metres in stage space (x right, y up, -z forward); window rectangles are 
 
 | Concern | Who | Where |
 |---|---|---|
-| Packing full-size tiles and pins into capture rows on the virtual monitor | **Extension** | consumed as-is through `ExtLayout` |
+| One stream per window, and an x range (`CELL`) of its own for each window's positions | **Extension** | consumed as-is through `ExtLayout` (`ExtCapture`) |
 | Window mode caps (Single keeps newest, Split keeps first + newest), evicting tiles | Extension | `WindowMode`/`ModeSwitcher` only send and mirror the value |
 | Custom sizes (kept until hide), clamping to `limits`, undoing maximize/fullscreen, pending launch joins, which new windows join | Extension | VR mirrors them in `DashboardState` for prediction only |
 | Popup list and (maybe null) parent | Extension | VR resolves null/unknown parents (`resolve_popup_parent`) |
@@ -32,7 +32,7 @@ Units: metres in stage space (x right, y up, -z forward); window rectangles are 
 let mut st = LayoutState::new(Anchor::at_open(head_pos, Anchor::yaw_of(head_rot), 1.2));
 // each LayoutChanged (or every frame with the latest one):
 let placement = st.update(&ext_layout, &wrists);          // reconciles state, returns panels
-for p in &placement.panels { /* draw p.pose, p.size, crop p.source from the stream */ }
+for p in &placement.panels { /* draw p.pose, p.size, find p.window's stream with ExtLayout::capture_of */ }
 if let Some((id, hit)) = placement.hit_test(&Ray::new(hand, dir)) {
     // hit.px -> PointerMotion(x, y); hit.local -> resize_hit / pick_button
 }
@@ -70,9 +70,8 @@ let cmds = st.dashboard.apply(DashEvent::ToggleOverlay);   // -> Command (D-Bus 
 3. Unlock and mover button vertical offset below the bottom edge is not given; assumed 18 mm like the dock buttons.
 4. Close button "4 mm in from the right edge": taken as the button centre.
 5. Send-back button clearance (4 mm) and the watch-plane convention (outer side = -x on the left wrist) are assumed.
-6. Whether the "stream scaled down while renegotiating" case needs VR compensation: not handled; VR trusts the reported
-   rects (they are in the same space as the crop).
-7. Tile `pinned` entry rects (shelf) are used for docked/detached crops; for `tile: true` they are assumed identical in size
+6. Picture and layout can disagree for a frame just after a resize; the host then stretches the picture slightly.
+7. Tile `pinned` entry rects (shelf) are used for docked/detached windows; for `tile: true` they are assumed identical in size
    to the tile.
 8. Docked window that is also a tile: Hide/HideAll move it to the shelf (not the desktop), per DBUS `HideAll`. Launcher
    `ActivateItem` on such a window is ambiguous in the docs.

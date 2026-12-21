@@ -1,13 +1,12 @@
 //! Predicted layouts (FEATURES 2.25): what the extension will report after a VR-side request,
 //! worked out locally so the slots move at once. The tiling rules mirror the extension's
-//! (DBUS.md, FEATURES 2.5-2.12): every tile defaults to the single-window size. The capture
-//! packs tiles onto additional rows when the stream width limit is reached. The real layout
+//! (DBUS.md, FEATURES 2.5-2.12): every tile defaults to the single-window size. The real layout
 //! confirms or corrects the prediction for app-specific details such as resize limits.
 //!
 //! Pure: no I/O, no clock.
 
 use crate::Rect;
-use crate::ext::{ExtLayout, ExtLimits, ExtPinned, ExtTile, PinMode};
+use crate::ext::{CELL, ExtLayout, ExtLimits, ExtPinned, ExtTile, PinMode};
 
 /// Logical px between tiles and around the edge (FEATURES 2.9).
 pub const TILE_GAP: f32 = 16.0;
@@ -50,7 +49,8 @@ pub fn default_tile(base: [f32; 2], gap: f32) -> (f32, f32) {
     (base[0].floor() - 2.0 * gap, base[1].floor() - 2.0 * gap)
 }
 
-/// Full-size capture rectangles and their total bounds in logical px.
+/// Windows side by side in rows, and their total bounds in logical px: the test picture of
+/// `--fake-bridge` (the extension lays windows on top of each other).
 pub fn pack_tiles(sizes: &[(f32, f32)], gap: f32, max_width: f32, default_height: f32) -> (Vec<Rect>, f32, f32) {
     let (mut x, mut y) = (gap, gap);
     let mut row_height = default_height;
@@ -70,7 +70,7 @@ pub fn pack_tiles(sizes: &[(f32, f32)], gap: f32, max_width: f32, default_height
     (rects, width, y + row_height + gap)
 }
 
-/// Align capture dimensions for the common GNOME scales, including 250%.
+/// Align monitor dimensions for the common GNOME scales, including 250%.
 pub fn capture_dimension(pixels: f32) -> f32 {
     [60.0, 10.0, 2.0].into_iter()
         .map(|step| step * (pixels / step).ceil())
@@ -78,32 +78,21 @@ pub fn capture_dimension(pixels: f32) -> f32 {
         .unwrap_or(DASH_MAX_PX)
 }
 
-/// The capture size the extension starts with (physical px): room for two full-size windows side
-/// by side. It only grows from there, because every change makes GNOME reconfigure all monitors.
-pub fn reserved_capture((width, height): (u32, u32)) -> (u32, u32) {
-    (capture_dimension(2.0 * width as f32) as u32, capture_dimension(height as f32) as u32)
-}
-
-/// The layout the extension reports once `layout`'s tiles are replaced by `slots`.
+/// The layout the extension reports once `layout`'s tiles are replaced by `slots`. The monitor's
+/// size doesn't depend on the windows; the positions only keep them apart until the real layout.
 fn retile(layout: &ExtLayout, base: [f32; 2], slots: &[Slot], pinned: Vec<ExtPinned>) -> Option<ExtLayout> {
-    let mon = layout.monitor.as_ref()?;
-    let scale = mon.scale.max(1.0);
+    layout.monitor.as_ref()?;
     let g = layout.gap();
     let default = default_tile(base, g);
-    let mut sizes: Vec<_> = slots.iter().map(|s| s.custom.unwrap_or(default)).collect();
-    sizes.extend(pinned.iter().filter(|p| !p.tile).map(|p| (p.width.max(1.0), p.height.max(1.0))));
-    let (rects, width, height) = pack_tiles(&sizes, g, DASH_MAX_PX / scale, default.1);
-    // The capture never shrinks while the dashboard is open.
-    let width_px = capture_dimension(base[0].max(width) * scale).max(layout.desired_width_px.unwrap_or(0) as f32);
-    let height_px = capture_dimension(base[1].max(height) * scale).max(layout.desired_height_px.unwrap_or(0) as f32);
-    let (mw, mh) = (width_px / scale, height_px / scale);
-    let row_area = rects.iter().take(slots.len()).map(|r| r.bottom() + g).fold(base[1].floor(), f32::max).min(mh);
-    let mut rects = rects.into_iter();
-    let tiles: Vec<_> = slots.iter().zip(&mut rects).map(|(slot, rect)| ExtTile {
-        id: slot.id.clone(), title: slot.title.clone(), x: rect.x, y: rect.y,
-        width: rect.w, height: rect.h, limits: slot.limits, locked: slot.locked,
+    let mut cells = (0..).map(|i| g + i as f32 * CELL);
+    let tiles: Vec<_> = slots.iter().map(|slot| {
+        let (width, height) = slot.custom.unwrap_or(default);
+        ExtTile {
+            id: slot.id.clone(), title: slot.title.clone(), x: cells.next().unwrap(), y: g,
+            width, height, limits: slot.limits, locked: slot.locked, capture: None,
+        }
     }).collect();
-    // Pins with a tile share its capture. Other pins follow the tiles.
+    // Pins with a tile share its place. Other pins follow the tiles.
     let pinned = pinned
         .into_iter()
         .map(|mut p| {
@@ -111,22 +100,14 @@ fn retile(layout: &ExtLayout, base: [f32; 2], slots: &[Slot], pinned: Vec<ExtPin
                 (p.x, p.y, p.width, p.height) = (t.x, t.y, t.width, t.height);
             } else {
                 p.tile = false;
-                if let Some(rect) = rects.next() {
-                    (p.x, p.y) = (rect.x, rect.y);
-                }
+                (p.x, p.y) = (cells.next().unwrap(), g);
             }
             p
         })
         .collect();
 
     let mut out = layout.clone();
-    if let Some(m) = out.monitor.as_mut() {
-        m.width = mw;
-        m.height = mh;
-    }
-    out.desired_width_px = Some(width_px as u32);
-    out.desired_height_px = Some(height_px as u32);
-    out.row_height = row_area;
+    out.row_height = tiles.iter().map(|t| t.height + 2.0 * g).fold(base[1].floor(), f32::max);
     out.tiles = tiles;
     out.pinned = pinned;
     // Popups follow their parent in the real layout; until it arrives none are shown.
@@ -276,7 +257,7 @@ pub fn predict(layout: &ExtLayout, base: [f32; 2], change: &Change) -> Option<Pr
                 }
                 None => {
                     let t = layout.tiles.iter().find(|t| &t.id == id)?;
-                    pinned.push(ExtPinned { id: id.clone(), mode: *m, tile, title: t.title.clone(), x: t.x, y: t.y, width: t.width, height: t.height, limits: t.limits });
+                    pinned.push(ExtPinned { id: id.clone(), mode: *m, tile, title: t.title.clone(), x: t.x, y: t.y, width: t.width, height: t.height, limits: t.limits, capture: t.capture });
                 }
             }
             if !tile {
@@ -442,36 +423,22 @@ mod tests {
         for (x, y) in two.layout.tiles.iter().zip(&want.tiles) {
             assert_eq!((x.x, x.y, x.width, x.height, x.locked), (y.x, y.y, y.width, y.height, y.locked));
         }
-        assert_eq!(two.layout.desired_width_px, Some(7680));
         // A locked window's launcher item only focuses it; the main window's item hides it.
         assert!(predict(&two.layout, BASE, &Change::Toggle("a".into())).is_none());
         let back = predict(&two.layout, BASE, &Change::Toggle("b".into())).unwrap();
         assert_eq!(ids(&back.layout), ["a"]);
-        // Locking again and showing a third: the capture gains a second row.
+        // Locking again and showing a third.
         let both = predict(&two.layout, BASE, &Change::Lock { id: "b".into(), slot: -1 }).unwrap();
         assert_eq!(ids(&both.layout), ["a", "b"]);
         let three = predict(&both.layout, BASE, &Change::Show("c".into())).unwrap();
         assert_eq!(ids(&three.layout), ["c", "a", "b"]);
-        assert_eq!(three.layout.desired_width_px, Some(7680));
-        assert_eq!(three.layout.desired_height_px, Some(4320));
+        assert_eq!(three.layout.monitor, two.layout.monitor);
         assert!(three.layout.tiles.iter().all(|tile| tile.width == 1888.0));
         // Nothing to do: locking a locked window, unlocking the main one, unknown ids.
         assert!(predict(&three.layout, BASE, &Change::Lock { id: "a".into(), slot: -1 }).is_none());
         assert!(predict(&three.layout, BASE, &Change::Lock { id: "c".into(), slot: 0 }).is_none());
         assert!(predict(&three.layout, BASE, &Change::Lock { id: "zz".into(), slot: -1 }).is_none());
         assert!(predict(&three.layout, BASE, &Change::Lock { id: "a".into(), slot: 3 }).is_none());
-    }
-
-    #[test]
-    fn the_capture_keeps_its_size_when_windows_leave() {
-        assert_eq!(reserved_capture((3840, 2160)), (7680, 2160));
-        assert_eq!(reserved_capture((5120, 2880)), (8192, 2880));
-        let three = layout(&["a", "b", "c"], true);
-        let size = |l: &ExtLayout| (l.desired_width_px, l.desired_height_px);
-        assert_eq!(size(&three), (Some(7680), Some(4320)));
-        let two = predict(&three, BASE, &Change::Toggle("a".into())).unwrap().layout;
-        assert_eq!(size(&two), size(&three));
-        assert_eq!(two.monitor, three.monitor);
     }
 
     #[test]
@@ -491,9 +458,9 @@ mod tests {
     fn resize_keeps_the_size_clamped_to_the_limits() {
         let p = predict(&layout(&["a", "b"], true), BASE, &Change::Resize { id: "a".into(), w: 5000.0, h: 100.0 }).unwrap();
         assert_eq!((p.layout.tiles[0].width, p.layout.tiles[0].height), (2400.0, 200.0));
-        // The other tile keeps its full width on the next capture row.
+        // The other tile keeps its size, well apart from this one.
         assert_eq!(p.layout.tiles[1].width, 1888.0);
-        assert!(p.layout.tiles[1].y > p.layout.tiles[0].rect().bottom());
+        assert!(p.layout.tiles[1].x > p.layout.tiles[0].rect().right());
         // A locked window's custom size survives switching the main window.
         let q = predict(&layout(&["a", "b"], true), BASE, &Change::Resize { id: "b".into(), w: 2400.0, h: 900.0 }).unwrap();
         let r = predict(&q.layout, BASE, &Change::Toggle("c".into())).unwrap();
@@ -528,7 +495,7 @@ mod tests {
     #[test]
     fn drop_preview_replaces_the_main_window_or_adds_a_side_slot() {
         let mut one = layout(&["a"], true);
-        one.pinned.push(ExtPinned { id: "d".into(), mode: PinMode::Detached, tile: false, title: String::new(), x: 16.0, y: 1080.0, width: 800.0, height: 600.0, limits: None });
+        one.pinned.push(ExtPinned { id: "d".into(), mode: PinMode::Detached, tile: false, title: String::new(), x: 16.0, y: 1080.0, width: 800.0, height: 600.0, limits: None, capture: None });
         let p = preview_drop(&one, BASE, "d", DropTarget::Side).unwrap();
         assert_eq!(ids(&p.layout), ["a", "d"]);
         assert_eq!(locked(&p.layout), [false, true]);

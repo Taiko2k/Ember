@@ -63,7 +63,7 @@ src/
                 compile, override dir, last-good fallback), filter.rs (2-pass Mitchell),
                 ui.rs (the ember-ui renderer + glass lighting map), icons.rs (XDG icon lookup
                 for `app:` / `icon:` images), scene.rs (lasers layer), composite.rs (eyes)
-  capture/      PipeWire dmabuf import + explicit sync (stream.rs, dmabuf.rs),
+  capture/      PipeWire dmabuf import + explicit sync (stream.rs, dmabuf.rs), one stream per window (feeds.rs),
                 per-buffer cache (import.rs), Mutter RecordVirtual (mutter.rs)
   bridge/       org.ember.Bridge1 client: Hello/token, layout + items state, input worker
                 (pointer, FocusWindow, TypeText, PressEnter), command worker for module calls,

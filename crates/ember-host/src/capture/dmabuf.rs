@@ -72,8 +72,6 @@ pub struct DmaBufPlane {
 pub struct ImportedImage {
     pub image: vk::Image,
     memories: Vec<vk::DeviceMemory>,
-    pub width: u32,
-    pub height: u32,
     pub disjoint: bool,
 }
 
@@ -244,7 +242,7 @@ impl Importer {
                 .push_next(&mut ext);
             let image = self.device.create_image(&ci, None).context("vkCreateImage (dmabuf)")?;
 
-            let mut img = ImportedImage { image, memories: Vec::new(), width, height, disjoint };
+            let mut img = ImportedImage { image, memories: Vec::new(), disjoint };
             let bind_count = if disjoint { planes.len() } else { 1 };
             let plane_aspects = [
                 vk::ImageAspectFlags::MEMORY_PLANE_0_EXT,
@@ -400,12 +398,12 @@ impl Importer {
         unsafe { self.device.destroy_semaphore(s, None) };
     }
 
-    /// Records: acquire `src` from the foreign queue (GENERAL, contents kept), copy it into
+    /// Records: acquire `src` from the foreign queue (GENERAL, contents kept), copy `crop` of it into
     /// `dst` (a freshly acquired quad swapchain image, any layout), release `src` back to the
     /// foreign queue, and leave `dst` in COLOR_ATTACHMENT_OPTIMAL as XR_KHR_vulkan_enable
     /// requires at release. `src` and `dst` formats must be size-compatible (UNORM -> SRGB of
     /// the same channel order: the bytes are already sRGB-encoded).
-    pub fn record_copy(&self, cmd: vk::CommandBuffer, src: &ImportedImage, dst: vk::Image) {
+    pub fn record_copy(&self, cmd: vk::CommandBuffer, src: &ImportedImage, crop: [u32; 4], dst: vk::Image) {
         let d = &self.device;
         let range = vk::ImageSubresourceRange {
             aspect_mask: vk::ImageAspectFlags::COLOR,
@@ -473,10 +471,10 @@ impl Importer {
                 vk::ImageLayout::TRANSFER_DST_OPTIMAL,
                 &[vk::ImageCopy {
                     src_subresource: layers,
-                    src_offset: vk::Offset3D::default(),
+                    src_offset: vk::Offset3D { x: crop[0] as i32, y: crop[1] as i32, z: 0 },
                     dst_subresource: layers,
                     dst_offset: vk::Offset3D::default(),
-                    extent: vk::Extent3D { width: src.width, height: src.height, depth: 1 },
+                    extent: vk::Extent3D { width: crop[2], height: crop[3], depth: 1 },
                 }],
             );
             d.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().image_memory_barriers(&after));

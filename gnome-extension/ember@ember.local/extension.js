@@ -32,7 +32,8 @@ import * as ModalDialog from 'resource:///org/gnome/shell/ui/modalDialog.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
-import {captureRect, captureSize, cropFailure, desktopRestoreRect, fitsDesktopSize, fitsMonitor, packTiles} from './windowLayout.js';
+import {CELL, desktopRestoreRect, fitsDesktopSize, fitsMonitor, freeCell, fromCell, monitorSize} from './windowLayout.js';
+import {WindowStreams} from './windowStreams.js';
 import {dashboardScales, parseState, planLayout, planRestore, snapshotLayout} from './displayLayout.js';
 
 Gio._promisify(Gio.DBusConnection.prototype, 'call');
@@ -178,6 +179,9 @@ const STUCK_ATTEMPTS = 3;
 const X11_KEEP_MS = [250, 700, 1500, 3000];
 // The desk mouse has the pointer again once it moves this long after the last VR motion.
 const VR_POINTER_MS = 150;
+// Windows that close as soon as the user does something else, and are always on top.
+const MENU_TYPES = new Set([Meta.WindowType.DROPDOWN_MENU, Meta.WindowType.POPUP_MENU, Meta.WindowType.TOOLTIP,
+    Meta.WindowType.NOTIFICATION, Meta.WindowType.COMBO, Meta.WindowType.DND, Meta.WindowType.OVERRIDE_OTHER]);
 const TILE_SIZE_TOLERANCE = 8; // logical pixels, including client resize increments
 // A tile that changes size on its own (a client applying its saved size late) is put back,
 // at most this many times per window within CORRECTION_WINDOW_MS, so we never fight a client.
@@ -303,16 +307,15 @@ export default class EmberExtension extends Extension {
         // monitor, and keep the stream running, even while the dashboard is closed. One that
         // is not a tile occupies a capture slot after the tiles.
         this._pins = new Map();
-        this._captureAfter = new WeakMap(); // Last geometry change, monotonic µs
-        this._needsRedraw = new WeakSet();
+        this._cells = new Map(); // MetaWindow -> its cell (windowLayout.js) while VR shows it
+        this._pointerWaits = null; // a VR position kept back because a menu is open elsewhere
         this._sizes = new Map(); // MetaWindow -> requested logical dimensions
         this._fresh = new Map(); // MetaWindow -> {since (monotonic us), timer}: joined, not yet at tile size
         this._tileJobs = new Map(); // MetaWindow -> traced dock activation
         this._pendingCorrections = new Set();
         this._corrections = new Map(); // MetaWindow -> {since (monotonic us), count, level, until}
-        this._blockedBy = new Map(); // MetaWindow -> why its capture is unsafe now
+        this._blockedBy = new Map(); // MetaWindow -> why VR can't show it now
         this._stuck = new Map(); // MetaWindow -> {since (monotonic us), attempts, timer}: blocked
-        this._cropFlips = new WeakMap(); // MetaWindow -> recent crop safe/unsafe changes (diagnostics)
         this._settleSources = new Set(); // pending SETTLE_RETRY_MS timeouts
         this._saved = new Map(); // windowId -> saved desktop state
         this._desktopRects = new Map(); // windowId -> last normal desktop rect and work area
@@ -336,6 +339,7 @@ export default class EmberExtension extends Extension {
         this._layoutUrgent = false;
         this._retileIdle = 0;
         this._popupSignals = [];
+        this._streams = new WindowStreams(() => this._queueLayout(true), log);
         this._pointer = null;
         this._keyboard = null;
         this._typeQueue = []; // keysyms waiting to be typed by TypeText / PressEnter
@@ -767,16 +771,22 @@ export default class EmberExtension extends Extension {
         }, {owner: true});
     }
 
-    _resizeLimits(w) {
+    // The largest a window can be made in VR, logical px.
+    _largestSize() {
         const {width, height, scale} = this._dash;
+        return {width: Math.floor(1.25 * width / scale), height: Math.floor(1.4 * height / scale)};
+    }
+
+    _resizeLimits(w) {
+        const most = this._largestSize();
         const [, minW, minH] = w.get_min_size?.() ?? [false, 0, 0];
         const [, maxW, maxH] = w.get_max_size?.() ?? [false, 0, 0];
         const bound = (min, max, floor, cap) => {
             const upper = Math.max(min, Math.min(max || cap, cap));
             return [Math.min(upper, Math.max(min, floor)), upper];
         };
-        const [x1, x2] = bound(minW, maxW, 320, Math.floor(1.25 * width / scale));
-        const [y1, y2] = bound(minH, maxH, 200, Math.floor(1.4 * height / scale));
+        const [x1, x2] = bound(minW, maxW, 320, most.width);
+        const [y1, y2] = bound(minH, maxH, 200, most.height);
         return {min: [x1, y1], max: [x2, y2]};
     }
 
@@ -951,15 +961,61 @@ export default class EmberExtension extends Extension {
             const mon = this._inputMonitor();
             if (!mon || !Number.isFinite(x) || !Number.isFinite(y))
                 return;
-            const cx = Math.min(Math.max(x, 0), mon.width - 1);
-            const cy = Math.min(Math.max(y, 0), mon.height - 1);
-            this._vrPointerTo(mon, mon.x + cx, mon.y + cy);
+            this._pointerWaits = null;
+            this._pointWindow(mon, x, y);
         }, {owner: true});
+    }
+
+    // Moves the pointer to a position from VR. The window it is on has to be on top, as all of
+    // them lie in the same place. While another window has a menu open, passing over this one
+    // must not cover the menu: the position is kept until VR clicks (`force`).
+    _pointWindow(mon, x, y, force = false) {
+        const at = fromCell(x);
+        const w = this._windowInCell(at.cell);
+        if (!w)
+            return;
+        const top = this._topWindow();
+        if (w !== top) {
+            const menu = !force && this._popups().find(p => p.menu && p.parent === top);
+            if (menu) {
+                this._pointerWaits = {x, y};
+                return;
+            }
+            w.raise();
+        }
+        const cx = Math.min(Math.max(at.x, 0), mon.width - 1);
+        const cy = Math.min(Math.max(y, 0), mon.height - 1);
+        this._vrPointerTo(mon, mon.x + cx, mon.y + cy);
+    }
+
+    _cellOf(w) {
+        if (!this._cells.has(w))
+            this._cells.set(w, freeCell(new Set(this._cells.values())));
+        return this._cells.get(w);
+    }
+
+    _windowInCell(cell) {
+        for (const [w, c] of this._cells) {
+            if (c === cell && (this._tiles.includes(w) || this._pins.has(w)))
+                return w;
+        }
+        return null;
+    }
+
+    // The uppermost of the windows VR shows.
+    _topWindow() {
+        const shown = [...new Set([...this._tiles, ...this._pins.keys()])].filter(w => !w.minimized);
+        return global.display.sort_windows_by_stacking(shown).at(-1) ?? null;
     }
 
     PointerButtonAsync([button, pressed], invocation) {
         this._guard(invocation, () => {
             const mon = pressed ? this._inputMonitor() : null;
+            if (mon && this._pointerWaits) {
+                const {x, y} = this._pointerWaits;
+                this._pointerWaits = null;
+                this._pointWindow(mon, x, y, true);
+            }
             if (!this._mayPress(`b:${button}`, pressed, mon && this._pointerOn(mon)))
                 return;
             this._pointerDevice().notify_button(GLib.get_monotonic_time(), button,
@@ -970,7 +1026,7 @@ export default class EmberExtension extends Extension {
     PointerScrollAsync([dx, dy], invocation) {
         this._guard(invocation, () => {
             const mon = this._inputMonitor();
-            if (!mon || !this._pointerOn(mon) || !Number.isFinite(dx) || !Number.isFinite(dy))
+            if (!mon || this._pointerWaits || !this._pointerOn(mon) || !Number.isFinite(dx) || !Number.isFinite(dy))
                 return;
             this._pointerDevice().notify_scroll_continuous(GLib.get_monotonic_time(), dx, dy,
                 Clutter.ScrollSource.CONTINUOUS, Clutter.ScrollFinishFlags.NONE);
@@ -1249,7 +1305,7 @@ export default class EmberExtension extends Extension {
             rescaling: false,
             scales: [],
             gap: Math.round(2 * TILE_GAP / scale),
-            captureSize: null, // physical px asked of the stream so far; only grows
+            monitorSize: null, // physical px asked of the monitor so far; only grows
             layoutAgain: false,
             nodeId: 0,
             subscriptions: [],
@@ -1343,6 +1399,9 @@ export default class EmberExtension extends Extension {
             this._restoreFromMonitor(w);
         }
         this._hideIndicator();
+        this._streams.stopAll();
+        this._cells.clear();
+        this._pointerWaits = null;
         this._dash = null;
         this._stopTextFocus();
         this._pendingApps.clear();
@@ -1952,8 +2011,6 @@ export default class EmberExtension extends Extension {
         const sigs = [];
         sigs.push([w, w.connect('unmanaged', () => this._onWindowGone(w))]);
         const changed = () => {
-            this._captureAfter.set(w, GLib.get_monotonic_time());
-            this._needsRedraw.add(w);
             this._queueLayout(true);
             if (!w.minimized)
                 this._queueCorrection(w);
@@ -1962,13 +2019,7 @@ export default class EmberExtension extends Extension {
         sigs.push([w, w.connect('position-changed', changed)]);
         const actor = w.get_compositor_private();
         if (actor) {
-            sigs.push([actor, actor.connect('notify::mapped', () => {
-                if (actor.is_mapped()) {
-                    this._captureAfter.set(w, GLib.get_monotonic_time());
-                    this._needsRedraw.add(w);
-                }
-                this._queueLayout(true);
-            })]);
+            sigs.push([actor, actor.connect('notify::mapped', () => this._queueLayout(true))]);
         }
         sigs.push([w, w.connect('notify::minimized', () => {
             if (!w.minimized || !this._saved.has(wid))
@@ -2131,13 +2182,11 @@ export default class EmberExtension extends Extension {
         this._watchGeometry(w);
         this._trackWindow(w);
         const before = this._row();
-        this._captureAfter.set(w, GLib.get_monotonic_time());
-        this._needsRedraw.add(w);
         this._markFresh(w);
         if (job)
             this._tileJobs.set(w, job);
         this._addTile(w, lock);
-        // A desktop window reaching over the edge of this monitor would cover the crop.
+        // Its menus and dialogs, and the pointer, need it on top.
         w.raise();
         const {width, height} = this._row();
         if (width !== before.width || height !== before.height) {
@@ -2362,18 +2411,17 @@ export default class EmberExtension extends Extension {
                 return size;
             return w.allows_resize() ? this._reachable(w, size) : rectOf(w);
         });
-        // Pack pins alongside tiles. Detaching a lone tile now keeps its exact
-        // stream coordinates, and several detached windows can wrap safely.
-        const packed = packTiles(sizes, g, DASH_MAX_PX / scale, defaultH);
-        const tiles = packed.rects.slice(0, this._tiles.length);
+        const rects = sizes.map(size => ({x: g, y: g, width: size.width, height: size.height}));
         const rowHeight = this._dash.viewClosed ? 0 :
-            Math.max(defaultH + 2 * g, ...tiles.map(r => r.y + r.height + g));
-        const capture = captureSize({width, height}, this._dash.captureSize,
-            {width: packed.width * scale, height: packed.height * scale}, DASH_MAX_PX);
-        this._dash.captureSize = capture;
-        return {tiles, shelf, rects: packed.rects, rowHeight, ...capture};
+            Math.max(defaultH + 2 * g, ...rects.slice(0, this._tiles.length).map(r => r.height + 2 * g));
+        const pixels = size => ({width: (size.width + 2 * g) * scale, height: (size.height + 2 * g) * scale});
+        const most = this._largestSize();
+        const monitor = monitorSize({width, height}, this._dash.monitorSize, rects.map(pixels), pixels(most), DASH_MAX_PX);
+        this._dash.monitorSize = monitor;
+        return {shelf, rects, rowHeight, ...monitor};
     }
 
+    // Where windows go on the monitor: all in the same place, on top of each other.
     _placements(mon, row = this._row()) {
         const windows = [...this._tiles, ...row.shelf];
         return row.rects.map((r, i) => [windows[i], {...r, x: mon.x + r.x, y: mon.y + r.y}]);
@@ -2531,26 +2579,6 @@ export default class EmberExtension extends Extension {
         });
     }
 
-    // Diagnostics: a window whose crop keeps going safe and unsafe flickers in VR. Say which
-    // conditions held, once per 10 s per window (no titles).
-    _noteCropState(w, ok, why) {
-        const now = GLib.get_monotonic_time();
-        let f = this._cropFlips.get(w);
-        if (!f) {
-            f = {ok, times: [], logged: 0};
-            this._cropFlips.set(w, f);
-        }
-        if (f.ok !== ok) {
-            f.ok = ok;
-            f.times.push(now);
-        }
-        f.times = f.times.filter(t => now - t < 5 * GLib.USEC_PER_SEC);
-        if (f.times.length >= 6 && now - f.logged > 10 * GLib.USEC_PER_SEC) {
-            f.logged = now;
-            log(`window ${windowId(w)}: crop flapping (${f.times.length} changes in 5 s): ${JSON.stringify(why)}`);
-        }
-    }
-
     // ---- X11 windows on the desktop
 
     // All X11 clients share one display scale, which Mutter takes from the monitor with the
@@ -2645,11 +2673,7 @@ export default class EmberExtension extends Extension {
             // The state may have changed without a signal: read it again first.
             this._emitLayout();
             if (this._stuck.get(w) === s) {
-                // Opened at the desk: placing windows again can't help until it closes.
-                if (Main.overview.visible)
-                    this._armStuck(w, s);
-                else
-                    this._recoverStuck(w, s);
+                this._recoverStuck(w, s);
             }
             return GLib.SOURCE_REMOVE;
         });
@@ -2665,12 +2689,10 @@ export default class EmberExtension extends Extension {
         }
         s.attempts++;
         log(`window ${windowId(w)} can't be shown in VR (${why}); placing it again (${s.attempts}/${STUCK_ATTEMPTS})`);
-        // Above whatever covers it; this doesn't move the keyboard focus.
-        w.raise();
         this._corrections.delete(w);
-        this._lastLayoutJson = ''; // send the layout again, with the size asked of the stream
+        this._lastLayoutJson = ''; // send the layout again, with the size asked of the monitor
         this._retile();
-        w.get_compositor_private()?.queue_redraw();
+        this._streams.retry(w);
         this._armStuck(w, s);
     }
 
@@ -2705,9 +2727,8 @@ export default class EmberExtension extends Extension {
         this._fresh.delete(w);
     }
 
-    // Tile sizes can be known before the capture has renegotiated.
-    _intendedTileSizes({tiles} = this._row()) {
-        return new Map(this._tiles.map((w, i) => [w, tiles[i]]));
+    _intendedTileSizes({rects} = this._row()) {
+        return new Map(this._tiles.map((w, i) => [w, rects[i]]));
     }
 
     _nearTileSize(w, want) {
@@ -2725,20 +2746,48 @@ export default class EmberExtension extends Extension {
             GLib.get_monotonic_time() - f.since >= FRESH_HIDE_MS * 1000;
     }
 
-    _blockReason(w, slot, frame, mon, idx, ready) {
-        if (!frame)
-            return w.minimized ? 'minimised' : 'not mapped';
-        if (!fitsMonitor(slot, mon))
-            return `slot outside the ${mon.width}x${mon.height} monitor`;
+    // Why VR can't show the window now, or null. Being covered, or unmapped by the overview, is
+    // no reason: its stream goes on.
+    _blockReason(w, mon, idx, want) {
+        if (w.minimized)
+            return 'minimised';
         if (w.get_monitor() !== idx)
             return 'on another monitor';
         if (w.is_fullscreen() || w.get_maximize_flags())
             return 'maximised or fullscreen';
-        return ready ? cropFailure(slot, frame, mon) : 'not at its tile size';
+        if (!this._freshReady(w, want))
+            return 'not at its tile size';
+        // Its stream starts only now: on the desktop it would have the wrong resolution.
+        return this._streams.node(w) ? null : 'no stream yet';
+    }
+
+    // Menus, popovers and dialogs of the windows VR shows: {w, parent, menu}.
+    _popups() {
+        const idx = this._dashMonitorIndex();
+        const shown = w => this._tiles.includes(w) || this._pins.has(w);
+        const found = [];
+        for (const w of allWindows()) {
+            // A pending top-level window is never an orphan menu.
+            if (isEligible(w) || shown(w) || this._restoring.has(w) || w.get_monitor() !== idx || w.minimized)
+                continue;
+            let parent = w.get_transient_for();
+            while (parent && !shown(parent))
+                parent = parent.get_transient_for();
+            // X11 menus don't name their window: the uppermost of the same process, else of all.
+            if (!parent) {
+                const all = [...new Set([...this._tiles, ...this._pins.keys()])];
+                const same = all.filter(t => t.get_pid() === w.get_pid());
+                parent = global.display.sort_windows_by_stacking(same.length ? same : all).at(-1);
+            }
+            if (parent)
+                found.push({w, parent, menu: MENU_TYPES.has(w.get_window_type())});
+        }
+        return found;
     }
 
     _layout() {
         this._blockedBy.clear();
+        this._streams.begin();
         const mon = this._dashMonitor();
         const out = {
             open: Boolean(this._dash),
@@ -2772,49 +2821,29 @@ export default class EmberExtension extends Extension {
         out.row_height = Math.min(row.rowHeight, mon.height);
         const fw = global.display.focus_window;
         const isFocused = w => Boolean(fw) && w === fw;
-        const rel = r => ({x: r.x - mon.x, y: r.y - mon.y, width: r.width, height: r.height});
+        // Positions as VR knows them: on the monitor, plus the window's cell.
+        const inCell = (w, r) => ({x: this._cellOf(w) * CELL + r.x - mon.x, y: r.y - mon.y,
+            width: r.width, height: r.height});
         if (n === 0 && this._pins.size === 0)
             return out;
 
-        // Keep a slot in the layout while a client settles. Only sample a crop
-        // owned by this window, even after the fresh-window deadline passes.
-        const windows = allWindows();
-        const visible = windows.filter(w => !w.minimized &&
-            (this._saved.has(windowId(w)) || this._restoring.has(w) || isEligible(w)) &&
-            w.get_compositor_private()?.is_mapped());
-        const stacked = global.display.sort_windows_by_stacking(visible);
-        const frames = stacked.map(rectOf);
-        const stackIndex = new Map(stacked.map((w, i) => [w, i]));
+        // Keep a slot in the layout while a window can't be shown yet.
         const intended = this._intendedTileSizes(row);
         const slots = new Map();
         out.blocked = [];
-        out.capture_after = {};
         for (const [w, slot] of this._placements(mon, row)) {
-            const index = stackIndex.get(w);
-            const frame = frames[index];
-            const ready = frame && fitsMonitor(slot, mon) && w.get_monitor() === idx && !w.is_fullscreen() &&
-                !w.get_maximize_flags() && this._freshReady(w, intended.get(w));
-            const crop = ready && captureRect(slot, frame, mon, frames.slice(index + 1));
             const id = `win:${windowId(w)}`;
-            this._noteCropState(w, Boolean(crop), {frame: Boolean(frame), onMonitor: frame && w.get_monitor() === idx,
-                fresh: this._freshReady(w, intended.get(w)), maximized: Boolean(w.get_maximize_flags()),
-                fits: Boolean(frame) && fitsMonitor(slot, mon)});
-            out.capture_after[id] = this._captureAfter.get(w) ?? 0;
-            if (!crop) {
+            const why = this._blockReason(w, mon, idx, intended.get(w));
+            if (why) {
                 out.blocked.push(id);
-                this._blockedBy.set(w, this._blockReason(w, slot, frame, mon, idx, ready));
-                this._needsRedraw.add(w);
-            } else {
-                // Static clients may have painted before the final geometry signal.
-                // Request one fresh frame after the crop becomes safe to sample.
-                if (this._needsRedraw.delete(w))
-                    w.get_compositor_private()?.queue_redraw();
-                if (isFocused(w))
-                    out.focused_id = id;
+                this._blockedBy.set(w, why);
+            } else if (isFocused(w)) {
+                out.focused_id = id;
             }
-            slots.set(w, {id, focused: Boolean(crop) && isFocused(w),
+            slots.set(w, {id, focused: !why && isFocused(w),
                 limits: w.allows_resize() ? this._resizeLimits(w) : null,
-                title: w.get_title() ?? '', ...rel(crop || slot)});
+                title: w.get_title() ?? '', ...inCell(w, why ? slot : rectOf(w)),
+                capture: why ? null : this._streams.capture(w)});
         }
         for (const [w, mode] of this._pins)
             out.pinned.push({...slots.get(w), mode, tile: this._tiles.includes(w)});
@@ -2823,20 +2852,17 @@ export default class EmberExtension extends Extension {
             out.tiles.push({...slots.get(w), locked: this._locked.has(w),
                 ...(job && !out.blocked.includes(slots.get(w).id) ? {activation_job: job} : {})});
         }
-        for (const w of windows) {
-            // A pending top-level window is never an orphan menu.
-            if (isEligible(w))
+        for (const {w, parent, menu} of this._popups()) {
+            // Menus and tooltips are on top of everything while they are open, and too many and
+            // short-lived for streams of their own (GNOME refuses those of X11 apps anyway):
+            // they come from the monitor's stream. A dialog can be covered by another window.
+            const r = rectOf(w);
+            const own = !menu && !this._streams.refused(w);
+            if (own && !this._streams.node(w))
                 continue;
-            if (this._tiles.includes(w) || this._pins.has(w) || this._restoring.has(w) ||
-                w.get_monitor() !== idx || w.minimized)
-                continue;
-            // The window it belongs to, when GNOME knows (menus and dialogs of a pinned window
-            // must follow that window in VR); otherwise VR picks the nearest window.
-            let parent = w.get_transient_for();
-            while (parent && !this._tiles.includes(parent) && !this._pins.has(parent))
-                parent = parent.get_transient_for();
-            out.popups.push({id: `win:${windowId(w)}`, parent: parent ? `win:${windowId(parent)}` : null,
-                ...rel(rectOf(w))});
+            out.popups.push({id: `win:${windowId(w)}`, parent: `win:${windowId(parent)}`, ...inCell(parent, r),
+                capture: own ? this._streams.capture(w)
+                    : {node: 0, x: r.x - mon.x, y: r.y - mon.y, width: mon.width, height: mon.height}});
         }
         return out;
     }
@@ -2875,6 +2901,11 @@ export default class EmberExtension extends Extension {
             return;
         // Window signals fire for moves anywhere; only tell VR when its layout really changed.
         const layout = this._layout();
+        this._streams.end();
+        for (const w of [...this._cells.keys()]) {
+            if (!this._tiles.includes(w) && !this._pins.has(w))
+                this._cells.delete(w);
+        }
         this._watchStuck();
         const json = JSON.stringify(layout);
         if (json !== this._lastLayoutJson) {

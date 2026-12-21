@@ -1,0 +1,15 @@
+[package]
+name = "window-capture"
+description = "Spike: one zero-copy stream per window (Mutter RecordWindow) instead of crops of one monitor"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+ash.workspace = true
+anyhow.workspace = true
+log.workspace = true
+env_logger.workspace = true
+pipewire = { version = "0.10", features = ["v1_2_0"] }
+libc = "0.2"

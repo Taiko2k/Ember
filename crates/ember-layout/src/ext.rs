@@ -31,6 +31,21 @@ pub struct ExtLimits {
     pub max: [f32; 2],
 }
 
+/// Where a window's picture comes from: a PipeWire stream (0 = the virtual monitor's own), the
+/// window's position in it and the area the stream shows, in logical px.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ExtCapture {
+    pub node: u32,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// Every window has its own stretch of the x axis, this many logical px wide, because on the
+/// monitor they all lie in the same place. The extension translates pointer positions back.
+pub const CELL: f32 = 16384.0;
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ExtTile {
     pub id: String,
@@ -45,6 +60,8 @@ pub struct ExtTile {
     /// Locked into a side slot (FEATURES 2.12); the one tile that is not is the main window.
     #[serde(default)]
     pub locked: bool,
+    #[serde(default)]
+    pub capture: Option<ExtCapture>,
 }
 
 impl ExtTile {
@@ -62,6 +79,8 @@ pub struct ExtPopup {
     pub y: f32,
     pub width: f32,
     pub height: f32,
+    #[serde(default)]
+    pub capture: Option<ExtCapture>,
 }
 
 impl ExtPopup {
@@ -94,6 +113,8 @@ pub struct ExtPinned {
     pub height: f32,
     #[serde(default)]
     pub limits: Option<ExtLimits>,
+    #[serde(default)]
+    pub capture: Option<ExtCapture>,
 }
 
 impl ExtPinned {
@@ -122,12 +143,9 @@ pub struct ExtLayout {
     pub ui_scales: Vec<f64>,
     #[serde(default)]
     pub tile_gap: Option<f32>,
-    /// Slot geometry is known, but the monitor does not yet contain a safe crop.
+    /// Slot geometry is known, but the window can't be shown yet.
     #[serde(default)]
     pub blocked: Vec<String>,
-    /// Last geometry change per client, in Linux monotonic microseconds.
-    #[serde(default)]
-    pub capture_after: std::collections::BTreeMap<String, u64>,
     #[serde(default)]
     pub desired_width_px: Option<u32>,
     #[serde(default)]
@@ -154,7 +172,6 @@ impl Default for ExtLayout {
             ui_scales: Vec::new(),
             tile_gap: None,
             blocked: Vec::new(),
-            capture_after: Default::default(),
             desired_width_px: None,
             desired_height_px: None,
             row_height: 0.0,
@@ -188,6 +205,22 @@ impl ExtLayout {
             .and_then(|t| t.limits)
             .or_else(|| self.pinned.iter().find(|p| p.id == id).and_then(|p| p.limits))
     }
+    /// How to capture any window or popup. Without word from the extension (or with an older
+    /// one) it is cut out of the monitor's stream at its place in the layout.
+    pub fn capture_of(&self, id: &str) -> Option<ExtCapture> {
+        let m = self.monitor.as_ref()?;
+        let from_monitor = |r: Rect| ExtCapture { node: 0, x: r.x, y: r.y, width: m.width, height: m.height };
+        self.tiles.iter().find(|t| t.id == id).map(|t| t.capture.unwrap_or(from_monitor(t.rect())))
+            .or_else(|| self.pinned.iter().find(|p| p.id == id).map(|p| p.capture.unwrap_or(from_monitor(p.rect()))))
+            .or_else(|| self.popups.iter().find(|p| p.id == id).map(|p| p.capture.unwrap_or(from_monitor(p.rect()))))
+    }
+
+    /// The streams the layout refers to, besides the monitor's.
+    pub fn capture_nodes(&self) -> std::collections::HashSet<u32> {
+        let all = self.tiles.iter().map(|t| t.capture).chain(self.pinned.iter().map(|p| p.capture)).chain(self.popups.iter().map(|p| p.capture));
+        all.flatten().map(|c| c.node).filter(|n| *n != 0).collect()
+    }
+
     /// GNOME scale of the monitor (1 if unknown).
     pub fn scale(&self) -> f32 {
         self.monitor.as_ref().map(|m| m.scale).filter(|s| *s > 0.0).unwrap_or(1.0)

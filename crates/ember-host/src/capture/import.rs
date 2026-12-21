@@ -2,13 +2,12 @@
 //! main loop. Imports happen once per PipeWire buffer (keyed by its serial).
 
 use std::collections::HashMap;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::time::Instant;
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use ash::vk;
 
-use super::dmabuf::{DmaBufPlane, ImportedImage, Importer, PixFmt};
+use super::dmabuf::{ImportedImage, Importer, PixFmt};
 use super::stream::{self, Capture, Frame};
 use crate::gfx::image::GpuImage;
 
@@ -24,10 +23,9 @@ pub struct ImportStats {
     pub imports_total: u64,
 }
 
-/// Our copy of the latest stream frame: the filter's source (kept so a footprint change can
-/// refilter without waiting for a new frame).
+/// Our copy of the latest frame, only the part that holds the picture: the filter's source
+/// (kept so a footprint change can refilter without waiting for a new frame).
 pub struct StreamCopy {
-    pub received_us: u64,
     pub img: GpuImage,
     pub fmt: PixFmt,
 }
@@ -50,18 +48,10 @@ pub fn drop_cached(importer: &Importer, c: Cached) {
     }
 }
 
-fn dup(fd: i32) -> Result<OwnedFd> {
-    let d = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0) };
-    if d < 0 {
-        bail!("dup: {}", std::io::Error::last_os_error());
-    }
-    Ok(unsafe { OwnedFd::from_raw_fd(d) })
-}
-
 pub type Prepared = (Vec<vk::SemaphoreSubmitInfo<'static>>, Vec<vk::SemaphoreSubmitInfo<'static>>, Option<vk::Semaphore>);
 
 /// Imports (once per buffer) and sets up sync for a frame. Returns None if the buffer went
-/// away meanwhile. All access to buffer memory/fds happens under the `live` lock.
+/// away meanwhile. All access to buffer memory happens under the `live` lock; the fds are ours.
 pub fn prepare_frame(
     importer: &Importer,
     capture: &Capture,
@@ -71,30 +61,14 @@ pub fn prepare_frame(
     implicit_warned: &mut bool,
 ) -> Result<Option<Prepared>> {
     let miss = !cache.contains_key(&f.serial);
-    // Dup what we need while the buffer is guaranteed alive.
-    let (plane_fds, sync_fds) = {
-        let live = capture.shared.live.lock().unwrap();
-        if live.get(&f.pwb) != Some(&f.serial) {
-            return Ok(None);
-        }
-        let planes = f.planes.iter().map(|p| dup(p.fd)).collect::<Result<Vec<_>>>()?;
-        let sync = match (&f.sync, miss) {
-            (Some(s), true) => Some((dup(s.acquire_fd)?, dup(s.release_fd)?)),
-            _ => None,
-        };
-        (planes, sync)
-    };
+    if capture.shared.live.lock().unwrap().get(&f.pwb) != Some(&f.serial) {
+        return Ok(None);
+    }
     if miss {
-        let planes: Vec<DmaBufPlane> = f
-            .planes
-            .iter()
-            .zip(&plane_fds)
-            .map(|(p, fd)| DmaBufPlane { fd: fd.as_raw_fd(), offset: p.offset, stride: p.stride })
-            .collect();
         let t = Instant::now();
-        let img = importer.import_dmabuf(f.neg.fmt.vk(), f.neg.width, f.neg.height, f.neg.modifier, &planes)?;
-        let (acquire, release) = match &sync_fds {
-            Some((a, r)) => (Some(importer.import_timeline(a.as_raw_fd())?), Some(importer.import_timeline(r.as_raw_fd())?)),
+        let img = importer.import_dmabuf(f.neg.fmt.vk(), f.neg.width, f.neg.height, f.neg.modifier, &f.planes)?;
+        let (acquire, release) = match &f.sync {
+            Some(s) => (Some(importer.import_timeline(s.acquire_fd)?), Some(importer.import_timeline(s.release_fd)?)),
             None => (None, None),
         };
         log::info!(
@@ -102,7 +76,7 @@ pub fn prepare_frame(
             f.serial,
             f.neg.width,
             f.neg.height,
-            planes.len(),
+            f.planes.len(),
             img.disjoint,
             if acquire.is_some() { "explicit" } else { "implicit" },
             t.elapsed().as_secs_f64() * 1e3
@@ -122,7 +96,7 @@ pub fn prepare_frame(
         }
         _ => {
             if importer.sync_file_import_ok {
-                match importer.implicit_wait_semaphore(plane_fds[0].as_raw_fd()) {
+                match importer.implicit_wait_semaphore(f.planes[0].fd) {
                     Ok(sem) => {
                         waits.push(vk::SemaphoreSubmitInfo::default().semaphore(sem).stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS));
                         temp = Some(sem);

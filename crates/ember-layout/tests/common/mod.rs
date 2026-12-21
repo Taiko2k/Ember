@@ -16,6 +16,7 @@ pub fn tile(id: &str, x: f32, w: f32, h: f32) -> ExtTile {
         height: h,
         limits: Some(ExtLimits { min: [360.0, 200.0], max: [2400.0, 1512.0] }),
         locked: false,
+        capture: None,
     }
 }
 

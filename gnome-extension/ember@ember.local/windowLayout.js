@@ -33,25 +33,24 @@ export function desktopRestoreRect(savedRect, oldArea, area, natural) {
     };
 }
 
-// Pack full-size windows in the capture. VR places them using the tile order.
-export function packTiles(sizes, gap, maxWidth, defaultHeight) {
-    let x = gap;
-    let y = gap;
-    let rowHeight = defaultHeight;
-    let width = 0;
-    const rects = sizes.map(({width: tileWidth, height}) => {
-        if (x > gap && x + tileWidth + gap > maxWidth) {
-            x = gap;
-            y += rowHeight + gap;
-            rowHeight = 0;
-        }
-        const rect = {x, y, width: tileWidth, height};
-        x += tileWidth + gap;
-        width = Math.max(width, x);
-        rowHeight = Math.max(rowHeight, height);
-        return rect;
-    });
-    return {rects, width, height: y + rowHeight + gap};
+// Every window VR shows lies in the same place on the dashboard monitor, one on top of the
+// other, and has its own stream. So that one position still names one window, each window gets
+// a cell: its own stretch of the x axis, this many logical px wide. VR only sees and sends
+// positions with the cell included. (ember-layout has the same number.)
+export const CELL = 16384;
+
+// The window's cell and the position on the monitor, from a position VR sent. A menu may reach
+// a little over the left edge of the monitor.
+export function fromCell(x) {
+    const cell = Math.max(0, Math.floor((x + CELL / 4) / CELL));
+    return {cell, x: x - cell * CELL};
+}
+
+export function freeCell(used) {
+    let cell = 0;
+    while (used.has(cell))
+        cell++;
+    return cell;
 }
 
 // Common monitor scales, including 250%, need whole logical dimensions.
@@ -65,49 +64,20 @@ export function captureDimension(pixels, maxPixels) {
     return maxPixels;
 }
 
-// The capture size, in physical pixels. Every change of it makes Mutter reconfigure all
-// monitors, the real ones included, so it starts with room for two full-size windows side
-// by side and afterwards only grows. `previous` is the last result, or null.
-export function captureSize(base, previous, packed, maxPixels) {
-    const from = previous ?? {width: 2 * base.width, height: base.height};
-    return {
-        width: captureDimension(Math.max(from.width, base.width, packed.width), maxPixels),
-        height: captureDimension(Math.max(from.height, base.height, packed.height), maxPixels),
-    };
+// The dashboard monitor's size in physical pixels: one full-size window. Every change makes
+// Mutter reconfigure all monitors, the real ones included. So when a window is made larger than
+// the monitor, it grows once, to `largest` (the largest a window can get), and stays that way.
+export function monitorSize(base, previous, windows, largest, maxPixels) {
+    const now = previous ?? base;
+    if (windows.every(w => w.width <= now.width && w.height <= now.height))
+        return {width: now.width, height: now.height};
+    const side = key => captureDimension(
+        Math.max(now[key], largest[key], ...windows.map(w => w[key])), maxPixels);
+    return {width: side('width'), height: side('height')};
 }
 
 export function fitsMonitor(rect, monitor) {
     return rect.x >= monitor.x && rect.y >= monitor.y &&
         rect.x + rect.width <= monitor.x + monitor.width + 0.00001 &&
         rect.y + rect.height <= monitor.y + monitor.height + 0.00001;
-}
-
-// All rectangles are in stage coordinates. A shared monitor frame can contain both
-// the outgoing and the incoming client until Mutter finishes moving the windows.
-function intersection(a, b) {
-    const x = Math.max(a.x, b.x);
-    const y = Math.max(a.y, b.y);
-    const width = Math.min(a.x + a.width, b.x + b.width) - x;
-    const height = Math.min(a.y + a.height, b.y + b.height) - y;
-    return width > 0 && height > 0 ? {x, y, width, height} : null;
-}
-
-// Why `captureRect` gives nothing: 'covered' by one of `others`, else 'misplaced'.
-export function cropFailure(slot, frame, monitor) {
-    return captureRect(slot, frame, monitor, []) ? 'covered' : 'misplaced';
-}
-
-export function captureRect(slot, frame, monitor, others) {
-    const crop = intersection(slot, frame);
-    if (!crop)
-        return null;
-    if (crop.x < monitor.x || crop.y < monitor.y ||
-        crop.x + crop.width > monitor.x + monitor.width ||
-        crop.y + crop.height > monitor.y + monitor.height)
-        return null;
-    // Don't publish a sliver of a client passing through on its way to its slot.
-    if (crop.width < Math.min(frame.width, slot.width) - 8 ||
-        crop.height < Math.min(frame.height, slot.height) - 8)
-        return null;
-    return others.some(other => intersection(crop, other)) ? null : crop;
 }

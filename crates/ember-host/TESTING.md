@@ -134,6 +134,12 @@ A one-request check without a headset: `tools/ember-host-run.sh --headless --fak
 `emberctl voice say "This is a connection test. Reply with exactly: Ember agent connected. Do not use any tools."`
 and `emberctl voice state` (thinking, then an agent bubble, then done).
 
+### Windows without a headset
+
+`tools/window-test.py` runs the extension in a private headless GNOME together with `ember-host --headless-bridge`,
+and checks the picture of each window, clicks, menus, dialogs, pins, raising, resizing and closing. It takes about a
+minute, and does not touch the desktop session. `--keep` keeps the logs and eye pictures.
+
 ### Voice / agent without a headset
 
 `--fake-voice` (scripted recogniser, no microphone) and `--fake-agent` (replays `testdata/fake-agent.jsonl`, no usage)
