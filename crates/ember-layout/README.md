@@ -11,7 +11,7 @@ Units: metres in stage space (x right, y up, -z forward); window rectangles are 
 
 | Concern | Who | Where |
 |---|---|---|
-| Tiling windows on the virtual monitor (gaps 16 px, column width, 10% widening for two, `min(n,3)` columns, default tile size, row height, shelf, stream size, centring in the row) | **Extension** | consumed as-is through `ExtLayout` |
+| Packing full-size tiles and pins into capture rows on the virtual monitor | **Extension** | consumed as-is through `ExtLayout` |
 | Window mode caps (Single keeps newest, Split keeps first + newest), evicting tiles | Extension | `WindowMode`/`ModeSwitcher` only send and mirror the value |
 | Custom sizes (kept until hide), clamping to `limits`, undoing maximize/fullscreen, pending launch joins, which new windows join | Extension | VR mirrors them in `DashboardState` for prediction only |
 | Popup list and (maybe null) parent | Extension | VR resolves null/unknown parents (`resolve_popup_parent`) |

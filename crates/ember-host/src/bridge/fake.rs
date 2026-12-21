@@ -10,6 +10,7 @@
 use std::sync::{Arc, Mutex, mpsc};
 
 use anyhow::{Context, Result, bail};
+use ember_layout::predict::{DASH_MAX_PX, capture_dimension, default_tile, pack_tiles};
 use ember_proto::TextFocus;
 use serde_json::{Value, json};
 
@@ -27,10 +28,6 @@ pub const CANNED_APPS: &str = r#"[
 ]"#;
 
 const UI_SCALES: [f64; 9] = [1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 2.75, 3.0];
-const SPLIT_WIDTH_SCALE: f64 = 1.25;
-const MULTIPLE_WIDTH_SCALE: f64 = 2.0;
-const DASH_MAX_PX: f64 = 8192.0;
-
 #[derive(Clone, Debug)]
 struct App {
     app_id: String,
@@ -74,25 +71,17 @@ pub struct Tile {
 
 /// Monitor size (logical) and tiles for `n` windows, following DBUS.md "Tiling rules".
 pub fn tile(n: usize, opened: (u32, u32, f64)) -> ((f64, f64), Vec<(f64, f64, f64, f64)>, (u32, u32)) {
-    let (w, h, s) = (opened.0 as f64, opened.1 as f64, opened.2);
-    let width_scale = match n {
-        0 | 1 => 1.0,
-        2 => SPLIT_WIDTH_SCALE,
-        _ => MULTIPLE_WIDTH_SCALE,
-    };
-    let desired_w = (2.0 * (w * width_scale / 2.0).round()).min(DASH_MAX_PX);
-    let desired_h = (2.0 * (h / 2.0).ceil()).min(DASH_MAX_PX);
-    let logical = (desired_w / s, desired_h / s);
-    let physical = (desired_w as u32, desired_h as u32);
-    if n == 0 {
-        return (logical, vec![], physical);
-    }
-    let gap = (32.0 / s).round();
-    let tw = ((logical.0 - gap * (n as f64 + 1.0)) / n as f64).floor();
-    let th = (h / s).floor() - 2.0 * gap;
-    let row_w = n as f64 * tw + (n as f64 + 1.0) * gap;
-    let x0 = ((logical.0 - row_w) / 2.0).max(0.0);
-    let tiles = (0..n).map(|i| (x0 + gap + i as f64 * (tw + gap), gap, tw, th)).collect();
+    let scale = opened.2 as f32;
+    let base = [opened.0 as f32 / scale, opened.1 as f32 / scale];
+    let gap = (32.0 / scale).round();
+    let size = default_tile(base, gap);
+    let (rects, width, height) = pack_tiles(&vec![size; n], gap, DASH_MAX_PX / scale, size.1);
+    let physical = (
+        capture_dimension(base[0].max(width) * scale) as u32,
+        capture_dimension(base[1].max(height) * scale) as u32,
+    );
+    let logical = (physical.0 as f64 / opened.2, physical.1 as f64 / opened.2);
+    let tiles = rects.into_iter().map(|r| (r.x as f64, r.y as f64, r.w as f64, r.h as f64)).collect();
     (logical, tiles, physical)
 }
 
@@ -220,9 +209,11 @@ impl Model {
                 self.locked.clear();
                 self.focused = None;
             }
-            "CloseWindow" => {
+            "HideWindow" | "CloseWindow" => {
                 if let Ok(w) = Self::win_id(&s(0)?) {
-                    self.wins.retain(|x| x.id != w);
+                    if method == "CloseWindow" {
+                        self.wins.retain(|x| x.id != w);
+                    }
                     self.shown.retain(|x| *x != w);
                     self.locked.retain(|x| *x != w);
                 }
@@ -469,17 +460,16 @@ mod tests {
         assert_eq!(l, (1920.0, 1080.0));
         assert_eq!(t, vec![(16.0, 16.0, 1888.0, 1048.0)], "FEATURES 2.5");
         let (_, t, s2) = tile(2, opened);
-        assert_eq!(s2, (4800, 2160));
-        assert_eq!(t[0].2, 1176.0);
+        assert_eq!(s2, (7680, 2160));
+        assert!(t.iter().all(|r| r.2 == 1888.0));
         let (_, t, s3) = tile(3, opened);
-        assert_eq!(s3, (7680, 2160));
-        assert_eq!(t.len(), 3);
-        assert_eq!(t[0].2, 1258.0);
+        assert_eq!(s3, (7680, 4320));
+        assert_eq!(t[2], (16.0, 1080.0, 1888.0, 1048.0));
         assert_eq!(tile(4, opened).2, s3);
-        assert_eq!(tile(2, (3841, 2161, 2.0)).2, (4802, 2162));
+        assert_eq!(tile(2, (3841, 2161, 2.0)).2, (7680, 2220));
         let (_, t, stream) = tile(3, (5120, 2160, 2.0));
-        assert_eq!(stream, (8192, 2160));
-        assert_eq!(t[0].2, 1344.0);
+        assert_eq!(stream, (5160, 6420));
+        assert!(t.iter().all(|r| r.2 == 2528.0));
         assert_eq!(s, (3840, 2160));
     }
 
@@ -500,7 +490,7 @@ mod tests {
         m.call("ActivateItem", &[json!("app:org.gnome.TextEditor.desktop")]).unwrap();
         let (l, tiles, stream) = m.layout();
         assert_eq!(tiles.len(), 2);
-        assert_eq!(stream.0, 4800);
+        assert_eq!(stream.0, 7680);
         assert_eq!(l["tiles"][1]["locked"], true);
         assert_eq!(l["tiles"][0]["locked"], false);
         let main = format!("win:{}", tiles[0].id);

@@ -26,7 +26,7 @@ use ember_layout::{LayoutSettings, crossed_unity};
 use ember_proto::display::{Fill, Primitive};
 use ember_proto::guest::{LOG_INFO, LOG_WARN, Module, log_string};
 use ember_proto::object::{ObjectKind, ObjectRef, ObjectUpdate};
-use ember_proto::windows::WindowLayout;
+use ember_proto::windows::{WindowInstance, WindowLayout};
 use ember_proto::{
     Button, Capability, Command, CommandId, CommandKind, CommandResult, Event, Hand, Init, ModuleInfo, Output, PanelDesc, PanelId, PanelUpdate, Placement,
     PointerKind, Pose, SoundCue, StateEnvelope, TextFocus, Topic, Update, abi,
@@ -78,13 +78,15 @@ enum Target {
 pub enum Rail {
     /// The windows (closes any page).
     Home,
-    /// Every window back to the desktop (`HideAll`).
+    /// Every window back to the desktop (`HideAll`): a small dock button after All apps, not on the rail (`ALL`).
     HideAll,
+    /// All apps: a small button after the dock's icons, not on the rail (`ALL`).
     Apps,
+    /// Desktop mirroring: not built yet, so it is left off the rail (`ALL`).
+    #[allow(dead_code)]
     Desktop,
     Audio,
     Monitor,
-    Files,
     Keyboard,
     Settings,
     /// Quit Ember: a second press within a few seconds confirms.
@@ -92,7 +94,7 @@ pub enum Rail {
 }
 
 impl Rail {
-    pub const ALL: [Rail; 10] = [Rail::Home, Rail::HideAll, Rail::Apps, Rail::Desktop, Rail::Audio, Rail::Monitor, Rail::Files, Rail::Keyboard, Rail::Settings, Rail::Power];
+    pub const ALL: [Rail; 6] = [Rail::Home, Rail::Audio, Rail::Monitor, Rail::Keyboard, Rail::Settings, Rail::Power];
     fn icon(self) -> &'static str {
         match self {
             Rail::Home => "icon:home",
@@ -101,7 +103,6 @@ impl Rail {
             Rail::Desktop => "icon:desktop",
             Rail::Audio => "icon:patchbay",
             Rail::Monitor => "icon:activity",
-            Rail::Files => "icon:folder",
             Rail::Keyboard => "icon:keyboard",
             Rail::Settings => "icon:rail-settings",
             Rail::Power => "icon:power",
@@ -115,7 +116,6 @@ impl Rail {
             Rail::Desktop => "Desktop mirroring",
             Rail::Audio => "Audio routing",
             Rail::Monitor => "System monitor",
-            Rail::Files => "Files",
             Rail::Keyboard => "Keyboard",
             Rail::Settings => "Settings",
             Rail::Power => "Quit Ember",
@@ -129,7 +129,6 @@ impl Rail {
             Rail::Desktop => "rail-desktop",
             Rail::Audio => "rail-audio",
             Rail::Monitor => "rail-monitor",
-            Rail::Files => "rail-files",
             Rail::Keyboard => "rail-keyboard",
             Rail::Settings => "rail-settings",
             Rail::Power => "rail-power",
@@ -161,7 +160,6 @@ pub struct Dashboard {
     rail: rail::SystemRail,
     targets: Vec<(Id, Target)>,
     scale: Scale,
-    ui_scale_command: Option<CommandId>,
     /// The window controls (grab bar, size slider) and the status row (clock, batteries).
     ctl: WindowControls,
     status: status::Status,
@@ -218,10 +216,9 @@ impl Dashboard {
             rail: rail::SystemRail::new(),
             targets: Vec::new(),
             scale: Scale::default(),
-            ui_scale_command: None,
             ctl: WindowControls::new(),
             status: status::Status::new(),
-            frame: MainFrame::fallback(1.0),
+            frame: MainFrame::default(),
             dock_pose: None,
             power_armed: None,
             rail_state: (false, false, false, None),
@@ -281,7 +278,6 @@ impl Dashboard {
             Rail::Apps => page == Some(pages::Page::Apps),
             Rail::Audio => page == Some(pages::Page::Audio),
             Rail::Monitor => page == Some(pages::Page::Monitor),
-            Rail::Files => page == Some(pages::Page::Files),
             _ => false,
         }
     }
@@ -308,7 +304,11 @@ impl Dashboard {
         let icon = ui.dim("app_dock.icon");
         let gap = ui.dim("app_dock.gap");
         let dot = ui.dim("app_dock.dot");
-        let icons_width = (self.st.items.len() as f32 * (disc + gap) - gap).max(0.0);
+        // The All apps button: a smaller disc floating after the last icon.
+        let small = (disc * 0.78).round();
+        let small_icon = (icon * 0.9).round();
+        let apps_lead = 7.0;
+        let icons_width = (self.st.items.len() as f32 * (disc + gap) - gap).max(0.0) + (gap + small) * 2.0 + apps_lead;
         let side_pad = ((210.0 - icons_width) * 0.5).max(DOCK_PAD);
         let row = ui.add(ui.root(), Div::new().row().items(Align::CENTER)
             .gap(gap).pad_ltrb(side_pad, DOCK_PAD, side_pad, DOCK_POPUP_GUTTER));
@@ -317,17 +317,22 @@ impl Dashboard {
         glass.bevel_px = disc * 0.5;
         for (i, item) in self.st.items.iter().enumerate() {
             let state = item.state();
-            let c = ui.add(row, Div::new().size(disc, disc).glass(glass.clone())
-                .hover(ui.fill("dock_hover"))
-                .press(ui.fill("dock_press")).interactive());
-            let y = if state == ItemState::Idle { (disc - icon) * 0.5 } else { (disc - icon) * 0.5 - 3.0 };
+            let active = state != ItemState::Idle;
+            let cell = Div::new().size(disc, disc).interactive();
+            let cell = if active {
+                cell.glass(glass.clone()).hover(ui.fill("dock_hover")).press(ui.fill("dock_press"))
+            } else {
+                cell
+            };
+            let c = ui.add(row, cell);
+            let y = (disc - icon) * 0.5 - if active { 3.0 } else { 0.0 };
             let plate = ui.add(c, Div::new().size(icon, icon).abs(Some((disc - icon) * 0.5), Some(y), None, None).center());
             if let Some(image) = item.image() {
                 ui.icon(plate, &image, icon, None);
             } else {
                 ui.label(plate, &item.initial(), "dock_initial");
             }
-            if state != ItemState::Idle {
+            if active {
                 let colour = if state == ItemState::Shown { "accent" } else { "running" };
                 ui.add(c, Div::new().abs(Some((disc - dot) * 0.5), Some(disc - dot - 5.0), None, None)
                     .size(dot, dot).radius(dot * 0.5).fill(ui.fill(colour))
@@ -335,6 +340,16 @@ impl Dashboard {
             }
             self.targets.push((c, Target::Item(i)));
         }
+        let apps_open = self.rail_state.3 == Some(pages::Page::Apps);
+        let apps = ui.add(row, Div::new().size(small, small).center().radius(small * 0.5)
+            .margin_ltrb(apps_lead, 0.0, 0.0, 0.0)
+            .hover(ui.fill("hover_fill")).press(ui.fill("press_fill")).interactive());
+        ui.icon(apps, Rail::Apps.icon(), small_icon, Some(if apps_open { "accent" } else { "text_variant" }));
+        self.targets.push((apps, Target::Rail(Rail::Apps)));
+        let hide = ui.add(row, Div::new().size(small, small).center().radius(small * 0.5)
+            .hover(ui.fill("hover_fill")).press(ui.fill("press_fill")).interactive());
+        ui.icon(hide, Rail::HideAll.icon(), small_icon, Some("text_variant"));
+        self.targets.push((hide, Target::Rail(Rail::HideAll)));
         self.rebuild = false;
     }
 
@@ -344,8 +359,10 @@ impl Dashboard {
     }
 
     fn tooltip_text(&self, t: Target) -> Option<String> {
-        let Target::Item(i) = t else { return None };
-        self.st.items.get(i).map(Item::tooltip)
+        match t {
+            Target::Item(i) => self.st.items.get(i).map(Item::tooltip),
+            Target::Rail(r) => Some(r.label().to_string()),
+        }
     }
 
     /// The tooltip sits beneath its disc and stays inside the panel edges.
@@ -549,7 +566,7 @@ impl Dashboard {
                 }
                 self.tip = None;
             }
-            Rail::Apps | Rail::Audio | Rail::Monitor | Rail::Files => {
+            Rail::Apps | Rail::Audio | Rail::Monitor => {
                 if self.extra.page.is_open() {
                     self.extra.page.toggle();
                 }
@@ -557,7 +574,7 @@ impl Dashboard {
                     Rail::Apps => pages::Page::Apps,
                     Rail::Audio => pages::Page::Audio,
                     Rail::Monitor => pages::Page::Monitor,
-                    _ => pages::Page::Files,
+                    _ => unreachable!("only page buttons reach this arm"),
                 });
             }
             Rail::Desktop => {
@@ -694,11 +711,6 @@ impl Dashboard {
                     }
                 }
                 CtlEvent::ScaleReleased => self.scale.release(self.now_ns),
-                CtlEvent::UiScale(scale) => {
-                    let cmd = self.command("SetDashboardScale", serde_json::json!([scale]).to_string());
-                    self.ui_scale_command = Some(cmd.id);
-                    out.commands.push(cmd);
-                }
                 CtlEvent::Grab(h) => self.anchor_call("anchor.grab", h, out),
                 CtlEvent::Release(h) => self.anchor_call("anchor.release", h, out),
                 CtlEvent::Hover(h) => {
@@ -725,17 +737,17 @@ impl Dashboard {
         if !self.st.items.is_empty() {
             bottom -= DOCK_GAP_M + self.last_size[1] * METRES_PER_PX;
         }
-        let frame = self.frame.unbent();
-        let (left, _) = frame.point(frame.left(), 0.0);
-        Some(keyboard::Launcher { left: left.x, center_x: frame.centre.x, bottom, z })
+        let frame = self.frame;
+        let left = frame.point(frame.left(), 0.0);
+        Some(keyboard::Launcher { left: left.x, center_x: frame.point(0.0, 0.0).x, bottom, z })
     }
 
-    /// Align the first disc with the main window, excluding the variable tooltip gutter.
+    /// Align the first dock slot with the main window, excluding the variable tooltip gutter.
     fn dock_pose(&self, size_px: [f32; 2], bottom: f32) -> Pose {
-        let frame = self.frame.unbent();
+        let frame = self.frame;
         let m = glam::Vec2::from_array(size_px) * METRES_PER_PX;
         let inset = self.ui.rect(self.targets[0].0).x * METRES_PER_PX;
-        frame.attach(frame.left() - inset, bottom - frame.centre.y - DOCK_GAP_M, m, -1.0, 1.0)
+        frame.attach(frame.left() - inset, bottom - frame.point(0.0, 0.0).y - DOCK_GAP_M, m, -1.0, 1.0)
     }
 
     fn output_dock(&mut self, bottom: f32, out: &mut Output) {
@@ -755,7 +767,7 @@ impl Dashboard {
         let placement = Placement::Anchor(pose);
         let set = self.full || self.dock_pose.is_none() || size != self.last_size;
         if let Some(mut display) = display {
-            display.prims.extend(self.targets.iter().map(|(id, _)| Primitive::InputRegion(self.ui.rect(*id))));
+            display.prims.extend(crate::model::hull(self.targets.iter().map(|(id, _)| self.ui.rect(*id))).map(Primitive::InputRegion));
             if let Some((popover, _)) = self.menu.as_ref().and_then(|menu| menu.nodes) {
                 display.prims.push(Primitive::InputRegion(self.ui.rect(popover)));
             }
@@ -792,7 +804,7 @@ impl Dashboard {
                 return None;
             }
         };
-        self.ctl.set_ui_scales(&layout.ui_scales, layout.scale());
+        self.extra.page.set_ui_scales(&layout.ui_scales, layout.scale());
         if !layout.open {
             self.st.base_logical = None;
         } else if self.st.base_logical.is_none() || layout.base_logical.is_some() {
@@ -806,20 +818,20 @@ impl Dashboard {
             settings.base_logical = glam::Vec2::new(w, h);
         }
         let wl = model::window_layout(&layout, &settings, ember_layout::spec::ANCHOR_DISTANCE_DEFAULT, self.st.visible);
-        settings.window_scale = 1.0;
-        let reference = model::window_layout(&layout, &settings, ember_layout::spec::ANCHOR_DISTANCE_DEFAULT, self.st.visible);
-        self.frame = if layout.tiles.iter().any(|tile| !tile.locked) {
-            MainFrame::from_layout(&reference)
+        const MIN_CHROME_FRACTION: f32 = 0.8;
+        let mut size = settings.main_slot_size(layout.gap());
+        if let Some(primary) = ember_layout::predict::main_window(&layout)
+            && let Some(tile) = wl.panels.iter().find(|p| {
+                p.window == primary && p.instance == WindowInstance::Tile && p.popup_of.is_none()
+            })
+        {
+            size = (size * MIN_CHROME_FRACTION).max(glam::Vec2::from_array(tile.size_m));
         } else {
-            None
-        }.unwrap_or_else(|| MainFrame::fallback(1.0));
-        // Above unity the top-left stays fixed. Move the controls below the
-        // enlarged main window while keeping the status row and rail anchored.
-        if self.scale.value > 1.0 && layout.tiles.iter().any(|tile| !tile.locked) {
-            let extra = self.frame.size.y * (self.scale.value - 1.0);
-            self.frame.centre.y -= extra * 0.5;
-            self.frame.size.y += extra;
+            // No main window: follow the default rectangle at the slider's scale, as a window would.
+            let scaled = size * settings.window_scale.clamp(ember_layout::spec::WINDOW_SCALE_MIN, ember_layout::spec::WINDOW_SCALE_MAX);
+            size = (size * MIN_CHROME_FRACTION).max(scaled);
         }
+        self.frame = MainFrame { size };
         if !self.full && self.last_windows.as_ref() == Some(&wl) {
             return None;
         }
@@ -1009,13 +1021,6 @@ impl Module for Dashboard {
                 Event::Pointer { panel: keyboard::KEYBOARD, hand, x, y, kind } => {
                     self.kb.pointer_keys(*hand, (*x, *y), *kind, u.poses.as_ref(), u.time_ns, &mut out)
                 }
-                Event::CommandResult { id, result } if self.ui_scale_command == Some(*id) => {
-                    self.ui_scale_command = None;
-                    if !matches!(result, CommandResult::Ok(_)) {
-                        self.windows_dirty = true;
-                        log_string(LOG_WARN, format!("dashboard: UI scale change failed: {result:?}"));
-                    }
-                }
                 Event::CommandResult { id, result } => match result {
                     CommandResult::Ok(body) => {
                         if !self.status.result(*id, Some(body)) {
@@ -1069,7 +1074,7 @@ impl Module for Dashboard {
         }
         // Windows first: the panels below hang off the main window.
         out.windows = self.windows();
-        let frame = self.frame.unbent();
+        let frame = self.frame;
         self.status.output(&frame, true, &mut out);
         let patchbay_open = self.pages.current() == Some(pages::Page::Audio);
         if patchbay_open {
@@ -1093,7 +1098,7 @@ impl Module for Dashboard {
         self.games.output(launcher, u.time_ns, &mut out);
         self.extra.page.placement = frame.attach(0.0, 0.0, glam::Vec2::ZERO, 0.0, 0.0);
         self.extra.page.output(&mut out);
-        self.pages.output(&self.frame.unbent(), &mut out);
+        self.pages.output(&self.frame, &mut out);
         if rebuilt {
             out.objects = self.objects();
         }
@@ -1212,29 +1217,38 @@ mod tests {
             ]))
             .unwrap();
         let dl = dock_display(&out).expect("dock display list");
-        assert_eq!(dl.prims.iter().filter(|p| matches!(p, Primitive::Glass { .. })).count(), 2);
+        let bubbles: Vec<_> = dl.prims.iter().filter_map(|p| match p {
+            Primitive::Glass { rect, .. } => Some(*rect),
+            _ => None,
+        }).collect();
+        assert_eq!(bubbles, [d.ui.rect(d.targets[1].0)]);
         assert!(dl.prims.iter().any(|p| matches!(p, Primitive::Image(i) if i.id == "app:org.gnome.Nautilus.desktop" && i.tint.is_none())));
+        let indicators: Vec<_> = dl.prims.iter().filter_map(|p| match p {
+            Primitive::Rect { fill, shadow: Some(_), .. } => Some(fill),
+            _ => None,
+        }).collect();
+        assert_eq!(indicators, [&d.ui.fill("accent")]);
         let rail = panel_set(&out, rail::PANEL).unwrap();
         assert!(!rail.display.prims.iter().any(|p| matches!(p, Primitive::Glass { .. })));
-        for icon in ["icon:home", "icon:hide-all", "icon:keyboard", "icon:power"] {
+        for icon in ["icon:home", "icon:keyboard", "icon:power"] {
             assert!(rail.display.prims.iter().any(|p| matches!(p, Primitive::Image(i) if i.id == icon)), "{icon}");
             assert!(!dl.prims.iter().any(|p| matches!(p, Primitive::Image(i) if i.id == icon)), "{icon}");
         }
         let desc = panel_set(&out, DOCK).unwrap();
         let Placement::Anchor(pose) = desc.placement else { panic!() };
         let Placement::Anchor(rail_pose) = rail.placement else { panic!() };
-        let first = dl.prims.iter().find_map(|p| match p {
-            Primitive::Glass { rect, .. } => Some(rect),
-            _ => None,
-        }).unwrap();
-        let disc_left = pose.pos[0] - desc.width_m * 0.5 + first.x * METRES_PER_PX;
-        assert!((disc_left - d.frame.left()).abs() < 1e-6);
+        let first = d.ui.rect(d.targets[0].0);
+        let slot_left = pose.pos[0] - desc.width_m * 0.5 + first.x * METRES_PER_PX;
+        assert!((slot_left - d.frame.left()).abs() < 1e-6);
         assert!((rail_pose.pos[0] + rail.width_m * 0.5) < -0.8);
         assert!(pose.pos[1] + desc.display.size[1] * METRES_PER_PX * 0.5 < d.controls_bottom.unwrap().0);
         assert_eq!(desc.width_m, dl.size[0] * METRES_PER_PX);
         assert!(out.panels.iter().any(|p| matches!(p, PanelUpdate::Set { id: status::PANEL, .. })), "status row");
         assert!(out.panels.iter().any(|p| matches!(p, PanelUpdate::Set { id: controls::PANEL, .. })), "window controls");
-        assert_eq!(out.objects.len(), 12, "ten rail entries and two items");
+        assert_eq!(out.objects.len(), 10, "six rail entries, the All apps and Minimize all buttons and two items");
+        assert!(d.targets.iter().any(|(_, t)| *t == Target::Rail(Rail::Apps)), "All apps is in the dock");
+        assert!(d.targets.iter().any(|(_, t)| *t == Target::Rail(Rail::HideAll)), "so is Minimize all");
+        assert!(!d.rail.targets.iter().any(|(_, r)| matches!(r, Rail::Apps | Rail::HideAll)), "and neither is on the rail");
         // Find the second item's rect from the offered objects and click it.
         let rect = out
             .objects
@@ -1286,14 +1300,14 @@ mod tests {
         let out = d
             .update(&ev(vec![
                 Event::Pointer {
-                    panel: rail::PANEL,
+                    panel: DOCK,
                     hand: Hand::Left,
                     x,
                     y,
                     kind: PointerKind::Down(Button::Primary),
                 },
                 Event::Pointer {
-                    panel: rail::PANEL,
+                    panel: DOCK,
                     hand: Hand::Left,
                     x,
                     y,
@@ -1361,26 +1375,27 @@ mod tests {
         for (main, sides) in [(true, 0), (true, 1), (true, 2), (false, 1), (false, 0)] {
             let mut d = Dashboard::new();
             let n = usize::from(main) + sides;
-            let (w, h) = ember_layout::predict::default_tile([1920.0, 1080.0], 2.0, n);
-            let tiles: Vec<_> = (0..n).map(|i| serde_json::json!({
+            let (w, h) = ember_layout::predict::default_tile([1920.0, 1080.0], 16.0);
+            let (rects, width, height) = ember_layout::predict::pack_tiles(&vec![(w, h); n], 16.0, 4096.0, h);
+            let tiles: Vec<_> = rects.into_iter().enumerate().map(|(i, r)| serde_json::json!({
                 "id": format!("win:{i}"), "locked": !main || i > 0,
-                "x": 16.0 + i as f32 * (w + 16.0), "y": 16, "width": w, "height": h
+                "x": r.x, "y": r.y, "width": r.w, "height": r.h
             })).collect();
             let layout = serde_json::json!({
-                "open": true, "view_open": true, "ready": true, "row_height": 1080,
+                "open": true, "view_open": true, "ready": true, "row_height": height,
                 "base_logical": [1920, 1080], "tiles": tiles,
-                "monitor": {"width": (w + 16.0) * n.max(1) as f32 + 16.0, "height": 1080, "scale": 2}
+                "monitor": {"width": width.max(1920.0), "height": height, "scale": 2}
             });
             let out = d.update(&ev(vec![
                 Event::BusSignal { name: "ItemsChanged".into(), body: items_json() },
                 Event::BusSignal { name: "LayoutChanged".into(), body: layout.to_string() },
             ])).unwrap();
-            let frame = d.frame.unbent();
-            assert!(frame.centre.x.abs() < 1e-5);
+            let frame = d.frame;
+            assert_eq!(frame, MainFrame::default());
             let rail = panel_set(&out, rail::PANEL).unwrap();
             let Placement::Anchor(pose) = rail.placement else { panic!() };
             let rail_right = pose.pos[0] + rail.width_m * 0.5;
-            assert!((frame.left() - rail_right - 0.12).abs() < 1e-5);
+            assert!((frame.left() - rail_right - 0.055).abs() < 1e-5);
             let dock = panel_set(&out, DOCK).unwrap();
             let Placement::Anchor(dock_pose) = dock.placement else { panic!() };
             let first = d.ui.rect(d.targets[0].0);
@@ -1390,9 +1405,10 @@ mod tests {
             let windows = out.windows.unwrap();
             let mut right = frame.size.x * 0.5;
             for (i, window) in windows.panels.iter().enumerate() {
+                assert!(glam::Vec2::from_array(window.size_m).abs_diff_eq(frame.size, 1e-5));
                 let Placement::Anchor(pose) = window.placement else { panic!() };
                 if main && i == 0 {
-                    assert!(pose.pos[0].abs() < 1e-5);
+                    assert!(glam::Vec3::from_array(pose.pos).abs_diff_eq(ember_layout::spec::MAIN_AREA_OFFSET, 1e-5));
                     continue;
                 }
                 let x = if windows.curved {
@@ -1408,40 +1424,44 @@ mod tests {
     }
 
     #[test]
-    fn app_ui_slider_commits_on_release_and_preserves_vr_size() {
-        let mut d = Dashboard::new();
-        let layout = |scale: f32| {
-            let width = 3840.0 / scale;
-            let height = 2160.0 / scale;
-            let gap = (32.0 / scale).round();
-            Event::BusSignal {
-                name: "LayoutChanged".into(),
-                body: serde_json::json!({
-                    "open": true, "view_open": true, "ready": true, "row_height": height,
-                    "monitor": {"width": width, "height": height, "scale": scale},
-                    "ui_scales": [1.0, 1.5, 2.0, 3.0], "base_logical": [width, height], "tile_gap": gap,
-                    "tiles": [{"id": "a", "x": gap, "y": gap, "width": width - 2.0 * gap, "height": height - 2.0 * gap}]
-                }).to_string(),
-            }
+    fn chrome_tracks_the_primary_window_until_it_reaches_its_minimum_frame() {
+        let preview = |width, height, scale| {
+            let mut d = Dashboard::new();
+            d.scale.value = scale;
+            let layout = serde_json::json!({
+                "open": true, "view_open": true, "ready": true, "row_height": 1080,
+                "base_logical": [1920, 1080],
+                "tiles": [{"id": "win:1", "x": 16, "y": 16, "width": width, "height": height}]
+            });
+            let out = d.update(&ev(vec![Event::BusSignal {
+                name: "LayoutChanged".into(), body: layout.to_string(),
+            }])).unwrap();
+            let rail = panel_set(&out, rail::PANEL).unwrap().placement.clone();
+            let status = panel_set(&out, status::PANEL).unwrap().placement.clone();
+            let controls = panel_set(&out, controls::PANEL).unwrap().placement.clone();
+            let tile = out.windows.unwrap().panels.remove(0);
+            let anchor_pos = |placement| {
+                let Placement::Anchor(pose) = placement else { panic!() };
+                glam::Vec3::from_array(pose.pos)
+            };
+            (anchor_pos(rail), anchor_pos(status), anchor_pos(controls), tile, d.frame)
         };
-        let initial = d.update(&ev(vec![layout(2.0)])).unwrap();
-        let before = initial.windows.unwrap().panels[0].size_m;
-        let [x, y, w, h] = d.ctl.ui_slider_rect().unwrap();
-        let [top_x, top_y, top_w, top_h] = d.ctl.slider_rect().unwrap();
-        assert_eq!((x, w), (top_x, top_w));
-        assert!(y >= top_y + top_h && w > 100.0 && h > 0.0);
-        let pointer = |x, kind| ptr(controls::PANEL, x, y + h * 0.5, kind);
-        let press = d.update(&ev(vec![pointer(x + 1.0, PointerKind::Down(Button::Primary))]));
-        assert!(bridge_calls(&press).is_empty());
-        let drag = d.update(&ev(vec![pointer(x + w / 3.0, PointerKind::Move)]));
-        assert!(bridge_calls(&drag).is_empty());
-        let up = d.update(&ev(vec![pointer(x + w / 3.0, PointerKind::Up(Button::Primary))]));
-        assert_eq!(bridge_calls(&up), [("SetDashboardScale".into(), "[1.5]".into())]);
-        assert_eq!(d.scale.value, 1.0);
-        for scale in [1.5, 3.0] {
-            let updated = d.update(&ev(vec![layout(scale)])).unwrap().windows.unwrap();
-            let size = updated.panels[0].size_m;
-            assert!((size[0] - before[0]).abs() < 0.002 && (size[1] - before[1]).abs() < 0.002);
+        let (rail, status, controls, default_tile, default_frame) = preview(1888, 1048, 1.0);
+        let (closer_rail, closer_status, closer_controls, tile, frame) = preview(1888, 1048, 0.9);
+        assert!(frame.size.abs_diff_eq(glam::Vec2::from_array(tile.size_m), 1e-6));
+        assert!(closer_rail.x > rail.x);
+        assert!(closer_status.x > status.x && closer_status.y < status.y);
+        assert!(closer_controls.y > controls.y);
+        let minimum = preview(1888, 1048, 0.8);
+        for (w, h, scale) in [(640, 480, 1.0), (1888, 1048, 0.5)] {
+            let (new_rail, new_status, new_controls, small_tile, small_frame) = preview(w, h, scale);
+            assert!(small_frame.size.abs_diff_eq(default_frame.size * 0.8, 1e-6));
+            assert!(new_rail.abs_diff_eq(minimum.0, 1e-6));
+            assert!(new_status.abs_diff_eq(minimum.1, 1e-6));
+            assert!(new_controls.abs_diff_eq(minimum.2, 1e-6));
+            assert_eq!(default_tile.placement, small_tile.placement);
+            assert!(small_tile.size_m[0] < default_tile.size_m[0]);
+            assert!(small_tile.size_m[1] < default_tile.size_m[1]);
         }
     }
 
@@ -1467,6 +1487,8 @@ mod tests {
         let window = &initial_out.windows.as_ref().unwrap().panels[0];
         let Placement::Anchor(wpose) = &window.placement else { panic!() };
         assert!(pose.pos[1] < wpose.pos[1] - window.size_m[1] * 0.5, "under the main window");
+        assert!(x > ctl.display.size[0] * 0.5, "the size slider sits in the right half of the strip");
+        assert!(ctl.display.size[0] > 1000.0, "the strip spans the window");
         let y = y + h / 2.0;
         let half_knob = d.ctl.ui.dim("slider.knob") / 2.0;
         let track_x = |fraction| x + half_knob + (w - 2.0 * half_knob) * fraction;
@@ -1475,6 +1497,14 @@ mod tests {
             if rect.w == 2.0 * half_knob
                 && (rect.x + rect.w * 0.5 - unity).abs() < 1e-4
                 && (rect.y + rect.h * 0.5 - y).abs() < 1e-4)));
+        let squares: Vec<_> = ctl.display.prims.iter().filter_map(|p| match p {
+            Primitive::Rect { rect, border: Some(_), .. } if rect.w == rect.h => Some(rect),
+            _ => None,
+        }).collect();
+        let [small, large] = squares.as_slice() else { panic!("expected two square icons") };
+        assert!(small.w < large.w && small.x + small.w < x && large.x > x + w);
+        assert!((small.y + small.h * 0.5 - y).abs() < 1e-4);
+        assert!((large.y + large.h * 0.5 - y).abs() < 1e-4);
         assert!(!ctl.display.prims.iter().any(|p| matches!(p, Primitive::Text(_))));
         let cptr = |x, y, kind| ptr(controls::PANEL, x, y, kind);
         let update = |time_ns, events| Update {
@@ -1496,15 +1526,18 @@ mod tests {
                 ..
             }
         )));
-        for id in [DOCK, controls::PANEL, status::PANEL] {
-            assert!(!down.panels.iter().any(|update| matches!(update,
-                PanelUpdate::Set { id: changed, .. } | PanelUpdate::Place { id: changed, .. } if *changed == id
-            )), "scaling must leave {id:?} anchored");
+        for id in [controls::PANEL, status::PANEL] {
+            assert!(down.panels.iter().any(|update| matches!(update,
+                PanelUpdate::Place { id: changed, .. } if *changed == id
+            )), "scaling should move {id:?} inward");
         }
         assert_eq!(d.scale.value, 0.5);
         assert!((down.windows.unwrap().panels[0].size_m[0] - initial * 0.5).abs() < 1e-5);
-        d.update(&update(15, vec![cptr(track_x(0.3), y, PointerKind::Move)]));
+        let below_minimum = d.update(&update(15, vec![cptr(track_x(0.3), y, PointerKind::Move)])).unwrap();
         assert_eq!(d.scale.value, 0.75);
+        assert!(!below_minimum.panels.iter().any(|update| matches!(update,
+            PanelUpdate::Place { id, .. } if [controls::PANEL, status::PANEL].contains(id)
+        )));
         let detent = d.update(&update(20, vec![cptr(unity, y, PointerKind::Move)])).unwrap();
         assert!(detent.commands.iter().any(|c| matches!(
             c.kind,

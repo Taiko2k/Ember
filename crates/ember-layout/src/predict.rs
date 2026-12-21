@@ -1,21 +1,16 @@
 //! Predicted layouts (FEATURES 2.25): what the extension will report after a VR-side request,
 //! worked out locally so the slots move at once. The tiling rules mirror the extension's
-//! (`_row` / `_tileRects`, DBUS.md, FEATURES 2.5-2.12): the main window first, then the locked side
-//! slots in the order they were locked; 16 px gaps, the monitor widens 1.25x for
-//! two tiles and 2x for three or more (capped at 8192 px), default tile = the equal share of the
-//! row, custom sizes kept, tiles centred in the row. Approximate where the extension depends on
-//! the apps (limits of new windows, shelf sizes); the real layout confirms or corrects it.
+//! (DBUS.md, FEATURES 2.5-2.12): every tile defaults to the single-window size. The capture
+//! packs tiles onto additional rows when the stream width limit is reached. The real layout
+//! confirms or corrects the prediction for app-specific details such as resize limits.
 //!
 //! Pure: no I/O, no clock.
 
+use crate::Rect;
 use crate::ext::{ExtLayout, ExtLimits, ExtPinned, ExtTile, PinMode};
 
 /// Logical px between tiles and around the edge (FEATURES 2.9).
 pub const TILE_GAP: f32 = 16.0;
-/// Monitor width factor for two tiles (FEATURES 2.6).
-pub const WIDTH_SCALE_SPLIT: f32 = 1.25;
-/// Monitor width factor for three or more tiles (FEATURES 2.7).
-pub const WIDTH_SCALE_MULTIPLE: f32 = 2.0;
 /// Largest stream side (physical px).
 pub const DASH_MAX_PX: f32 = 8192.0;
 /// A tile whose size is this close to the default is treated as not customised (px).
@@ -50,27 +45,37 @@ struct Slot {
     locked: bool,
 }
 
-fn width_scale(n: usize) -> f32 {
-    match n {
-        0 | 1 => 1.0,
-        2 => WIDTH_SCALE_SPLIT,
-        _ => WIDTH_SCALE_MULTIPLE,
-    }
+/// Default size in logical px, at the supplied logical gap.
+pub fn default_tile(base: [f32; 2], gap: f32) -> (f32, f32) {
+    (base[0].floor() - 2.0 * gap, base[1].floor() - 2.0 * gap)
 }
 
-/// Physical px of the stream's base width for `n` tiles.
-fn base_width_px(base: [f32; 2], scale: f32, n: usize) -> f32 {
-    DASH_MAX_PX.min(2.0 * (base[0] * scale * width_scale(n) / 2.0).round())
+/// Full-size capture rectangles and their total bounds in logical px.
+pub fn pack_tiles(sizes: &[(f32, f32)], gap: f32, max_width: f32, default_height: f32) -> (Vec<Rect>, f32, f32) {
+    let (mut x, mut y) = (gap, gap);
+    let mut row_height = default_height;
+    let mut width = 0.0_f32;
+    let rects = sizes.iter().map(|&(w, h)| {
+        if x > gap && x + w + gap > max_width {
+            x = gap;
+            y += row_height + gap;
+            row_height = 0.0;
+        }
+        let rect = Rect::new(x, y, w, h);
+        x += w + gap;
+        width = width.max(x);
+        row_height = row_height.max(h);
+        rect
+    }).collect();
+    (rects, width, y + row_height + gap)
 }
 
-/// Default tile size (logical px) with `n` tiles.
-pub fn default_tile(base: [f32; 2], scale: f32, n: usize) -> (f32, f32) {
-    tile_size(base, scale, n, TILE_GAP)
-}
-
-fn tile_size(base: [f32; 2], scale: f32, n: usize, g: f32) -> (f32, f32) {
-    let w = ((base_width_px(base, scale, n) / scale - g * (n as f32 + 1.0)) / n.max(1) as f32).floor();
-    (w, base[1].floor() - 2.0 * g)
+/// Align capture dimensions for the common GNOME scales, including 250%.
+pub fn capture_dimension(pixels: f32) -> f32 {
+    [60.0, 10.0, 2.0].into_iter()
+        .map(|step| step * (pixels / step).ceil())
+        .find(|&aligned| aligned <= DASH_MAX_PX)
+        .unwrap_or(DASH_MAX_PX)
 }
 
 /// The layout the extension reports once `layout`'s tiles are replaced by `slots`.
@@ -78,34 +83,20 @@ fn retile(layout: &ExtLayout, base: [f32; 2], slots: &[Slot], pinned: Vec<ExtPin
     let mon = layout.monitor.as_ref()?;
     let scale = mon.scale.max(1.0);
     let g = layout.gap();
-    let n = slots.len();
-    let (dw, dh) = tile_size(base, scale, n, g);
-    let sizes: Vec<(f32, f32)> = slots.iter().map(|s| s.custom.unwrap_or((dw, dh))).collect();
-    let row_width = sizes.iter().map(|s| s.0 + g).sum::<f32>() + g;
-    // The shelf (pinned windows that are not tiles) sits under the row at its own size.
-    let shelf: Vec<(f32, f32)> = pinned.iter().filter(|p| !p.tile).map(|p| (p.width.max(1.0), p.height.max(1.0))).collect();
-    let shelf_width = shelf.iter().map(|s| s.0 + g).sum::<f32>() + g;
-    let shelf_height = shelf.iter().map(|s| s.1).fold(0.0, f32::max) + if shelf.is_empty() { 0.0 } else { g };
-    let row_height = sizes.iter().map(|s| s.1).fold(dh, f32::max) + 2.0 * g;
-    let base_w_px = base_width_px(base, scale, n);
-    let width_px = DASH_MAX_PX.min(base_w_px.max(2.0 * (row_width.max(shelf_width) * scale / 2.0).ceil()));
-    let height_px = DASH_MAX_PX.min(2.0 * ((base[1] * scale).max((row_height + shelf_height) * scale) / 2.0).ceil());
+    let default = default_tile(base, g);
+    let mut sizes: Vec<_> = slots.iter().map(|s| s.custom.unwrap_or(default)).collect();
+    sizes.extend(pinned.iter().filter(|p| !p.tile).map(|p| (p.width.max(1.0), p.height.max(1.0))));
+    let (rects, width, height) = pack_tiles(&sizes, g, DASH_MAX_PX / scale, default.1);
+    let width_px = capture_dimension(base[0].max(width) * scale);
+    let height_px = capture_dimension(base[1].max(height) * scale);
     let (mw, mh) = (width_px / scale, height_px / scale);
-    let row_area = row_height.min(mh);
-
-    let total: f32 = sizes.iter().map(|s| s.0).sum();
-    let available = mw - g * (n as f32 + 1.0);
-    let factor = (available / total.max(1.0)).min(1.0);
-    let mut x = ((mw - total * factor - (n as f32 - 1.0).max(0.0) * g) / 2.0).floor();
-    let mut tiles = Vec::with_capacity(n);
-    for (s, size) in slots.iter().zip(&sizes) {
-        let w = (size.0 * factor).floor().max(1.0);
-        let h = size.1.min(row_area - 2.0 * g);
-        tiles.push(ExtTile { id: s.id.clone(), title: s.title.clone(), x, y: ((row_area - h) / 2.0).floor(), width: w, height: h, limits: s.limits, locked: s.locked });
-        x += w + g;
-    }
-    // Pinned entries follow their tile; the shelf runs left to right under the row.
-    let mut shelf_x = g;
+    let row_area = rects.iter().take(slots.len()).map(|r| r.bottom() + g).fold(base[1].floor(), f32::max).min(mh);
+    let mut rects = rects.into_iter();
+    let tiles: Vec<_> = slots.iter().zip(&mut rects).map(|(slot, rect)| ExtTile {
+        id: slot.id.clone(), title: slot.title.clone(), x: rect.x, y: rect.y,
+        width: rect.w, height: rect.h, limits: slot.limits, locked: slot.locked,
+    }).collect();
+    // Pins with a tile share its capture. Other pins follow the tiles.
     let pinned = pinned
         .into_iter()
         .map(|mut p| {
@@ -113,8 +104,9 @@ fn retile(layout: &ExtLayout, base: [f32; 2], slots: &[Slot], pinned: Vec<ExtPin
                 (p.x, p.y, p.width, p.height) = (t.x, t.y, t.width, t.height);
             } else {
                 p.tile = false;
-                (p.x, p.y) = (shelf_x, row_area);
-                shelf_x += p.width.max(1.0) + g;
+                if let Some(rect) = rects.next() {
+                    (p.x, p.y) = (rect.x, rect.y);
+                }
             }
             p
         })
@@ -137,13 +129,12 @@ fn retile(layout: &ExtLayout, base: [f32; 2], slots: &[Slot], pinned: Vec<ExtPin
 
 /// The tiles of `layout` as slots; sizes that differ from the default are custom.
 fn slots_of(layout: &ExtLayout, base: [f32; 2]) -> Vec<Slot> {
-    let scale = layout.monitor.as_ref().map_or(1.0, |m| m.scale.max(1.0));
-    let (dw, dh) = tile_size(base, scale, layout.tiles.len(), layout.gap());
+    let (width, dh) = default_tile(base, layout.gap());
     layout
         .tiles
         .iter()
         .map(|t| {
-            let customised = (t.width - dw).abs() > DEFAULT_EPS_PX || (t.height - dh).abs() > DEFAULT_EPS_PX;
+            let customised = (t.width - width).abs() > DEFAULT_EPS_PX || (t.height - dh).abs() > DEFAULT_EPS_PX;
             Slot { id: t.id.clone(), title: t.title.clone(), limits: t.limits, custom: customised.then_some((t.width, t.height)), locked: t.locked }
         })
         .collect()
@@ -189,7 +180,7 @@ pub fn predict(layout: &ExtLayout, base: [f32; 2], change: &Change) -> Option<Pr
     let is_locked = |slots: &[Slot], id: &str| slots.iter().any(|s| s.id == id && s.locked);
     match change {
         // A locked window's launcher item only focuses it.
-        Change::Toggle(id) if is_locked(&slots, id) => return None,
+        Change::Toggle(id) if is_locked(&slots, id) || (is_tile(&slots, id) && layout.blocked.contains(id)) => return None,
         Change::Toggle(id) if is_tile(&slots, id) => return hide(layout, base, id, slots, pinned),
         Change::Toggle(id) | Change::Show(id) | Change::Lock { id, slot: -1 | 0 } if !is_tile(&slots, id) => {
             let lock = matches!(change, Change::Lock { slot: -1, .. });
@@ -366,35 +357,21 @@ mod tests {
     /// What the extension reports for `ids` at monitor scale 2 (all default sizes): the first is
     /// the main window and the rest are locked, or all are locked when `main` is false.
     fn layout(ids: &[&str], main: bool) -> ExtLayout {
-        let n = ids.len();
-        let (dw, dh) = default_tile(BASE, 2.0, n);
-        let g = TILE_GAP;
-        let width_px = DASH_MAX_PX.min(2.0 * (BASE[0] * 2.0 * width_scale(n) / 2.0).round());
-        let mw = width_px / 2.0;
-        let total = dw * n as f32;
-        let x0 = ((mw - total - (n as f32 - 1.0).max(0.0) * g) / 2.0).floor();
-        ExtLayout {
+        let layout = ExtLayout {
             open: true,
             view_open: true,
             ready: true,
-            monitor: Some(ExtMonitor { width: mw, height: 1080.0, scale: 2.0, ..Default::default() }),
-            row_height: 1080.0,
-            tiles: ids
-                .iter()
-                .enumerate()
-                .map(|(i, id)| ExtTile {
-                    id: (*id).into(),
-                    x: x0 + i as f32 * (dw + g),
-                    y: g,
-                    width: dw,
-                    height: dh,
-                    limits: Some(ExtLimits { min: [360.0, 200.0], max: [2400.0, 1512.0] }),
-                    locked: i > 0 || !main,
-                    ..Default::default()
-                })
-                .collect(),
+            monitor: Some(ExtMonitor { scale: 2.0, ..Default::default() }),
             ..Default::default()
-        }
+        };
+        let slots: Vec<_> = ids.iter().enumerate().map(|(i, id)| Slot {
+            id: (*id).into(),
+            title: String::new(),
+            limits: Some(ExtLimits { min: [360.0, 200.0], max: [2400.0, 1512.0] }),
+            custom: None,
+            locked: i > 0 || !main,
+        }).collect();
+        retile(&layout, BASE, &slots, vec![]).unwrap()
     }
 
     fn ids(l: &ExtLayout) -> Vec<&str> {
@@ -403,10 +380,16 @@ mod tests {
 
     #[test]
     fn default_tiles_match_the_documented_sizes() {
-        // FEATURES 2.5-2.7: 1888x1048, 1176x1048 (stream 4800 px = 2400 logical), ~1258 for three.
-        assert_eq!(default_tile(BASE, 2.0, 1), (1888.0, 1048.0));
-        assert_eq!(default_tile(BASE, 2.0, 2), (1176.0, 1048.0));
-        assert_eq!(default_tile(BASE, 2.0, 3).0, 1258.0);
+        let base = [1536.0, 864.0];
+        let size = default_tile(base, 13.0);
+        assert_eq!(size, (1510.0, 838.0));
+        let (tiles, width, height) = pack_tiles(&[size; 3], 13.0, DASH_MAX_PX / 2.5, size.1);
+        assert_eq!((width, height), (3059.0, 1715.0));
+        assert_eq!(tiles, vec![
+            Rect::new(13.0, 13.0, 1510.0, 838.0),
+            Rect::new(1536.0, 13.0, 1510.0, 838.0),
+            Rect::new(13.0, 864.0, 1510.0, 838.0),
+        ]);
     }
 
     fn locked(l: &ExtLayout) -> Vec<bool> {
@@ -429,6 +412,13 @@ mod tests {
     }
 
     #[test]
+    fn selecting_a_blocked_main_tile_leaves_it_in_place() {
+        let mut current = layout(&["main"], true);
+        current.blocked.push("main".into());
+        assert!(predict(&current, BASE, &Change::Toggle("main".into())).is_none());
+    }
+
+    #[test]
     fn locking_and_the_extensions_layout() {
         // Lock the main window: the row keeps it, now locked and with no main window.
         let p = predict(&layout(&["a"], true), BASE, &Change::Lock { id: "a".into(), slot: -1 }).unwrap();
@@ -445,18 +435,19 @@ mod tests {
         for (x, y) in two.layout.tiles.iter().zip(&want.tiles) {
             assert_eq!((x.x, x.y, x.width, x.height, x.locked), (y.x, y.y, y.width, y.height, y.locked));
         }
-        assert_eq!(two.layout.desired_width_px, Some(4800));
+        assert_eq!(two.layout.desired_width_px, Some(7680));
         // A locked window's launcher item only focuses it; the main window's item hides it.
         assert!(predict(&two.layout, BASE, &Change::Toggle("a".into())).is_none());
         let back = predict(&two.layout, BASE, &Change::Toggle("b".into())).unwrap();
         assert_eq!(ids(&back.layout), ["a"]);
-        // Locking again and showing a third: the row widens to twice the base.
+        // Locking again and showing a third: the capture gains a second row.
         let both = predict(&two.layout, BASE, &Change::Lock { id: "b".into(), slot: -1 }).unwrap();
         assert_eq!(ids(&both.layout), ["a", "b"]);
         let three = predict(&both.layout, BASE, &Change::Show("c".into())).unwrap();
         assert_eq!(ids(&three.layout), ["c", "a", "b"]);
         assert_eq!(three.layout.desired_width_px, Some(7680));
-        assert_eq!(three.layout.tiles[0].width, 1258.0);
+        assert_eq!(three.layout.desired_height_px, Some(4320));
+        assert!(three.layout.tiles.iter().all(|tile| tile.width == 1888.0));
         // Nothing to do: locking a locked window, unlocking the main one, unknown ids.
         assert!(predict(&three.layout, BASE, &Change::Lock { id: "a".into(), slot: -1 }).is_none());
         assert!(predict(&three.layout, BASE, &Change::Lock { id: "c".into(), slot: 0 }).is_none());
@@ -481,13 +472,9 @@ mod tests {
     fn resize_keeps_the_size_clamped_to_the_limits() {
         let p = predict(&layout(&["a", "b"], true), BASE, &Change::Resize { id: "a".into(), w: 5000.0, h: 100.0 }).unwrap();
         assert_eq!((p.layout.tiles[0].width, p.layout.tiles[0].height), (2400.0, 200.0));
-        // The other tile keeps the default size, and the row stays centred.
-        assert_eq!(p.layout.tiles[1].width, 1176.0);
-        let l = &p.layout;
-        let m = l.monitor.as_ref().unwrap().width;
-        let left = l.tiles[0].x;
-        let right = m - (l.tiles[1].x + l.tiles[1].width);
-        assert!((left - right).abs() <= 1.0, "{left} {right}");
+        // The other tile keeps its full width on the next capture row.
+        assert_eq!(p.layout.tiles[1].width, 1888.0);
+        assert!(p.layout.tiles[1].y > p.layout.tiles[0].rect().bottom());
         // A locked window's custom size survives switching the main window.
         let q = predict(&layout(&["a", "b"], true), BASE, &Change::Resize { id: "b".into(), w: 2400.0, h: 900.0 }).unwrap();
         let r = predict(&q.layout, BASE, &Change::Toggle("c".into())).unwrap();
@@ -505,6 +492,9 @@ mod tests {
         assert_eq!(ids(&d.layout), ["b"]);
         assert_eq!(d.layout.pinned.len(), 1);
         assert!(!d.layout.pinned[0].tile);
+        assert_eq!(d.layout.monitor, two.monitor);
+        assert_eq!(d.layout.pinned[0].x, two.tiles[1].x);
+        assert_eq!(d.layout.pinned[0].y, two.tiles[1].y);
         // Re-attached, it becomes the main window again.
         let back = predict(&d.layout, BASE, &Change::Pin { id: "a".into(), mode: None }).unwrap();
         assert_eq!(ids(&back.layout), ["a", "b"]);

@@ -7,7 +7,7 @@ use ember_ui::{AlignItemsReexport as Align, Div, Fonts, Id, PanelSize, Theme, Ui
 use crate::{Dashboard, METRES_PER_PX, MainFrame, Rail, TIP_H, TIP_TOP, settings};
 
 pub const PANEL: PanelId = PanelId(7);
-const WINDOW_GAP_M: f32 = 0.12;
+const WINDOW_GAP_M: f32 = 0.055;
 
 pub struct SystemRail {
     pub ui: Ui,
@@ -197,7 +197,7 @@ impl SystemRail {
         if let Some(mut display) = dl {
             display
                 .prims
-                .extend(self.targets.iter().map(|(id, _)| Primitive::InputRegion(self.ui.rect(*id))));
+                .extend(crate::model::hull(self.targets.iter().map(|(id, _)| self.ui.rect(*id))).map(Primitive::InputRegion));
             if set {
                 out.panels.push(PanelUpdate::Set {
                     id: PANEL,

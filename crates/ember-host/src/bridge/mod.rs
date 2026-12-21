@@ -255,6 +255,21 @@ impl Bridge {
                 activation_stage(job, if r.is_ok() { "bridge_reply" } else { "bridge_error" });
                 unit(r)
             }
+            "HideWindow" => {
+                let id = s(0)?;
+                let result = p.call_method(method, &(id.as_str(),));
+                // Older bridges can toggle a main tile safely. A detached or locked
+                // window would instead be reattached or focused by ActivateItem.
+                if result.as_ref().is_err_and(missing_method) {
+                    let layout: String = p.call("GetLayout", &())?;
+                    let layout: serde_json::Value = serde_json::from_str(&layout)?;
+                    if layout["tiles"].as_array().is_some_and(|tiles| tiles.iter()
+                        .any(|t| t["id"] == id && t["locked"] != true)) {
+                        return unit(p.call_method("ActivateItem", &(id.as_str(),))).context("hiding main tile");
+                    }
+                }
+                unit(result)
+            }
             "CloseWindow" | "FocusWindow" | "TypeText" => unit(p.call_method(method, &(s(0)?,))),
             "SetPin" => unit(p.call_method(method, &(s(0)?, s(1)?))),
             "SetDashboardScale" => {

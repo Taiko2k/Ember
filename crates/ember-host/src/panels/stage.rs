@@ -40,7 +40,7 @@ pub fn parse_change(method: &str, args_json: &str) -> Option<Change> {
         "LockWindow" => Some(Change::Lock { id: s(0)?, slot: a.get(1)?.as_i64()? as i32 }),
         "ActivateItem" => s(0).filter(|i| i.starts_with("win:")).map(Change::Toggle),
         "HideAll" => Some(Change::HideAll),
-        "CloseWindow" => s(0).map(Change::Close),
+        "HideWindow" | "CloseWindow" => s(0).map(Change::Close),
         "ResizeWindow" => Some(Change::Resize { id: s(0)?, w: a.get(1)?.as_f64()? as f32, h: a.get(2)?.as_f64()? as f32 }),
         "SetPin" => {
             let mode = match a.get(1) {
@@ -99,14 +99,28 @@ fn tile_key(window: &str) -> String {
     format!("{window}|{:?}|", WindowInstance::Tile)
 }
 
+fn same_windows(a: &ExtLayout, b: &ExtLayout) -> bool {
+    predict::same_tiles(a, b) && a.pinned.len() == b.pinned.len()
+        && a.pinned.iter().zip(&b.pinned).all(|(x, y)| x.id == y.id && x.mode == y.mode && x.tile == y.tile)
+}
+
 fn sizes_match(a: &ExtLayout, b: &ExtLayout) -> bool {
-    predict::same_tiles(a, b) && a.tiles.iter().zip(&b.tiles).all(|(x, y)| (x.width - y.width).abs() <= SIZE_TOL_PX && (x.height - y.height).abs() <= SIZE_TOL_PX)
+    same_windows(a, b) && a.tiles.iter().zip(&b.tiles).all(|(x, y)| (x.width - y.width).abs() <= SIZE_TOL_PX && (x.height - y.height).abs() <= SIZE_TOL_PX)
 }
 
 impl Stage {
     /// The monitor size as opened (what the extension tiles from).
     pub fn base(&self) -> Option<[f32; 2]> {
         self.base
+    }
+
+    /// The default single-window slot at the current window scale (`mpp`, metres per px of the
+    /// tiles; `None` for scale 1), the size a tile in the main slot has.
+    pub fn main_slot_size(&self, mpp: Option<f32>) -> glam::Vec2 {
+        let settings = super::placement::settings_for_mpp(self.base(), mpp);
+        let gap = self.confirmed.as_ref().map_or(ember_layout::predict::TILE_GAP, ExtLayout::gap);
+        // `main_slot_size` is the 1x slot: tiles are drawn at the window scale on top of it.
+        settings.main_slot_size(gap) * (settings.mpp() / settings.base_mpp())
     }
 
     pub fn main_window(&self) -> Option<&str> {
@@ -139,8 +153,8 @@ impl Stage {
             // Matches, or the extension's final word (it had time to settle): the prediction is done.
             // A newly selected app can have a fixed size or client-side
             // minimum. Once its identity is confirmed the bridge knows its size.
-            let switched = self.confirmed.as_ref().is_some_and(|old| !predict::same_tiles(old, &layout))
-                && predict::same_tiles(&layout, &p.layout);
+            let switched = self.confirmed.as_ref().is_some_and(|old| !same_windows(old, &layout))
+                && same_windows(&layout, &p.layout);
             if switched || sizes_match(&layout, &p.layout) || now - p.at >= CORRECT_AFTER_SECS {
                 self.pending = None;
                 self.grace_until = now + GRACE_SECS;
@@ -278,18 +292,17 @@ mod tests {
 
     fn layout(ids: &[&str], mode: u32) -> ExtLayout {
         let n = ids.len();
-        let (dw, dh) = predict::default_tile([1920.0, 1080.0], 2.0, n);
-        let width = if n <= 1 { 1920.0 } else if n == 2 { 2400.0 } else { 3840.0 };
-        let total = dw * n as f32 + 16.0 * (n as f32 - 1.0).max(0.0);
-        let x0 = ((width - total) / 2.0).floor();
+        let (dw, dh) = predict::default_tile([1920.0, 1080.0], 16.0);
+        let (rects, width, height) = predict::pack_tiles(&vec![(dw, dh); n], 16.0, 4096.0, dh);
         let tiles: Vec<Value> = ids
             .iter()
-            .enumerate()
-            .map(|(i, id)| json!({"id": id, "x": x0 + i as f32 * (dw + 16.0), "y": 16, "width": dw, "height": dh, "limits": {"min": [320, 200], "max": [2400, 1500]}}))
+            .zip(rects)
+            .map(|(id, r)| json!({"id": id, "x": r.x, "y": r.y, "width": r.w, "height": r.h, "limits": {"min": [320, 200], "max": [2400, 1500]}}))
             .collect();
         let _ = mode;
         serde_json::from_value(json!({"open": true, "view_open": true, "ready": true,
-            "monitor": {"width": width, "height": 1080, "scale": 2}, "row_height": 1080, "tiles": tiles}))
+            "base_logical": [1920, 1080],
+            "monitor": {"width": width.max(1920.0), "height": height, "scale": 2}, "row_height": height, "tiles": tiles}))
         .unwrap()
     }
 
@@ -342,6 +355,23 @@ mod tests {
         s.tick(4.3);
         assert!(s.effective(4.3).is_some(), "grace");
         assert!(s.effective(5.0).is_none());
+    }
+
+    #[test]
+    fn unrelated_layout_does_not_bring_back_a_hidden_detached_window() {
+        let mut stage = Stage::default();
+        let mut current = layout(&["win:a"], 3);
+        current.pinned = serde_json::from_value(json!([{
+            "id": "win:b", "mode": "detached", "tile": false,
+            "x": 1920, "y": 16, "width": 800, "height": 600
+        }])).unwrap();
+        stage.set_layout(1, current.clone(), 0.0);
+        assert!(stage.note_command(1.0, "HideWindow", r#"["win:b"]"#));
+        stage.set_layout(2, current.clone(), 1.01);
+        assert!(stage.effective(1.01).unwrap().pinned.is_empty());
+        current.pinned.clear();
+        stage.set_layout(3, current, 1.02);
+        assert!(stage.pending.is_none());
     }
 
     #[test]

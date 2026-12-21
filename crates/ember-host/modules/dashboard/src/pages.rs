@@ -1,7 +1,7 @@
 //! Pages in the main area (concept2 rail): All apps, Audio routing (a patch bay), System
-//! monitor and Files. A page is a flat sheet over the main window, the size of the window;
+//! monitor. A page is a flat sheet over the main window, the size of the window;
 //! Home on the rail (or the same entry again) closes it. Data comes from host calls
-//! (`apps.list`, `audio.*`, `system.stats`, `files.*`), polled while the page is open.
+//! (`apps.list`, `audio.*`, `system.stats`), polled while the page is open.
 
 use ember_proto::{Button, Command, CommandId, CommandKind, Hand, Output, PanelDesc, PanelId, PanelUpdate, Placement, PointerKind, Pose};
 use ember_ui::{AlignItemsReexport as Align, Div, Fonts, Id, PanelSize, Theme, Ui};
@@ -17,7 +17,6 @@ pub enum Page {
     Apps,
     Audio,
     Monitor,
-    Files,
 }
 
 impl Page {
@@ -26,14 +25,13 @@ impl Page {
             Page::Apps => "All apps",
             Page::Audio => "Audio routing",
             Page::Monitor => "System monitor",
-            Page::Files => "Files",
         }
     }
     fn poll_ns(self) -> Option<u64> {
         match self {
             Page::Monitor => Some(NS),
             Page::Audio => Some(NS / 2),
-            Page::Apps | Page::Files => None,
+            Page::Apps => None,
         }
     }
 }
@@ -42,27 +40,6 @@ impl Page {
 pub struct App {
     pub id: String,
     pub name: String,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct Entry {
-    pub name: String,
-    pub dir: bool,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-pub struct Folder {
-    pub path: String,
-    #[serde(default)]
-    pub home: bool,
-    pub entries: Vec<Entry>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Target {
-    App(usize),
-    Entry(usize),
-    Up,
 }
 
 /// What the dashboard does for a page.
@@ -76,11 +53,10 @@ pub enum Action {
 pub struct Pages {
     ui: Ui,
     page: Option<Page>,
-    targets: Vec<(Id, Target)>,
+    targets: Vec<(Id, usize)>,
     apps: Option<Vec<App>>,
     patchbay: crate::patchbay::Patchbay,
     stats: Value,
-    folder: Option<Folder>,
     pending: Vec<(CommandId, &'static str)>,
     next_poll: u64,
     rebuild: bool,
@@ -106,7 +82,6 @@ impl Pages {
             apps: None,
             patchbay: crate::patchbay::Patchbay::new(),
             stats: Value::Null,
-            folder: None,
             pending: Vec::new(),
             next_poll: 0,
             rebuild: true,
@@ -133,9 +108,6 @@ impl Pages {
         self.page = if self.page == Some(page) { None } else { Some(page) };
         self.next_poll = 0;
         self.rebuild = true;
-        if page == Page::Files && self.page.is_some() {
-            self.folder = None;
-        }
     }
 
     pub fn close(&mut self) {
@@ -157,13 +129,11 @@ impl Pages {
         if now_ns < self.next_poll || !self.pending.is_empty() {
             return;
         }
-        let first = self.next_poll == 0;
         self.next_poll = now_ns + page.poll_ns().unwrap_or(NS / 2);
         match page {
             Page::Apps if self.apps.is_none() => self.request(next_id, "apps.list", json!({}), out),
             Page::Audio => self.request(next_id, "audio.graph", json!({}), out),
             Page::Monitor => self.request(next_id, "system.stats", json!({}), out),
-            Page::Files if self.folder.is_none() && first => self.request(next_id, "files.list", json!({"path": ""}), out),
             _ => {}
         }
     }
@@ -192,21 +162,16 @@ impl Pages {
                 self.stats = serde_json::from_str(body).unwrap_or(Value::Null);
                 true
             }
-            "files.list" => {
-                self.folder = serde_json::from_str(body).ok();
-                true
-            }
             _ => false,
         };
         self.rebuild |= changed;
         true
     }
 
-    fn header(&mut self, root: Id, title: &str) -> Id {
+    fn header(&mut self, root: Id, title: &str) {
         let ui = &mut self.ui;
         let head = ui.add(root, Div::new().row().items(Align::CENTER).gap(ui.dim("space.md")).margin_ltrb(0.0, 0.0, 0.0, ui.dim("space.lg")));
         ui.label(head, title, "title_small");
-        head
     }
 
     fn bar(ui: &mut Ui, parent: Id, label: &str, value: &str, fraction: Option<f64>, warn: bool) {
@@ -230,8 +195,16 @@ impl Pages {
         let [w, h] = self.size_px;
         let root = self.ui.root();
         let pad = self.ui.dim("space.xl");
-        let sheet = self.ui.add(root, Div::new().col().size(w, h).pad(pad).surface(self.ui.theme(), "panel").clip());
-        let head = self.header(sheet, page.title());
+        let mut sheet_div = Div::new().col().size(w, h).pad(pad).clip();
+        // All apps floats over the scene like the patch bay; the other pages keep their backing panel.
+        if page != Page::Apps {
+            sheet_div = Div::new().col().size(w, h).pad(pad).surface(self.ui.theme(), "panel").clip();
+        }
+        let sheet = self.ui.add(root, sheet_div);
+        // The All apps grid needs no title: the rail button already says where you are.
+        if page != Page::Apps {
+            self.header(sheet, page.title());
+        }
         let ui = &mut self.ui;
         let inner_w = w - 2.0 * pad;
         match page {
@@ -251,7 +224,7 @@ impl Pages {
                         ui.icon(c, &format!("app:{}", a.id), 72.0, None);
                         let name: String = if a.name.chars().count() > 13 { a.name.chars().take(12).chain(['…']).collect() } else { a.name.clone() };
                         ui.label(c, &name, "label");
-                        self.targets.push((c, Target::App(i)));
+                        self.targets.push((c, i));
                     }
                 }
             },
@@ -281,66 +254,17 @@ impl Pages {
                     }
                 }
             }
-            Page::Files => match &self.folder {
-                None => {
-                    ui.label(sheet, "Loading…", "help");
-                }
-                Some(folder) => {
-                    if !folder.home {
-                        let up = ui.button(head, Div::new().h(40.0).pad_xy(ui.dim("space.md"), 0.0).radius(ui.dim("radius.sm")));
-                        ui.icon(up, "icon:arrow-up", 22.0, Some("rail_icon"));
-                        self.targets.push((up, Target::Up));
-                    }
-                    let name = folder.path.rsplit('/').next().unwrap_or("");
-                    ui.label(head, if folder.home { "Home" } else { name }, "subtitle");
-                    let (_, list) = ui.scroll_list(sheet, Div::new().grow(1.0));
-                    let cell = 170.0;
-                    let gap = ui.dim("space.md");
-                    let cols = ((inner_w + gap) / (cell + gap)).floor().max(1.0) as u16;
-                    let grid = ui.add(list, Div::new().grid(cols, cell, 130.0, gap));
-                    if folder.entries.is_empty() {
-                        ui.label(list, "This folder is empty", "help");
-                    }
-                    for (i, e) in folder.entries.iter().enumerate() {
-                        let c = ui.button(grid, Div::new().col().size(cell, 130.0).gap(ui.dim("space.sm")).radius(ui.dim("radius.md")));
-                        ui.icon(c, if e.dir { "icon:folder" } else { "icon:file" }, 52.0, Some("rail_icon"));
-                        let name: String = if e.name.chars().count() > 15 { e.name.chars().take(14).chain(['…']).collect() } else { e.name.clone() };
-                        ui.label(c, &name, "label");
-                        self.targets.push((c, Target::Entry(i)));
-                    }
-                }
-            },
         }
     }
 
-    fn target(&self, id: Id) -> Option<Target> {
+    fn target(&self, id: Id) -> Option<usize> {
         self.targets.iter().find(|(i, _)| *i == id).map(|(_, t)| *t)
     }
 
-    fn clicked(&mut self, t: Target, next_id: &mut u64, out: &mut Output) -> Option<Action> {
-        match t {
-            Target::App(i) => {
-                let id = self.apps.as_ref()?.get(i)?.id.clone();
-                self.close();
-                return Some(Action::Launch(id));
-            }
-            Target::Entry(i) => {
-                let folder = self.folder.as_ref()?;
-                let e = folder.entries.get(i)?;
-                let path = format!("{}/{}", folder.path.trim_end_matches('/'), e.name);
-                if e.dir {
-                    self.request(next_id, "files.list", json!({"path": path}), out);
-                } else {
-                    self.request(next_id, "files.open", json!({"path": path}), out);
-                }
-            }
-            Target::Up => {
-                let folder = self.folder.as_ref()?;
-                let parent = folder.path.rsplit_once('/').map(|(p, _)| p).filter(|p| !p.is_empty()).unwrap_or("/").to_string();
-                self.request(next_id, "files.list", json!({"path": parent}), out);
-            }
-        }
-        None
+    fn clicked(&mut self, app: usize) -> Option<Action> {
+        let id = self.apps.as_ref()?.get(app)?.id.clone();
+        self.close();
+        Some(Action::Launch(id))
     }
 
     pub fn pointer(&mut self, hand: Hand, x: f32, y: f32, kind: PointerKind, next_id: &mut u64, out: &mut Output) -> Vec<Action> {
@@ -378,7 +302,7 @@ impl Pages {
         for e in events {
             match e {
                 ember_ui::Event::Click(id) => {
-                    if let Some(a) = self.target(id).and_then(|t| self.clicked(t, next_id, out)) {
+                    if let Some(a) = self.target(id).and_then(|t| self.clicked(t)) {
                         actions.push(a);
                     }
                 }
@@ -433,7 +357,7 @@ impl Pages {
     }
 
     #[cfg(test)]
-    fn centre_of(&mut self, t: Target) -> Option<(f32, f32)> {
+    fn centre_of(&mut self, t: usize) -> Option<(f32, f32)> {
         let id = self.targets.iter().find(|(_, x)| *x == t)?.0;
         self.ui.layout();
         let r = self.ui.rect(id);
@@ -459,7 +383,7 @@ mod tests {
         assert!(p.result(id.expect(name), Some(body)));
     }
 
-    fn click(p: &mut Pages, t: Target, next: &mut u64, out: &mut Output) -> Vec<Action> {
+    fn click(p: &mut Pages, t: usize, next: &mut u64, out: &mut Output) -> Vec<Action> {
         let (x, y) = p.centre_of(t).unwrap();
         p.pointer(Hand::Right, x, y, PointerKind::Down(Button::Primary), next, out);
         p.pointer(Hand::Right, x, y, PointerKind::Up(Button::Primary), next, out)
@@ -468,40 +392,19 @@ mod tests {
     #[test]
     fn apps_page_lists_and_launches() {
         let mut p = Pages::new();
-        let frame = crate::model::MainFrame::fallback(1.0);
+        let frame = crate::model::MainFrame::default();
         let (mut out, mut next) = (Output::default(), 1);
         p.toggle(Page::Apps);
         p.poll(0, &mut next, &mut out);
         ok(&mut p, &out, "apps.list", r#"[{"id":"a.desktop","name":"Alpha"},{"id":"b.desktop","name":"Beta"}]"#);
         p.output(&frame, &mut out);
         assert!(out.panels.iter().any(|u| matches!(u, PanelUpdate::Set { id: PANEL, .. })));
-        let a = click(&mut p, Target::App(1), &mut next, &mut out);
+        let a = click(&mut p, 1, &mut next, &mut out);
         assert_eq!(a, vec![Action::Launch("b.desktop".into())]);
         assert_eq!(p.current(), None, "launching closes the page");
         let mut out2 = Output::default();
         p.output(&frame, &mut out2);
         assert!(out2.panels.iter().any(|u| matches!(u, PanelUpdate::Remove { id: PANEL })));
-    }
-
-    #[test]
-    fn files_navigate_and_open() {
-        let mut p = Pages::new();
-        let frame = crate::model::MainFrame::fallback(1.0);
-        let (mut out, mut next) = (Output::default(), 1);
-        p.toggle(Page::Files);
-        p.poll(0, &mut next, &mut out);
-        ok(&mut p, &out, "files.list", r#"{"path":"/h","home":true,"entries":[{"name":"Music","dir":true},{"name":"a.txt","dir":false}]}"#);
-        p.output(&frame, &mut out);
-        let mut out = Output::default();
-        click(&mut p, Target::Entry(1), &mut next, &mut out);
-        assert!(out.commands.iter().any(|c| matches!(&c.kind, CommandKind::Host { name, args_json } if name == "files.open" && args_json.contains("/h/a.txt"))));
-        let mut out = Output::default();
-        click(&mut p, Target::Entry(0), &mut next, &mut out);
-        ok(&mut p, &out, "files.list", r#"{"path":"/h/Music","home":false,"entries":[]}"#);
-        p.output(&frame, &mut out);
-        let mut out = Output::default();
-        click(&mut p, Target::Up, &mut next, &mut out);
-        assert!(out.commands.iter().any(|c| matches!(&c.kind, CommandKind::Host { args_json, .. } if args_json.contains("\"/h\""))));
     }
 
     #[test]
@@ -516,6 +419,6 @@ mod tests {
         assert_eq!(out.commands.len(), n);
         p.poll(NS + 5, &mut next, &mut out);
         assert_eq!(out.commands.len(), n + 1);
-        p.output(&crate::model::MainFrame::fallback(1.0), &mut out);
+        p.output(&crate::model::MainFrame::default(), &mut out);
     }
 }

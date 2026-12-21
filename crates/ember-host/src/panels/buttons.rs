@@ -5,9 +5,9 @@
 
 use std::collections::HashMap;
 
-use ember_layout::border::{fade_step, srgb_to_linear};
+use ember_layout::border::{fade_step, srgb_to_linear, BORDER_COLOR_INSERTION};
 use ember_layout::interact::{button_zone, pick_button, top_buttons, ButtonKind};
-use ember_layout::spec::{BUTTON_RADIUS, GLOW_COLOR};
+use ember_layout::spec::BUTTON_RADIUS;
 use ember_proto::windows::WindowInstance;
 use glam::{Mat4, Vec2, Vec3};
 
@@ -88,18 +88,12 @@ pub struct Cmd {
     pub args_json: String,
 }
 
-/// What pressing `kind` on `p` asks the extension for. Close: `CloseWindow` (the app may ask about
-/// unsaved work). Minimize: what a dock click on a shown window sends, `ActivateItem`, which hides
-/// the tile (back to the desktop); a detached window is unpinned first (`SetPin` with an empty
-/// mode puts it back in the row), because `ActivateItem` on a detached window would only re-attach it.
+/// Return a window directly to the desktop, including detached and locked windows.
 pub fn commands(kind: ButtonKind, p: &WinPanel) -> Vec<Cmd> {
     let id = serde_json::json!([p.window]).to_string();
     match kind {
         ButtonKind::Close => vec![Cmd { method: "CloseWindow", args_json: id }],
-        ButtonKind::Minimize if p.instance == WindowInstance::Detached => {
-            vec![Cmd { method: "SetPin", args_json: serde_json::json!([p.window, ""]).to_string() }, Cmd { method: "ActivateItem", args_json: id }]
-        }
-        ButtonKind::Minimize => vec![Cmd { method: "ActivateItem", args_json: id }],
+        ButtonKind::Minimize => vec![Cmd { method: "HideWindow", args_json: id }],
         _ => Vec::new(),
     }
 }
@@ -199,7 +193,8 @@ impl Buttons {
 
     /// Lasers-layer draws for runtimes that support projection layers.
     pub fn draw(&self, panels: &[WinPanel], out: &mut Vec<ButtonDraw>) {
-        let amber = GLOW_COLOR.map(srgb_to_linear);
+        // The hover glow is the window border's blue (the shader field is still called `amber`).
+        let amber = BORDER_COLOR_INSERTION.map(srgb_to_linear);
         for (p, button, alpha, hover) in self.visible(panels) {
             let (pos, rot) = pose(p, button.center);
             out.push(ButtonDraw {
@@ -254,7 +249,7 @@ mod tests {
         assert!((c - Vec3::new(0.4 - 0.004, 1.5 + 0.25 + 0.03, -1.0)).length() < 1e-6);
         assert_eq!(rot, Quat::IDENTITY);
         let (m, _) = pose(&p, min.center);
-        assert!((c.x - m.x - 0.04).abs() < 1e-6 && (c.y - m.y).abs() < 1e-6);
+        assert!((c.x - m.x - 0.062).abs() < 1e-6 && (c.y - m.y).abs() < 1e-6);
     }
 
     #[test]
@@ -293,14 +288,14 @@ mod tests {
         assert_eq!(pick(std::slice::from_ref(&p), |_| true, o, d).unwrap().kind, ButtonKind::Close);
         let (o, d) = at(min.center);
         assert_eq!(pick(std::slice::from_ref(&p), |_| true, o, d).unwrap().kind, ButtonKind::Minimize);
-        // 21 mm either side of the midpoint's centre: both within 24 mm, the nearer one wins.
+        // 29 mm either side of the midpoint's centre: both within 30 mm, the nearer one wins.
         let mid = (close.center + min.center) * 0.5;
         let (o, d) = at(mid + Vec2::new(0.004, 0.0));
         assert_eq!(pick(std::slice::from_ref(&p), |_| true, o, d).unwrap().kind, ButtonKind::Close);
         let (o, d) = at(mid - Vec2::new(0.004, 0.0));
         assert_eq!(pick(std::slice::from_ref(&p), |_| true, o, d).unwrap().kind, ButtonKind::Minimize);
-        // Outside the 24 mm hit radius, in the window, hidden buttons, a popup, a docked copy.
-        let (o, d) = at(close.center + Vec2::new(0.0, 0.03));
+        // Outside the 30 mm hit radius, in the window, hidden buttons, a popup, a docked copy.
+        let (o, d) = at(close.center + Vec2::new(0.0, 0.04));
         assert!(pick(std::slice::from_ref(&p), |_| true, o, d).is_none());
         let (o, d) = at(close.center);
         assert!(pick(std::slice::from_ref(&p), |_| false, o, d).is_none());
@@ -345,7 +340,7 @@ mod tests {
     }
 
     #[test]
-    fn hover_turns_one_button_amber() {
+    fn hover_turns_one_button_blue() {
         let mut b = Buttons::default();
         b.hover("a", 1, ButtonKind::Minimize);
         b.update(0.2, false);
@@ -377,15 +372,13 @@ mod tests {
     }
 
     #[test]
-    fn minimize_is_a_dock_click_and_unpins_a_detached_window_first() {
+    fn minimize_never_activates_or_reattaches_the_window() {
         let tile = flat();
-        assert_eq!(commands(ButtonKind::Minimize, &tile), vec![Cmd { method: "ActivateItem", args_json: r#"["win:7"]"#.into() }]);
         let mut d = flat();
         d.instance = WindowInstance::Detached;
-        assert_eq!(
-            commands(ButtonKind::Minimize, &d),
-            vec![Cmd { method: "SetPin", args_json: r#"["win:7",""]"#.into() }, Cmd { method: "ActivateItem", args_json: r#"["win:7"]"#.into() }]
-        );
+        for panel in [&tile, &d] {
+            assert_eq!(commands(ButtonKind::Minimize, panel), vec![Cmd { method: "HideWindow", args_json: r#"["win:7"]"#.into() }]);
+        }
         assert_eq!(commands(ButtonKind::Close, &d).len(), 1);
         // The prediction understands what is sent, in order.
         for c in commands(ButtonKind::Minimize, &d).iter().chain(&commands(ButtonKind::Close, &tile)) {

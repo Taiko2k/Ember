@@ -424,6 +424,7 @@ fn run_inner(
     let start = Instant::now();
     let mut frame_no: u64 = 0;
     let mut anchor: Option<(Vec3, Quat)> = None;
+    let mut dashboard_distance = args.distance;
     let mut place_pending = true;
     // The grab bar's swing of the whole dashboard (`anchor.grab` / `anchor.release`).
     let mut swing: Option<crate::input::swing::Swing> = None;
@@ -887,18 +888,23 @@ fn run_inner(
         }
         let over_game = env.mode() == EnvMode::OverGame;
 
-        // ---- anchor: 1.2 m in front of the head, yaw only, at start / on show
+        // ---- anchor: centre the primary slot at eye height at start / on show
         if place_pending {
             if let Some((hp, hr)) = head {
-                let (p, r) = place_by_yaw(hp, hr, args.distance);
+                let (p, r) = place_by_yaw(hp, hr, dashboard_distance);
                 anchor = Some((p, r));
                 place_pending = false;
                 log::info!("anchor placed at ({:.2}, {:.2}, {:.2})", p.x, p.y, p.z);
             }
         }
-        if let Some(s) = swing {
+        if let Some(s) = &mut swing {
             match (head, hands[s.hand].aim) {
-                (Some((hp, _)), Some(a)) => anchor = Some(s.update(hp, to_quat(a.orientation) * Vec3::NEG_Z)),
+                (Some((hp, _)), Some(a)) => {
+                    if let Some(distance) = s.adjust_distance(hands[s.hand].stick.1, dt as f32) {
+                        dashboard_distance = distance;
+                    }
+                    anchor = Some(s.update(hp, to_quat(a.orientation) * Vec3::NEG_Z));
+                }
                 _ => swing = None,
             }
         }
@@ -947,7 +953,11 @@ fn run_inner(
                 last_mpp = Some(m);
             }
         }
-        let window_curve = if module_layout.is_none_or(|(m, _)| Some(*m) == dashboard_module) { curve_radius } else { 0.0 };
+        let window_curve = if module_layout.is_none_or(|(m, _)| Some(*m) == dashboard_module) {
+            placement::window_curve(win_layout, curve_radius, design_distance)
+        } else {
+            0.0
+        };
         win_panels = placement::resolve_all(win_layout, &frames, window_curve, design_distance);
         window_controls.apply_scales(&mut win_panels);
         // A built-in page covers the row without changing the extension's tiled windows.
@@ -974,9 +984,11 @@ fn run_inner(
         if !(visible && focused && has_content && (stream_ctx.is_some() || fake.is_some())) {
             win_grab.cancel();
         }
-        // The stick of a hand carrying a window tilts it (and does not scroll, below).
+        // Give the dashboard mover first use of the grabbing hand's stick.
         for h in 0..2 {
-            win_grab.stick(h, hands[h].stick, dt as f32);
+            if swing.is_none_or(|s| s.hand != h) {
+                win_grab.stick(h, hands[h].stick, dt as f32);
+            }
         }
         // The drop preview's slot stands where the layout puts it, not under the laser.
         let preview_slot = stage.preview().and_then(|(k, _)| win_panels.iter().find(|p| p.key == k).cloned());
@@ -985,6 +997,7 @@ fn run_inner(
             rays: frames.hands.map(|a| a.map(|(p, r)| (p, r * Vec3::NEG_Z))),
             aims: frames.hands,
             anchor: anchor.filter(|_| !page_open),
+            main_slot_size: stage.main_slot_size(last_mpp),
             main: stage.main_window(),
             curve_radius: window_curve,
             panels: &mut win_panels,
@@ -1000,20 +1013,21 @@ fn run_inner(
         stage.set_preview(drop_preview);
         // The empty side slot (FEATURES 2.12a) while a window is carried, unless the preview
         // already shows the window in it. Outlined like an insertion slot, drawn below.
-        let side_panel = win_grab
-            .side_slot()
-            .filter(|_| !matches!(drop_preview, Some((_, window_grab::DropTarget::Side))))
-            .and_then(|r| {
-                let mut p = win_panels.iter().find(|p| p.popup_of.is_none())?.clone();
-                p.key = SIDE_SLOT_KEY.into();
-                p.window = String::new();
-                p.pos = r.pose.position;
-                p.rot = r.pose.rotation;
-                p.size = (r.half.x * 2.0, r.half.y * 2.0);
-                p.curve_radius = window_curve;
-                p.interactive = false;
-                Some(p)
-            });
+        // Both hint outlines (main and side) keep the default slot's shape, whatever window is
+        // carried; the one a release would use is drawn brighter, below.
+        let slot_panel = |key: &str, r: ember_layout::grab::DropRect| {
+            let mut p = win_panels.iter().find(|p| p.popup_of.is_none())?.clone();
+            p.key = key.into();
+            p.window = String::new();
+            p.pos = r.pose.position;
+            p.rot = r.pose.rotation;
+            p.size = (r.half.x * 2.0, r.half.y * 2.0);
+            p.curve_radius = window_curve;
+            p.interactive = false;
+            Some(p)
+        };
+        let side_panel = win_grab.side_slot().and_then(|r| slot_panel(SIDE_SLOT_KEY, r));
+        let main_panel = win_grab.main_slot().and_then(|r| slot_panel(MAIN_SLOT_KEY, r));
         let win_curved = win_layout.curved || win_panels.iter().any(|p| p.curve_radius > 0.0);
         if let Some(l) = &link {
             // Window opens/closes for the context's recent interactions.
@@ -1044,11 +1058,22 @@ fn run_inner(
                 windows.icon_slots.push(IconSlot { icon, pos: p.pos, rot: p.rot, curve_radius: p.curve_radius, size: p.size });
             }
             // The incoming slot of a drop preview: insertion (empty slot) or replacement (FEATURES 2.23).
-            if let Some((key, _)) = stage.preview() {
-                borders.show(&key, BorderStyle::Insertion, 1.0);
-            }
-            if side_panel.is_some() {
-                borders.show(SIDE_SLOT_KEY, BorderStyle::Insertion, 0.6);
+            // The drop target's outline is bright: green over an empty slot, yellow when it replaces a window;
+            // the other slot's is a dim hint. The previewed window's own shape is not outlined.
+            let target = drop_preview.map(|(_, t)| t);
+            let replaces = stage.preview().is_some_and(|(_, r)| r);
+            for (key, shown, this) in [
+                (MAIN_SLOT_KEY, main_panel.is_some(), window_grab::DropTarget::Main),
+                (SIDE_SLOT_KEY, side_panel.is_some(), window_grab::DropTarget::Side),
+            ] {
+                if !shown {
+                    continue;
+                }
+                if target == Some(this) {
+                    borders.show(key, if replaces { BorderStyle::Replacement } else { BorderStyle::Target }, 1.0);
+                } else {
+                    borders.show(key, BorderStyle::Insertion, 0.35);
+                }
             }
         }
 
@@ -1521,7 +1546,7 @@ fn run_inner(
             }
             for h in 0..2 {
                 let Some((k, xy, _, _)) = mhit[h] else { continue };
-                if win_grab.holding(h) {
+                if win_grab.holding(h) || swing.is_some_and(|s| s.hand == h) {
                     continue;
                 }
                 let y = hands[h].stick.1;
@@ -1531,7 +1556,9 @@ fn run_inner(
                     modules.push_event(k.0, Event::Pointer { panel: pid(k), hand: hand_of(h), x: xy.0, y: xy.1, kind: PointerKind::Scroll { dx: 0.0, dy } });
                 }
             }
-            if hits[owner].is_some() && !win_grab.holding(owner) {
+            if swing.is_some_and(|s| s.hand == owner) {
+                scroll_acc = 0.0;
+            } else if hits[owner].is_some() && !win_grab.holding(owner) {
                 let y = hands[owner].stick.1 as f64;
                 if y.abs() > 0.15 {
                     // Stick forward = scroll up (negative dy). Full deflection ~20 notches/s.
@@ -2391,7 +2418,7 @@ fn run_inner(
                 if visible {
                     windows.occluders(shown_panels, &mut scene.occluders);
                     borders.draw(shown_panels, &mut scene.borders);
-                    if let Some(p) = &side_panel {
+                    for p in [&main_panel, &side_panel].into_iter().flatten() {
                         borders.draw(std::slice::from_ref(p), &mut scene.borders);
                     }
                     buttons.draw(shown_panels, &mut scene.buttons);
@@ -3167,6 +3194,7 @@ fn send_bridge(cmd_tx: Option<&mpsc::Sender<CommandReq>>, stage: &mut Stage, now
 /// the command worker; the result goes nowhere) and haptic cues.
 /// Border key of the empty side slot shown while a window is carried (not a window's panel).
 const SIDE_SLOT_KEY: &str = "side-slot|";
+const MAIN_SLOT_KEY: &str = "main-slot|";
 
 fn window_grab_actions(acts: Vec<window_grab::Action>, cmd_tx: Option<&mpsc::Sender<CommandReq>>, haptics: &mut Haptics, stage: &mut Stage, now: f64) {
     for a in acts {

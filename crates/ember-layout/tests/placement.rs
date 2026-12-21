@@ -53,13 +53,13 @@ fn one_window_is_flat_and_fills_the_main_area() {
 }
 
 #[test]
-fn locked_tiles_reserve_the_centre_and_do_not_overlap_when_the_row_wraps() {
+fn locked_tiles_reserve_the_centre_and_keep_their_width_on_wide_rows() {
     let mut l = layout_n(1);
     l.tiles[0].locked = true;
     let right = run(&l);
     let tile = right.tile("win:100").unwrap();
     let x = anchor().pose().inverse_transform_point(tile.pose.position).x;
-    approx(x - tile.size.x * 0.5, spec::BASE_WIDTH_M * 0.5 + grab::SIDE_SLOT_GAP);
+    approx(x - tile.size.x * 0.5, LayoutSettings::default().main_slot_size(l.gap()).x * 0.5 + grab::SIDE_SLOT_GAP);
 
     let mut l = layout_n(5);
     for t in &mut l.tiles[1..] {
@@ -67,14 +67,14 @@ fn locked_tiles_reserve_the_centre_and_do_not_overlap_when_the_row_wraps() {
     }
     let settings = LayoutSettings { window_scale: 1.6, ..Default::default() };
     let row = place(&l, &anchor(), &settings, &PinState::default(), &Wrists::default(), true);
+    assert!(!row.curved);
     let mut edge = f32::NEG_INFINITY;
-    for tile in row.panels {
-        let d = tile.pose.position - anchor().head;
-        let centre = d.x.atan2(-d.z) * row.radius;
+    for (tile, source) in row.panels.iter().zip(&l.tiles) {
+        let centre = anchor().pose().inverse_transform_point(tile.pose.position).x;
+        approx(tile.size.x, source.width * settings.mpp());
         assert!(centre - tile.size.x * 0.5 > edge);
         edge = centre + tile.size.x * 0.5;
     }
-    assert!(edge <= row.radius * settings.curve_max_half_angle + EPS);
 }
 
 #[test]
@@ -158,7 +158,7 @@ fn curve_half_angle_clamp_keeps_order() {
 }
 
 #[test]
-fn window_scale_keeps_the_top_left_corner_fixed() {
+fn primary_window_scale_keeps_the_centre_fixed() {
     let l = layout_n(1);
     let anc = anchor();
     let at = |s: f32| {
@@ -166,15 +166,14 @@ fn window_scale_keeps_the_top_left_corner_fixed() {
         let p = place(&l, &anc, &st, &PinState::default(), &Wrists::default(), true);
         let t = p.tile("win:100").unwrap().clone();
         let local = anc.pose().inverse_transform_point(t.pose.position);
-        (local.x - t.size.x / 2.0, local.y + t.size.y / 2.0, t.size.x)
+        (local, t.size.x)
     };
-    let (l1, t1, w1) = at(1.0);
-    let (l2, t2, w2) = at(1.6);
-    let (l3, t3, w3) = at(0.5);
-    approx(l1, l2);
-    approx(l1, l3);
-    approx(t1, t2);
-    approx(t1, t3);
+    let (c1, w1) = at(1.0);
+    let (c2, w2) = at(1.6);
+    let (c3, w3) = at(0.5);
+    for centre in [c1, c2, c3] {
+        approx3(centre, MAIN_AREA_OFFSET);
+    }
     approx(w2 / w1, 1.6);
     approx(w3 / w1, 0.5);
 }
@@ -196,20 +195,16 @@ fn curved_window_scale_keeps_the_first_tiles_corner_fixed() {
 }
 
 #[test]
-fn tall_custom_window_grows_upward_bottom_fixed() {
+fn fixed_size_and_tall_windows_share_the_primary_slot_centre() {
     let mut l = layout_n(1);
-    let bottom_default = {
+    for (width, height) in [(640.0, 360.0), (1888.0, 1400.0)] {
+        l.tiles[0].width = width;
+        l.tiles[0].height = height;
+        l.row_height = height + 32.0;
         let p = run(&l);
         let t = p.tile("win:100").unwrap();
-        anchor().pose().inverse_transform_point(t.pose.position).y - t.size.y / 2.0
-    };
-    l.tiles[0].height = 1400.0;
-    l.tiles[0].y = 16.0;
-    l.row_height = 1432.0;
-    let p = run(&l);
-    let t = p.tile("win:100").unwrap();
-    let local = anchor().pose().inverse_transform_point(t.pose.position);
-    approx(local.y - t.size.y / 2.0, bottom_default);
+        approx3(anchor().pose().inverse_transform_point(t.pose.position), MAIN_AREA_OFFSET);
+    }
 }
 
 #[test]

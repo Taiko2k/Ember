@@ -4,13 +4,7 @@
 //! The host saves these values in `$XDG_CONFIG_HOME/ember/settings.toml`. It sends the effective
 //! values in the `Settings` signal, and switches send changes through `ember_settings`.
 //!
-//! The Audio tab (8.3-8.6) lists Speakers and Microphone devices from the host's `AudioDevices`
-//! signal (panels/audio.rs): "Desktop default" on top, the preferred row highlighted. A click
-//! sends `SetSetting { key: "ember_audio_output" | "ember_audio_input", value_json }` (a JSON
-//! string, `null` = desktop default); "Use desktop defaults" sends `ember_audio_defaults`. While
-//! the tab is shown the module tells the host to poll (`audio.watch_devices`).
-//!
-//! The Patch Bay provides volume controls.
+//! Audio devices and their restore on exit belong to the Patch Bay (audio routing) page.
 
 use serde::Deserialize;
 use ember_proto::{Button, Command, CommandId, CommandKind, Event, Hand, Output, PanelDesc, PanelId, PanelUpdate, Placement, PointerKind, Pose, SoundCue};
@@ -29,72 +23,13 @@ pub fn hover_haptics() -> bool {
     HOVER_HAPTICS.load(std::sync::atomic::Ordering::Relaxed)
 }
 pub const KEY: &str = "ember_settings";
-pub const DEVICES_SIGNAL: &str = "AudioDevices";
-const KEY_OUTPUT: &str = "ember_audio_output";
-const KEY_INPUT: &str = "ember_audio_input";
-const KEY_DEFAULTS: &str = "ember_audio_defaults";
-/// Device names are shown shortened to this many characters (8.4).
-const NAME_CHARS: usize = 36;
-const TIP_DEFAULT: &str = "Point at a device to see its full name.";
-const NO_PACTL: &str = "Audio devices need `pactl` (PipeWire's pulse tools)";
-
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
-pub struct Device {
-    pub name: String,
-    pub desc: String,
-    #[serde(default = "yes")]
-    pub connected: bool,
-}
-
-fn yes() -> bool {
-    true
-}
-
-/// The host's `AudioDevices` signal.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
-#[serde(default)]
-pub struct Devices {
-    pub available: bool,
-    pub outputs: Vec<Device>,
-    pub inputs: Vec<Device>,
-    pub output: Option<String>,
-    pub input: Option<String>,
-}
-
-impl Default for Devices {
-    fn default() -> Self {
-        Devices { available: true, outputs: Vec::new(), inputs: Vec::new(), output: None, input: None }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Dir {
-    Output,
-    Input,
-}
-
-impl Dir {
-    fn key(self) -> &'static str {
-        match self {
-            Dir::Output => KEY_OUTPUT,
-            Dir::Input => KEY_INPUT,
-        }
-    }
-}
-
-/// What a clickable Audio-tab row does.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Pick {
-    Device(Dir, Option<String>),
-    Defaults,
-}
 
 /// FEATURES 8: 1100×720 px at 0.78 m per 720 px.
 const METRES_PER_PX: f32 = 0.78 / 720.0;
 /// The main area's centre (the flat window row, see the orb's offset), a hair in front of it.
 const PAGE_POS: [f32; 3] = [0.0, 0.08, -0.34];
-/// Switch rows: shorter than 8.7's 104 px so both groups fit the page.
-const ROW_H: f32 = 84.0;
+/// Switch rows: shorter than 8.7's 104 px so every group (with Display) fits the page.
+const ROW_H: f32 = 68.0;
 
 /// The host's `Settings` signal.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -191,15 +126,13 @@ impl Field {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
-    Audio,
     General,
     Controls,
     Environment,
     About,
 }
 
-const TABS: [(Tab, &str, &str); 5] = [
-    (Tab::Audio, "icon:volume", "Audio"),
+const TABS: [(Tab, &str, &str); 4] = [
     (Tab::General, "icon:settings", "General"),
     (Tab::Controls, "icon:controller", "Controls"),
     (Tab::Environment, "icon:weather-clear-night", "Environment"),
@@ -216,18 +149,15 @@ pub struct Page {
     switches: Vec<(Id, Field)>,
     tabs: Vec<(Id, Tab)>,
     skies: Vec<(Id, bool)>,
-    pub devices: Devices,
-    picks: Vec<(Id, Pick)>,
-    /// Full names for the hint line: row -> text.
-    tips: Vec<(Id, String)>,
-    tip: Option<Id>,
-    /// The Audio tab's hint line (or the missing-`pactl` notice), for tests.
-    hint: String,
-    /// The two device lists' scroll nodes (kept across rebuilds).
-    lists: [Option<Id>; 2],
     /// The last switch group on the page (for the fit test).
     last: Option<Id>,
-    watching: bool,
+    /// The General tab's App UI scale slider: the desktop's selectable scales, the current one's
+    /// index, and the slider and its readout. The scale is applied when the slider is let go.
+    ui_scales: Vec<f64>,
+    ui_index: usize,
+    ui_slider: Option<Id>,
+    ui_readout: Option<Id>,
+    ui_drag: bool,
     rebuild: bool,
     sent: Option<([f32; 2], Pose)>,
     pub placement: Pose,
@@ -245,19 +175,17 @@ impl Page {
         Page {
             ui: Ui::new(Theme::default(), Fonts::embedded(), PanelSize::Fit),
             open: false,
-            tab: Tab::Audio,
+            tab: Tab::General,
             values: Values::default(),
             switches: Vec::new(),
             tabs: Vec::new(),
             skies: Vec::new(),
-            devices: Devices::default(),
-            picks: Vec::new(),
-            tips: Vec::new(),
-            tip: None,
-            hint: String::new(),
-            lists: [None, None],
             last: None,
-            watching: false,
+            ui_scales: Vec::new(),
+            ui_index: 0,
+            ui_slider: None,
+            ui_readout: None,
+            ui_drag: false,
             rebuild: true,
             sent: None,
             placement: Pose { pos: PAGE_POS, rot: [0.0, 0.0, 0.0, 1.0] },
@@ -303,11 +231,31 @@ impl Page {
         }
     }
 
-    /// The host's device lists and preferences.
-    pub fn set_devices(&mut self, d: Devices) {
-        if self.devices != d {
-            self.devices = d;
-            self.rebuild |= self.tab == Tab::Audio;
+    /// The desktop's selectable app UI scales and the current one (from the layout).
+    pub fn set_ui_scales(&mut self, scales: &[f64], current: f32) {
+        let index = scales.iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| (**a - current as f64).abs().total_cmp(&(**b - current as f64).abs()))
+            .map_or(0, |(i, _)| i);
+        if self.ui_drag {
+            return;
+        }
+        if self.ui_scales != scales {
+            self.ui_scales = scales.to_vec();
+            self.ui_index = index;
+            self.rebuild |= self.open && self.tab == Tab::General;
+        } else if self.ui_index != index {
+            self.ui_index = index;
+            if let Some(slider) = self.ui_slider {
+                self.ui.set_slider(slider, index as f32);
+                self.update_ui_readout(index);
+            }
+        }
+    }
+
+    fn update_ui_readout(&mut self, index: usize) {
+        if let (Some(label), Some(value)) = (self.ui_readout, self.ui_scales.get(index)) {
+            self.ui.set_text(label, &format!("{:.0}%", value * 100.0));
         }
     }
 
@@ -320,30 +268,7 @@ impl Page {
     }
 
     fn interactive(&self, id: Id) -> bool {
-        self.switches.iter().any(|(i, _)| *i == id) || self.tabs.iter().any(|(i, _)| *i == id) || self.skies.iter().any(|(i, _)| *i == id) || self.picks.iter().any(|(i, _)| *i == id)
-    }
-
-    fn pick(&mut self, pick: Pick, out: &mut Output) {
-        let command = match pick {
-            Pick::Device(dir, name) => {
-                let slot = match dir {
-                    Dir::Output => &mut self.devices.output,
-                    Dir::Input => &mut self.devices.input,
-                };
-                if *slot == name {
-                    return;
-                }
-                *slot = name.clone();
-                (dir.key(), serde_json::to_string(&name).unwrap_or_else(|_| "null".into()))
-            }
-            Pick::Defaults => {
-                self.devices.output = None;
-                self.devices.input = None;
-                (KEY_DEFAULTS, "{}".to_string())
-            }
-        };
-        self.rebuild = true;
-        out.commands.push(Command { id: CommandId(0), kind: CommandKind::SetSetting { key: command.0.into(), value_json: command.1 } });
+        self.switches.iter().any(|(i, _)| *i == id) || self.tabs.iter().any(|(i, _)| *i == id) || self.skies.iter().any(|(i, _)| *i == id)
     }
 
     pub fn pointer(&mut self, hand: Hand, x: f32, y: f32, kind: PointerKind, out: &mut Output) {
@@ -365,11 +290,27 @@ impl Page {
             PointerKind::Down(Button::Primary) => {
                 self.hand = Some(hand);
                 events = self.ui.pointer_move(x, y);
+                self.ui_drag = self.ui_slider.is_some() && self.ui.hovered() == self.ui_slider;
                 events.extend(self.ui.pointer_down());
             }
             PointerKind::Up(Button::Primary) if self.hand.is_none_or(|h| h == hand) => {
                 events = if x >= 0.0 { self.ui.pointer_move(x, y) } else { self.ui.pointer_leave() };
                 events.extend(self.ui.pointer_up());
+                if std::mem::take(&mut self.ui_drag)
+                    && let Some(slider) = self.ui_slider
+                {
+                    let index = (self.ui.slider_value(slider).round().max(0.0) as usize).min(self.ui_scales.len().saturating_sub(1));
+                    if index != self.ui_index
+                        && let Some(&scale) = self.ui_scales.get(index)
+                    {
+                        self.ui_index = index;
+                        out.commands.push(Command {
+                            id: CommandId(0),
+                            kind: CommandKind::Bridge { method: "SetDashboardScale".into(), args_json: serde_json::json!([scale]).to_string() },
+                        });
+                        self.feedback(out, hand, true);
+                    }
+                }
             }
             PointerKind::Scroll { dy, .. } => {
                 self.ui.scroll(dy);
@@ -379,15 +320,11 @@ impl Page {
         for e in events {
             match e {
                 ember_ui::Event::HoverChanged(h) => {
-                    if let Some(tip) = self.tip {
-                        let text = h.and_then(|id| self.tips.iter().find(|(i, _)| *i == id)).map_or(TIP_DEFAULT, |(_, t)| t.as_str());
-                        self.ui.set_text(tip, text);
-                        self.hint = text.to_string();
-                    }
                     if h.is_some_and(|id| self.interactive(id)) {
                         self.feedback(out, hand, false);
                     }
                 }
+                ember_ui::Event::SliderChanged(id, v) if self.ui_slider == Some(id) => self.update_ui_readout(v.round().max(0.0) as usize),
                 ember_ui::Event::Toggled(id, on) => {
                     let Some(field) = self.switches.iter().find(|(i, _)| *i == id).map(|(_, f)| *f) else { continue };
                     field.set(&mut self.values, on);
@@ -398,10 +335,7 @@ impl Page {
                     self.feedback(out, hand, true);
                 }
                 ember_ui::Event::Click(id) => {
-                    if let Some(pick) = self.picks.iter().find(|(i, _)| *i == id).map(|(_, p)| p.clone()) {
-                        self.feedback(out, hand, true);
-                        self.pick(pick, out);
-                    } else if let Some(tab) = self.tabs.iter().find(|(i, _)| *i == id).map(|(_, t)| *t) {
+                    if let Some(tab) = self.tabs.iter().find(|(i, _)| *i == id).map(|(_, t)| *t) {
                         self.feedback(out, hand, true);
                         if tab != self.tab {
                             self.tab = tab;
@@ -436,51 +370,20 @@ impl Page {
         ui.add(parent, d);
     }
 
-    /// One device row (8.4): dot, name; the preferred one has the amber plate and dot.
-    fn device_row(ui: &mut Ui, list: Id, name: &str, selected: bool, connected: bool) -> Id {
-        let (rh, dot) = (ui.dim("row.h"), ui.dim("dot.size"));
-        let mut d = Div::new()
-            .row()
-            .items(Align::CENTER)
-            .h(rh)
-            .w_pct(1.0)
-            .pad_xy(ui.dim("settings.row_pad"), 0.0)
-            .gap(ui.dim("space.md"))
-            .radius(ui.dim("radius.md"))
-            .hover(ui.fill("hover_fill"))
-            .press(ui.fill("press_fill"))
-            .interactive();
-        if selected {
-            d = d.fill(ui.fill("selected_fill"));
-        }
-        let row = ui.add(list, d);
-        let dc = ui.fill(if selected { "accent" } else { "dot_off" });
-        ui.add(row, Div::new().size(dot, dot).radius(ui.dim("dot.radius")).fill(dc).no_shrink());
-        let label = ui.label(row, name, if selected { "label_selected" } else { "label" });
-        if !connected {
-            ui.set_text_style(label, "help");
-        }
-        row
-    }
-
     fn build(&mut self) {
         let ui = &mut self.ui;
-        let offsets = self.lists.map(|l| l.map_or(0.0, |id| ui.scroll_offset(id)));
-        self.lists = [None, None];
         ui.clear();
-        self.picks.clear();
-        self.tips.clear();
-        self.tip = None;
         self.switches.clear();
         self.tabs.clear();
         self.skies.clear();
         self.last = None;
+        self.ui_slider = None;
+        self.ui_readout = None;
         let d = |ui: &Ui, n: &str| ui.dim(n);
         let root = ui.root();
         let panel = ui.add(root, Div::new().row().w(d(ui, "settings.width")).h(d(ui, "settings.height")).surface(ui.theme(), "panel").clip());
         let page = ui.add(panel, Div::new().col().w(d(ui, "settings.page_w")).pad(d(ui, "settings.pad")).gap(d(ui, "space.md")));
         let (title, subtitle) = match self.tab {
-            Tab::Audio => ("Audio", "Ember restores your desktop audio devices when you exit."),
             Tab::General => ("General", "Changes are saved automatically."),
             Tab::Controls => ("Controls", "How your controllers work with Ember."),
             Tab::Environment => ("Environment", "Choose a sky for your home. Changes are saved automatically."),
@@ -511,6 +414,24 @@ impl Page {
                         let sw = ui.switch(row, f.get(&self.values));
                         self.switches.push((sw, *f));
                     }
+                }
+                if self.tab == Tab::General && self.ui_scales.len() > 1 {
+                    let group = ui.add(page, Div::new().col().w_pct(1.0).margin_ltrb(0.0, d(ui, "space.sm"), 0.0, 0.0));
+                    self.last = Some(group);
+                    ui.label(group, "Display", "heading");
+                    let row = ui.add(group, Div::new().row().items(Align::CENTER).h(ROW_H).w_pct(1.0).gap(d(ui, "space.lg")));
+                    let text = ui.add(row, Div::new().col().grow(1.0).gap(d(ui, "space.xs")));
+                    ui.label(text, "App UI scale", "row_title");
+                    ui.label(text, "The desktop's interface scale. Windows keep their size in VR.", "help");
+                    let track = ui.add(row, Div::new().row().items(Align::CENTER).w(240.0));
+                    let last = (self.ui_scales.len() - 1) as f32;
+                    self.ui_slider = Some(ui.slider(track, 0.0, last, 1.0, self.ui_index as f32));
+                    let value = ui.add(row, Div::new().w(64.0).center());
+                    let readout = ui.label(value, "", "readout");
+                    if let Some(scale) = self.ui_scales.get(self.ui_index) {
+                        ui.set_text(readout, &format!("{:.0}%", scale * 100.0));
+                    }
+                    self.ui_readout = Some(readout);
                 }
             }
             Tab::Environment => {
@@ -549,48 +470,6 @@ impl Page {
                         ui.icon(row, "icon:check", d(ui, "icon.md"), Some("accent"));
                     }
                     self.skies.push((row, afterglow));
-                }
-            }
-            Tab::Audio => {
-                if !self.devices.available {
-                    ui.label(page, NO_PACTL, "body");
-                    self.hint = NO_PACTL.to_string();
-                } else {
-                    let cols = ui.add(page, Div::new().row().w_pct(1.0).gap(d(ui, "settings.columns_gap")));
-                    for (dir, title, icon, list, pref) in [
-                        (Dir::Output, "Speakers", "icon:volume", &self.devices.outputs, &self.devices.output),
-                        (Dir::Input, "Microphone", "icon:microphone", &self.devices.inputs, &self.devices.input),
-                    ] {
-                        let col = ui.add(cols, Div::new().col().w(d(ui, "settings.col_w")).gap(d(ui, "space.md")));
-                        let head = ui.add(col, Div::new().row().items(Align::CENTER).gap(d(ui, "space.md")));
-                        ui.icon(head, icon, d(ui, "icon.md"), Some("accent"));
-                        ui.label(head, title, "heading");
-                        ui.label(col, "Device", "help");
-                        let (scroll, content) = ui.scroll_list(
-                            col,
-                            Div::new().w_pct(1.0).h(d(ui, "settings.list_h")).fill(ui.fill("list_bg")).radius(d(ui, "radius.md")),
-                        );
-                        self.lists[dir as usize] = Some(scroll);
-                        let gap = d(ui, "space.xs");
-                        ui.set_style(content, |s| s.gap = ember_ui::gap_size(gap));
-                        let rows = std::iter::once(("Desktop default".to_string(), None, pref.is_none(), true))
-                            .chain(list.iter().map(|dev| (dev.desc.clone(), Some(dev.name.clone()), pref.as_deref() == Some(dev.name.as_str()), dev.connected)));
-                        for (text, name, selected, connected) in rows {
-                            let row = Self::device_row(ui, content, &ember_ui::shorten(&text, NAME_CHARS), selected, connected);
-                            if name.is_some() {
-                                self.tips.push((row, text.clone()));
-                            }
-                            self.picks.push((row, Pick::Device(dir, name)));
-                        }
-                    }
-                    self.tip = Some(ui.label(page, TIP_DEFAULT, "help"));
-                    self.hint = TIP_DEFAULT.to_string();
-                    let btn = ui.button(
-                        page,
-                        Div::new().h(56.0).pad_xy(d(ui, "space.lg"), 0.0).radius(d(ui, "radius.md")).fill(ui.fill("button_bg")).border(d(ui, "border.hair"), ui.color("outline")),
-                    );
-                    ui.label(btn, "Use desktop defaults", "button");
-                    self.picks.push((btn, Pick::Defaults));
                 }
             }
             Tab::About => {
@@ -646,21 +525,10 @@ impl Page {
             ui.label(row, name, if sel { "tab_selected" } else { "tab" });
             self.tabs.push((row, tab));
         }
-        for (l, off) in self.lists.iter().zip(offsets) {
-            if let (Some(id), true) = (l, off > 0.0) {
-                self.ui.set_scroll(*id, off);
-            }
-        }
         self.rebuild = false;
     }
 
     pub fn output(&mut self, out: &mut Output) {
-        // The host polls devices only while the Audio tab is on screen.
-        let want = self.open && self.tab == Tab::Audio;
-        if want != self.watching {
-            self.watching = want;
-            out.commands.push(Command { id: CommandId(0), kind: CommandKind::Host { name: "audio.watch_devices".into(), args_json: serde_json::json!({ "on": want }).to_string() } });
-        }
         if !self.open {
             if self.sent.take().is_some() {
                 out.panels.push(PanelUpdate::Remove { id: PAGE });
@@ -705,6 +573,12 @@ impl Page {
     }
 
     #[cfg(test)]
+    fn ui_slider_rect(&mut self) -> Option<ember_ui::display::Rect> {
+        self.ui.layout();
+        self.ui_slider.map(|id| self.ui.rect(id))
+    }
+
+    #[cfg(test)]
     pub fn tab_center(&mut self, tab: Tab) -> Option<(f32, f32)> {
         self.ui.layout();
         let id = self.tabs.iter().find(|(_, t)| *t == tab)?.0;
@@ -739,10 +613,6 @@ impl Panels {
                     HOVER_HAPTICS.store(v.hover_haptics, std::sync::atomic::Ordering::Relaxed);
                 }
                 Err(e) => ember_proto::guest::log_string(ember_proto::guest::LOG_WARN, format!("dashboard: bad Settings signal: {e}")),
-            },
-            Event::BusSignal { name, body } if name == DEVICES_SIGNAL => match serde_json::from_str::<Devices>(body) {
-                Ok(d) => self.page.set_devices(d),
-                Err(e) => ember_proto::guest::log_string(ember_proto::guest::LOG_WARN, format!("dashboard: bad AudioDevices signal: {e}")),
             },
             Event::Pointer { panel: PAGE, hand, x, y, kind } => self.page.pointer(*hand, *x, *y, *kind, out),
             _ => {}
@@ -783,112 +653,6 @@ mod tests {
             .collect()
     }
 
-    fn devices_signal(json: &str) -> Event {
-        Event::BusSignal { name: DEVICES_SIGNAL.into(), body: json.into() }
-    }
-
-    fn device_key_values(out: &Output) -> Vec<(String, String)> {
-        out.commands
-            .iter()
-            .filter_map(|c| match &c.kind {
-                CommandKind::SetSetting { key, value_json } if key != KEY => Some((key.clone(), value_json.clone())),
-                _ => None,
-            })
-            .collect()
-    }
-
-    const DEVICES: &str = r#"{"available":true,
-        "outputs":[{"name":"spk","desc":"Built-in Speakers","connected":true},{"name":"usb","desc":"A very long device description that surely needs shortening","connected":false}],
-        "inputs":[{"name":"mic","desc":"Built-in Mic","connected":true}],
-        "output":"usb","input":null}"#;
-
-    fn audio_page() -> (Panels, Output) {
-        let mut p = Panels::default();
-        let mut out = Output::default();
-        p.ember_clicked();
-        p.event(&devices_signal(DEVICES), &mut out);
-        p.page.output(&mut out);
-        (p, out)
-    }
-
-    fn row_center(p: &mut Panels, pick: &Pick) -> (f32, f32) {
-        p.page.ui.layout();
-        let id = p.page.picks.iter().find(|(_, k)| k == pick).unwrap().0;
-        let r = p.page.ui.rect(id);
-        (r.x + r.w * 0.5, r.y + r.h * 0.5)
-    }
-
-    #[test]
-    fn audio_tab_lists_devices_and_marks_the_preferred_one() {
-        let (mut p, out) = audio_page();
-        assert_eq!(p.page.tab, Tab::Audio);
-        // Desktop default + devices per column; the missing preferred one stays listed.
-        let kinds: Vec<_> = p.page.picks.iter().map(|(_, k)| k.clone()).collect();
-        assert_eq!(kinds.iter().filter(|k| matches!(k, Pick::Device(Dir::Output, _))).count(), 3);
-        assert_eq!(kinds.iter().filter(|k| matches!(k, Pick::Device(Dir::Input, _))).count(), 2);
-        assert!(kinds.contains(&Pick::Device(Dir::Output, Some("usb".into()))) && kinds.last() == Some(&Pick::Defaults));
-        // The page asked the host to poll while it is open.
-        assert!(out.commands.iter().any(|c| matches!(&c.kind, CommandKind::Host { name, args_json } if name == "audio.watch_devices" && args_json == r#"{"on":true}"#)));
-        // The button fits on the page.
-        let (_, y) = row_center(&mut p, &Pick::Defaults);
-        assert!(y < 720.0 - 20.0, "{y}");
-        // Long names are cut at 36 characters + an ellipsis; the hint shows the full one on hover.
-        let long = "A very long device description that surely needs shortening";
-        assert!(ember_ui::shorten(long, NAME_CHARS).chars().count() == 37);
-        let xy = row_center(&mut p, &Pick::Device(Dir::Output, Some("usb".into())));
-        let mut out = Output::default();
-        p.event(&ptr(PAGE, xy, PointerKind::Enter), &mut out);
-        assert_eq!(p.page.hint, long);
-        // Closing the page stops the polling.
-        p.event(&Event::OverlayVisible(false), &mut out);
-        p.page.output(&mut out);
-        assert!(out.commands.iter().any(|c| matches!(&c.kind, CommandKind::Host { args_json, .. } if args_json == r#"{"on":false}"#)));
-    }
-
-    #[test]
-    fn choosing_a_device_sends_the_key_once() {
-        let (mut p, _) = audio_page();
-        let mut out = Output::default();
-        let xy = row_center(&mut p, &Pick::Device(Dir::Output, Some("spk".into())));
-        click(&mut p, PAGE, xy, &mut out);
-        p.page.output(&mut out);
-        assert_eq!(device_key_values(&out), [("ember_audio_output".to_string(), r#""spk""#.to_string())]);
-        assert_eq!(p.page.devices.output.as_deref(), Some("spk"));
-        // The same row again: nothing new.
-        let xy = row_center(&mut p, &Pick::Device(Dir::Output, Some("spk".into())));
-        click(&mut p, PAGE, xy, &mut out);
-        assert_eq!(device_key_values(&out).len(), 1);
-        // Microphone: Desktop default is already selected, a device is chosen, then default again.
-        let xy = row_center(&mut p, &Pick::Device(Dir::Input, Some("mic".into())));
-        click(&mut p, PAGE, xy, &mut out);
-        let xy = row_center(&mut p, &Pick::Device(Dir::Input, None));
-        click(&mut p, PAGE, xy, &mut out);
-        let v = device_key_values(&out);
-        assert_eq!(v[1], ("ember_audio_input".to_string(), r#""mic""#.to_string()));
-        assert_eq!(v[2], ("ember_audio_input".to_string(), "null".to_string()));
-    }
-
-    #[test]
-    fn use_desktop_defaults_clears_both() {
-        let (mut p, _) = audio_page();
-        let mut out = Output::default();
-        let xy = row_center(&mut p, &Pick::Defaults);
-        click(&mut p, PAGE, xy, &mut out);
-        assert_eq!(device_key_values(&out), [("ember_audio_defaults".to_string(), "{}".to_string())]);
-        assert_eq!((p.page.devices.output.clone(), p.page.devices.input.clone()), (None, None));
-    }
-
-    #[test]
-    fn without_pactl_the_page_says_so() {
-        let mut p = Panels::default();
-        let mut out = Output::default();
-        p.ember_clicked();
-        p.event(&devices_signal(r#"{"available":false}"#), &mut out);
-        p.page.output(&mut out);
-        assert!(p.page.picks.is_empty());
-        assert_eq!(p.page.hint, NO_PACTL);
-    }
-
     #[test]
     fn values_parse_with_defaults() {
         let v: Values = serde_json::from_str(r#"{"agent":false}"#).unwrap();
@@ -909,7 +673,7 @@ mod tests {
             _ => None,
         });
         assert_eq!(size, Some([1100.0, 720.0]));
-        assert_eq!(p.page.tab, Tab::Audio);
+        assert_eq!(p.page.tab, Tab::General);
         let xy = p.page.tab_center(Tab::General).unwrap();
         click(&mut p, PAGE, xy, &mut Output::default());
         p.page.output(&mut Output::default());
@@ -957,10 +721,11 @@ mod tests {
     #[test]
     fn every_tab_fits_the_page() {
         let mut p = Panels::default();
+        p.page.set_ui_scales(&[1.0, 1.5, 2.0, 3.0], 2.0);
         p.ember_clicked();
         let mut out = Output::default();
         p.page.output(&mut out);
-        assert_eq!(TABS.len(), 5);
+        assert_eq!(TABS.len(), 4);
         for (tab, _, name) in TABS {
             let xy = p.page.tab_center(tab).unwrap();
             click(&mut p, PAGE, xy, &mut out);
@@ -979,6 +744,33 @@ mod tests {
             };
             assert!(bottom <= 720.0 - 36.0, "{name}: content ends at {bottom}");
         }
+    }
+
+    #[test]
+    fn app_ui_scale_slider_applies_when_let_go() {
+        let mut p = Panels::default();
+        p.page.set_ui_scales(&[1.0, 1.5, 2.0, 3.0], 2.0);
+        p.ember_clicked();
+        let mut out = Output::default();
+        p.page.output(&mut out);
+        let xy = p.page.tab_center(Tab::General).unwrap();
+        click(&mut p, PAGE, xy, &mut out);
+        p.page.output(&mut out);
+        let r = p.page.ui_slider_rect().expect("General has the App UI scale slider");
+        let y = r.y + r.h * 0.5;
+        let bridge = |out: &Output| -> Vec<(String, String)> {
+            out.commands.iter().filter_map(|c| match &c.kind {
+                CommandKind::Bridge { method, args_json } => Some((method.clone(), args_json.clone())),
+                _ => None,
+            }).collect()
+        };
+        let mut out = Output::default();
+        for (x, kind) in [(r.x + 1.0, PointerKind::Enter), (r.x + 1.0, PointerKind::Down(Button::Primary)), (r.x + r.w / 3.0, PointerKind::Move)] {
+            p.event(&ptr(PAGE, (x, y), kind), &mut out);
+        }
+        assert!(bridge(&out).is_empty(), "nothing is applied while dragging");
+        p.event(&ptr(PAGE, (r.x + r.w / 3.0, y), PointerKind::Up(Button::Primary)), &mut out);
+        assert_eq!(bridge(&out), [("SetDashboardScale".to_string(), "[1.5]".to_string())]);
     }
 
     #[test]

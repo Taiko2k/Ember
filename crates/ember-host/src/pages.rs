@@ -6,8 +6,6 @@
 //!   for the patch bay. External commands run on threads; calls return the last result at once.
 //! - `system.stats`: CPU and memory (`/proc`), GPU load and VRAM (amdgpu sysfs) and
 //!   temperatures (hwmon) for the system monitor.
-//! - `files.list {path}`, `files.open {path}`: a folder's entries and opening a file with the
-//!   desktop's default app (`gio open`); only paths inside the home folder.
 //!
 //! The audio worker and its profile state live in `patchbay.rs`.
 
@@ -150,35 +148,6 @@ impl Stats {
     }
 }
 
-// ---------------------------------------------------------------- files
-
-fn home() -> PathBuf {
-    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"))
-}
-
-/// A path inside the home folder (after resolving `..` and links), or an error.
-pub fn inside_home(p: &str, home: &Path) -> Result<PathBuf, String> {
-    let path = if p.is_empty() { home.to_path_buf() } else { PathBuf::from(p) };
-    let canon = path.canonicalize().map_err(|e| format!("{p}: {e}"))?;
-    let home = home.canonicalize().unwrap_or_else(|_| home.to_path_buf());
-    if canon.starts_with(&home) { Ok(canon) } else { Err("only files in the home folder".into()) }
-}
-
-pub fn list_dir(p: &Path) -> Result<String, String> {
-    let rd = std::fs::read_dir(p).map_err(|e| e.to_string())?;
-    let mut v: Vec<(bool, String)> = rd
-        .flatten()
-        .filter_map(|e| {
-            let name = e.file_name().to_string_lossy().into_owned();
-            (!name.starts_with('.')).then(|| (e.file_type().is_ok_and(|t| t.is_dir()), name))
-        })
-        .collect();
-    v.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.to_lowercase().cmp(&b.1.to_lowercase())));
-    v.truncate(400);
-    let entries: Vec<Value> = v.into_iter().map(|(dir, name)| json!({"name": name, "dir": dir})).collect();
-    Ok(json!({"path": p.display().to_string(), "home": p == home().canonicalize().unwrap_or_else(|_| home()), "entries": entries}).to_string())
-}
-
 // ---------------------------------------------------------------- the calls
 
 #[derive(Default)]
@@ -207,7 +176,7 @@ impl Pages {
     }
 
     pub fn handles(name: &str) -> bool {
-        crate::patchbay::Audio::handles(name) || matches!(name, "apps.list" | "system.stats" | "files.list" | "files.open")
+        crate::patchbay::Audio::handles(name) || matches!(name, "apps.list" | "system.stats")
     }
 
     pub fn call(&mut self, name: &str, args: &str) -> Result<String, String> {
@@ -225,17 +194,6 @@ impl Pages {
             }
             name if crate::patchbay::Audio::handles(name) => self.audio.call(name, args),
             "system.stats" => Ok(self.stats.sample()),
-            "files.list" | "files.open" => {
-                let v: Value = serde_json::from_str(args).unwrap_or(Value::Null);
-                let p = inside_home(v["path"].as_str().unwrap_or(""), &home())?;
-                if name == "files.list" {
-                    list_dir(&p)
-                } else {
-                    log::info!("[pages] opening a file with the default app");
-                    std::process::Command::new("gio").arg("open").arg(&p).spawn().map_err(|e| e.to_string())?;
-                    Ok(String::new())
-                }
-            }
             _ => Err(format!("unknown page call {name}")),
         }
     }
@@ -257,13 +215,5 @@ mod tests {
     fn proc_parsers() {
         assert_eq!(cpu_times("cpu  10 0 10 70 10 0 0 0 0 0\ncpu0 1 2"), Some((20, 100)));
         assert_eq!(memory("MemTotal: 1000 kB\nMemFree: 1 kB\nMemAvailable: 250 kB\n"), Some((750 * 1024, 1000 * 1024)));
-    }
-
-    #[test]
-    fn files_stay_in_home() {
-        let tmp = std::env::temp_dir();
-        assert!(inside_home(tmp.to_str().unwrap(), Path::new("/nonexistent-home")).is_err());
-        assert!(inside_home("/", &tmp).is_err());
-        assert!(inside_home(tmp.to_str().unwrap(), &tmp).is_ok());
     }
 }

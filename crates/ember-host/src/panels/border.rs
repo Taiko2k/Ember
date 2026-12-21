@@ -12,6 +12,9 @@ use crate::xr::surface;
 
 /// Quad margin past the outline; must match `BORDER_MARGIN` in shaders/common.glsl.
 const MARGIN: f32 = 0.03;
+/// Outlines stand this far (m) in front of their slot's plane, so the panels hanging off the
+/// window's edges (controls, dock), which sit just in front of it, don't cut a piece out of them.
+const BORDER_LIFT: f32 = 0.008;
 pub const DEBUG_ENV: &str = "EMBER_DEBUG_BORDERS";
 
 #[derive(Default)]
@@ -51,7 +54,7 @@ impl Borders {
             let half = outline_half(Vec2::new(p.size.0, p.size.1));
             let (qw, qh) = (half.x + MARGIN, half.y + MARGIN);
             out.push(BorderDraw {
-                model: Mat4::from_scale_rotation_translation(Vec3::new(qw, qh, qw), p.rot, p.pos),
+                model: Mat4::from_scale_rotation_translation(Vec3::new(qw, qh, qw), p.rot, p.pos + p.normal() * BORDER_LIFT),
                 half: half.to_array(),
                 half_angle: surface::half_angle(qw, p.curve_radius),
                 color: Vec4::new(r, g, b, slot.level * slot.opacity),

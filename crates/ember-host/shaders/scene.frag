@@ -27,8 +27,8 @@ void main() {
         // Dark glass disc (radius 16 mm) with a thin rim and a white glyph; amber when pointed at.
         // The glyph is drawn in the 24-unit icon box of ember-ui's `icon:close` / `icon:minimize`
         // (2-unit stroke, round caps), the box being 20 mm wide.
-        const float R = 0.016;
-        const float U = 0.020 / 24.0;
+        const float R = 0.020;   // keep equal to BUTTON_RADIUS (ember-layout spec)
+        const float U = 0.025 / 24.0;
         vec2 p = v_local * pc.extra.w;
         float r = length(p);
         float aa = max(fwidth(r), 1e-5);

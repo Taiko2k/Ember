@@ -140,7 +140,6 @@ pub fn grants_for(name: &str) -> Vec<Capability> {
             Capability::Other("anchor".into()),
             Capability::Other("system".into()),
             Capability::Other("apps".into()),
-            Capability::Other("files".into()),
         ],
         "agent" => vec![Capability::Settings, Capability::Other("agent".into())],
         _ => vec![Capability::Settings],
@@ -158,9 +157,9 @@ pub fn parse() -> Result<Args> {
         headless: false,
         no_stream: false,
         show: None,
-        // FEATURES 1.5 and 2.2: retain a 1920×1080 logical workspace at either scale.
+        // FEATURES 1.5: the GNOME scale is applied to this physical stream size.
         size: if direct { (1920, 1080) } else { (3840, 2160) },
-        scale: if direct { 1.0 } else { 2.0 },
+        scale: if direct { 1.0 } else { 2.5 },
         stream_fps: 60,
         distance: 1.2,
         width_m: 1.6,

@@ -14,13 +14,16 @@ pub enum BorderStyle {
     Normal,
     /// A drop preview that inserts a new slot (cool white-blue).
     Insertion,
-    /// A drop preview that replaces the window in a slot (amber-red).
+    /// A drop preview that replaces the window in a slot (yellow).
     Replacement,
+    /// The empty slot a release would fill (green).
+    Target,
 }
 
 pub const BORDER_COLOR_NORMAL: [u8; 3] = GLOW_COLOR;
 pub const BORDER_COLOR_INSERTION: [u8; 3] = [0xA8, 0xD8, 0xFF];
-pub const BORDER_COLOR_REPLACEMENT: [u8; 3] = [0xFF, 0x3B, 0x30];
+pub const BORDER_COLOR_TARGET: [u8; 3] = [0x5C, 0xE0, 0x7A];
+pub const BORDER_COLOR_REPLACEMENT: [u8; 3] = [0xFF, 0xD2, 0x3F];
 
 impl BorderStyle {
     pub fn srgb(self) -> [u8; 3] {
@@ -28,6 +31,7 @@ impl BorderStyle {
             BorderStyle::Normal => BORDER_COLOR_NORMAL,
             BorderStyle::Insertion => BORDER_COLOR_INSERTION,
             BorderStyle::Replacement => BORDER_COLOR_REPLACEMENT,
+            BorderStyle::Target => BORDER_COLOR_TARGET,
         }
     }
 }

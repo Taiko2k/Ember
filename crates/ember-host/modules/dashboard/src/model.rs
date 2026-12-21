@@ -168,80 +168,38 @@ pub fn base_logical(layout: &ExtLayout) -> Option<[f32; 2]> {
 
 // ---------------------------------------------------------------- the main window's frame
 
-/// The main window in the anchor's frame (concept2): the rail, the status row and the window
-/// controls hang off it. Built from the window layout; without a main window it falls back to
-/// the empty main area.
+/// The smallest rectangle holding every rect: one shared hit area over a row of buttons, so the
+/// laser can't pass through the gaps between them.
+pub fn hull(rects: impl IntoIterator<Item = ember_proto::display::Rect>) -> Option<ember_proto::display::Rect> {
+    rects.into_iter().reduce(|a, b| {
+        let (x0, y0) = (a.x.min(b.x), a.y.min(b.y));
+        let (x1, y1) = ((a.x + a.w).max(b.x + b.w), (a.y + a.h).max(b.y + b.h));
+        ember_proto::display::Rect::new(x0, y0, x1 - x0, y1 - y0)
+    })
+}
+
+/// Dashboard chrome bounds in the anchor's unbent frame.
+/// With a primary window, the chrome follows its edges down to 80% of the default slot.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MainFrame {
-    pub centre: glam::Vec3,
-    pub rot: glam::Quat,
-    /// Width (arc length when curved) and height, metres.
     pub size: glam::Vec2,
-    /// The head (the curve's axis) when the row is curved.
-    pub axis: Option<glam::Vec3>,
+}
+
+impl Default for MainFrame {
+    fn default() -> Self {
+        Self { size: LayoutSettings::default().main_slot_size(ember_layout::predict::TILE_GAP) }
+    }
 }
 
 impl MainFrame {
-    /// The bridge puts the main tile first whenever the centre is occupied.
-    pub fn from_layout(wl: &WindowLayout) -> Option<MainFrame> {
-        let t = wl.panels.iter().find(|p| p.instance == WindowInstance::Tile && p.popup_of.is_none())?;
-        let Placement::Anchor(pose) = &t.placement else { return None };
-        Some(MainFrame {
-            centre: glam::Vec3::from_array(pose.pos),
-            rot: glam::Quat::from_array(pose.rot),
-            size: glam::Vec2::from_array(t.size_m),
-            axis: wl.curved.then(|| local_anchor(ember_layout::spec::ANCHOR_DISTANCE_DEFAULT).head_local()),
-        })
+    pub fn point(&self, u: f32, v: f32) -> glam::Vec3 {
+        ember_layout::spec::MAIN_AREA_OFFSET + glam::Vec3::new(u, v, 0.0)
     }
 
-    /// The main area with no window: 16:9 at the base width times the window scale.
-    pub fn fallback(window_scale: f32) -> MainFrame {
-        let w = ember_layout::spec::BASE_WIDTH_M * window_scale;
-        MainFrame {
-            centre: ember_layout::spec::MAIN_AREA_OFFSET,
-            rot: glam::Quat::IDENTITY,
-            size: glam::Vec2::new(w, w * 9.0 / 16.0),
-            axis: None,
-        }
-    }
-
-    /// Where a point `u` metres right of the centre (along the row, on the curve when curved)
-    /// and `v` up lies, and the rotation that faces the head there.
-    pub fn point(&self, u: f32, v: f32) -> (glam::Vec3, glam::Quat) {
-        match self.axis {
-            Some(head) => {
-                let d = self.centre - head;
-                let flat = glam::Vec2::new(d.x, d.z);
-                let r = flat.length().max(0.1);
-                let yaw = (-flat.x).atan2(-flat.y) - u / r;
-                let rot = glam::Quat::from_rotation_y(yaw);
-                let p = glam::Vec3::new(head.x, self.centre.y + v, head.z) + rot * glam::Vec3::new(0.0, 0.0, -r);
-                (p, rot)
-            }
-            None => (self.centre + self.rot * glam::Vec3::new(u, v, 0.0), self.rot),
-        }
-    }
-
-    /// The pose of a panel of `size` metres whose own point `(ax, ay)` (−1..1 of its half size:
-    /// (1, 1) is its top-right corner) sits at `point(u, v)`, a few millimetres in front.
+    /// Attach a panel at `point(u, v)` using its own alignment point (−1..1 of its half size).
     pub fn attach(&self, u: f32, v: f32, size: glam::Vec2, ax: f32, ay: f32) -> Pose {
-        let (p, rot) = self.point(u, v);
-        let c = p + rot * glam::Vec3::new(-ax * size.x * 0.5, -ay * size.y * 0.5, 0.004);
-        Pose { pos: c.to_array(), rot: rot.to_array() }
-    }
-
-    /// Straighten an arc pose so the host can bend it using the runtime radius.
-    pub fn unbent(self) -> Self {
-        let Some(axis) = self.axis else { return self };
-        let d = self.centre - axis;
-        let radius = ember_layout::spec::ANCHOR_DISTANCE_DEFAULT - ember_layout::spec::MAIN_AREA_OFFSET.z;
-        let x = d.x.atan2(-d.z) * radius;
-        Self {
-            centre: glam::Vec3::new(x, self.centre.y, ember_layout::spec::MAIN_AREA_OFFSET.z),
-            rot: glam::Quat::IDENTITY,
-            axis: None,
-            ..self
-        }
+        let centre = self.point(u - ax * size.x * 0.5, v - ay * size.y * 0.5) + glam::Vec3::Z * 0.004;
+        Pose { pos: centre.to_array(), rot: glam::Quat::IDENTITY.to_array() }
     }
 
     pub fn left(&self) -> f32 {
@@ -333,33 +291,13 @@ mod tests {
     }
 
     #[test]
-    fn main_frame_follows_the_main_window_on_flat_and_curved_rows() {
-        use glam::{Quat, Vec2, Vec3};
-        let tile = |x: f32, rot: Quat| WindowPanel {
-            window: "win:1".into(),
-            popup_of: None,
-            instance: WindowInstance::Tile,
-            placement: Placement::Anchor(Pose { pos: [x, 0.08, -0.35], rot: rot.to_array() }),
-            size_m: [1.6, 0.9],
-            source: [0.0; 4],
-            corner_radius_m: 0.0,
-            opacity: 1.0,
-            interactive: true,
-        };
-        let flat = MainFrame::from_layout(&WindowLayout { panels: vec![tile(0.0, Quat::IDENTITY)], curved: false }).unwrap();
-        let (p, _) = flat.point(flat.left(), flat.top());
-        assert!((p - Vec3::new(-0.8, 0.53, -0.35)).length() < 1e-5);
-        // A rail 0.1 m wide whose top-right corner is 2 cm left of the window's top-left.
-        let pose = flat.attach(flat.left() - 0.02, flat.top(), Vec2::new(0.1, 0.6), 1.0, 1.0);
-        assert!((Vec3::from_array(pose.pos) - Vec3::new(-0.87, 0.23, -0.346)).length() < 1e-4, "{:?}", pose.pos);
-        // Curved: the window's edge stays on the circle around the head.
-        let curved = MainFrame { axis: Some(Vec3::new(0.0, 0.0, 1.2)), ..flat };
-        let (p, rot) = curved.point(curved.left(), 0.0);
-        let r = (Vec2::new(p.x, p.z) - Vec2::new(0.0, 1.2)).length();
-        assert!((r - 1.55).abs() < 1e-4, "{r}");
-        assert!(p.x < -0.7 && p.z > -0.35, "{p:?}");
-        assert!((rot * Vec3::Z).dot(Vec3::new(0.0, 0.0, 1.2) - p) > 0.0, "faces the head");
-        let fb = MainFrame::fallback(1.0);
-        assert!((fb.size - Vec2::new(1.6, 0.9)).length() < 1e-5);
+    fn rail_attachment_clears_the_default_slot() {
+        use glam::{Vec2, Vec3};
+        let frame = MainFrame::default();
+        let corner = frame.point(frame.left(), frame.top());
+        let size = Vec2::new(0.1, 0.6);
+        let pose = frame.attach(frame.left() - 0.02, frame.top(), size, 1.0, 1.0);
+        let rail_corner = Vec3::from_array(pose.pos) + size.extend(0.0) * 0.5;
+        assert!(rail_corner.abs_diff_eq(corner + Vec3::new(-0.02, 0.0, 0.004), 1e-5));
     }
 }

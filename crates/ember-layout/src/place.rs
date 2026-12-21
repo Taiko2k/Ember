@@ -87,6 +87,10 @@ impl LayoutSettings {
     pub fn base_mpp(&self) -> f32 {
         BASE_WIDTH_M / self.base_logical.x
     }
+    /// Default single-window tile at 1×, excluding the monitor's outer gaps.
+    pub fn main_slot_size(&self, gap: f32) -> Vec2 {
+        (self.base_logical.floor() - Vec2::splat(2.0 * gap)).max(Vec2::ZERO) * self.base_mpp()
+    }
     /// Metres per logical px for tiles, popups and detached windows.
     pub fn mpp(&self) -> f32 {
         self.base_mpp() * self.window_scale.clamp(WINDOW_SCALE_MIN, WINDOW_SCALE_MAX)
@@ -308,23 +312,20 @@ pub fn facing_head_pose(head: Vec3, dir: Vec3, distance: f32) -> Pose {
 
 /// Side slots start beyond the main area even when the main window is absent.
 /// Pack by displayed widths, independently of temporary monitor coordinates.
-fn slot_positions(layout: &ExtLayout, settings: &LayoutSettings, radius: f32) -> Vec<(f32, f32)> {
+fn slot_positions(layout: &ExtLayout, settings: &LayoutSettings) -> Vec<f32> {
     let main = layout.tiles.iter().find(|t| !t.locked);
     let mpp = settings.mpp();
-    let left = main.map_or(-BASE_WIDTH_M * 0.5, |t| -t.width * settings.base_mpp() * 0.5);
-    let mut edge = main.map_or(BASE_WIDTH_M * 0.5, |t| left + t.width * mpp);
+    let slot_width = settings.main_slot_size(layout.gap()).x;
+    let main_width = main.map_or(0.0, |t| t.width * mpp);
+    let mut edge = slot_width.max(main_width) * 0.5;
     let gap = crate::grab::SIDE_SLOT_GAP;
-    let span: f32 = layout.tiles.iter().filter(|t| t.locked).map(|t| t.width * mpp + gap).sum();
-    // Scale content and spacing together when the row reaches its wrap limit.
-    let limit = (radius * settings.curve_max_half_angle).max(edge + BASE_WIDTH_M * 0.5);
-    let fit = ((limit - edge) / span).min(1.0);
     layout.tiles.iter().map(|tile| {
         if !tile.locked {
-            return (left + tile.width * mpp * 0.5, mpp);
+            return MAIN_AREA_OFFSET.x;
         }
-        let width = tile.width * mpp * fit;
-        edge += width + gap * fit;
-        (edge - width * 0.5, mpp * fit)
+        let width = tile.width * mpp;
+        edge += width + gap;
+        edge - width * 0.5
     }).collect()
 }
 
@@ -382,15 +383,28 @@ pub fn place(
             spacing = mpp.min((arc_limit - fixed_left) / span_px);
             first_centre = fixed_left + first_half * spacing;
         }
-        let slots = slotted.then(|| slot_positions(layout, settings, r));
+        let slots = slotted.then(|| slot_positions(layout, settings));
+        if let Some(slots) = &slots {
+            // The host bends long rows from these linear positions with a wider runtime radius.
+            out.curved &= !layout.tiles.iter().zip(slots).any(|(tile, &centre)| {
+                centre + tile.width * mpp * 0.5 > r * settings.curve_max_half_angle
+            });
+        }
         for (index, t) in layout.tiles.iter().enumerate() {
             let rect = t.rect();
             let c = rect.center();
-            let (u, mpp) = slots.as_ref().map_or((first_centre + (c.x - first_px) * spacing, spacing), |s| s[index]);
-            let y = if slotted {
+            let (u, mpp) = if n == 1 && !t.locked {
+                (MAIN_AREA_OFFSET.x, mpp)
+            } else {
+                slots.as_ref().map_or((first_centre + (c.x - first_px) * spacing, spacing), |s| (s[index], mpp))
+            };
+            let y = if !t.locked && (n == 1 || slotted) {
+                MAIN_AREA_OFFSET.y
+            } else if slotted {
                 let default_h = settings.base_logical.y - 2.0 * layout.gap();
-                let top = MAIN_AREA_OFFSET.y + (rect.h * 0.5 + (rect.h - default_h).max(0.0) * 0.5) * settings.base_mpp();
-                top - rect.h * mpp * 0.5
+                // Centred on the default slot; a taller window grows upward from the slot's bottom.
+                // Everything is at the window scale (`mpp`), like the slot itself.
+                MAIN_AREA_OFFSET.y + (rect.h - default_h).max(0.0) * 0.5 * mpp
             } else {
                 top - (c.y - min_y) * mpp
             };

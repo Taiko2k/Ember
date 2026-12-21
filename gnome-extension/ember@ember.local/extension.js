@@ -23,7 +23,7 @@ import Meta from 'gi://Meta';
 import Shell from 'gi://Shell';
 import St from 'gi://St';
 
-import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+import {Extension, InjectionManager} from 'resource:///org/gnome/shell/extensions/extension.js';
 import {getIBusManager} from 'resource:///org/gnome/shell/misc/ibusManager.js';
 import * as AppFavorites from 'resource:///org/gnome/shell/ui/appFavorites.js';
 import * as Dialog from 'resource:///org/gnome/shell/ui/dialog.js';
@@ -32,7 +32,7 @@ import * as ModalDialog from 'resource:///org/gnome/shell/ui/modalDialog.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
-import {captureRect} from './windowLayout.js';
+import {captureDimension, captureRect, desktopRestoreRect, fitsDesktopSize, fitsMonitor, packTiles} from './windowLayout.js';
 import {dashboardScales, parseState, planLayout, planRestore, snapshotLayout} from './displayLayout.js';
 
 Gio._promisify(Gio.DBusConnection.prototype, 'call');
@@ -73,6 +73,9 @@ const IFACE_XML = `
       <arg type="t" direction="in" name="job"/>
     </method>
     <method name="HideAll"/>
+    <method name="HideWindow">
+      <arg type="s" direction="in" name="id"/>
+    </method>
     <method name="CloseWindow">
       <arg type="s" direction="in" name="id"/>
     </method>
@@ -131,7 +134,6 @@ const IFACE_XML = `
   </interface>
 </node>`;
 
-const LAYOUT_WIDTH_SCALE = {split: 1.25, multiple: 2};
 const TEXT_FOCUS_SAMPLE_MS = 50;
 const TEXT_FOCUS_DEBOUNCE_US = 150_000;
 const IBUS_PURPOSE = [
@@ -168,14 +170,12 @@ const RESTORE_SETTLE_MS = 150;
 const SETTLE_RETRY_MS = [150, 400, 900, 1600];
 // Hold the slot while waiting for the requested size. After this deadline
 // a client that enforces its own size may use a clipped, unobstructed crop.
-const FRESH_HIDE_MS = 1000;
+const FRESH_HIDE_MS = 350;
 const TILE_SIZE_TOLERANCE = 8; // logical pixels, including client resize increments
 // A tile that changes size on its own (a client applying its saved size late) is put back,
 // at most this many times per window within CORRECTION_WINDOW_MS, so we never fight a client.
 const CORRECTION_BUDGET = 4;
 const CORRECTION_WINDOW_MS = 3000;
-const MONITOR_EDGE_RATIO = 0.90;
-const NORMAL_SIZE_RATIO = 0.85;
 
 function log(msg) {
     console.log(`[ember] ${msg}`);
@@ -294,13 +294,16 @@ export default class EmberExtension extends Extension {
         // Pinned windows: MetaWindow -> 'left' | 'right' (a copy docked on that wrist in VR)
         // or 'detached' (floating free in VR, off the dashboard). They stay on the dashboard
         // monitor, and keep the stream running, even while the dashboard is closed. One that
-        // is not a tile waits on the shelf, a row under the tiles that VR never shows as such.
+        // is not a tile occupies a capture slot after the tiles.
         this._pins = new Map();
         this._captureAfter = new WeakMap(); // Last geometry change, monotonic µs
+        this._needsRedraw = new WeakSet();
         this._sizes = new Map(); // MetaWindow -> requested logical dimensions
         this._fresh = new Map(); // MetaWindow -> {since (monotonic us), timer}: joined, not yet at tile size
         this._tileJobs = new Map(); // MetaWindow -> traced dock activation
-        this._corrections = new Map(); // MetaWindow -> {since (monotonic us), count}
+        this._pendingCorrections = new Set();
+        this._corrections = new Map(); // MetaWindow -> {since (monotonic us), count, level, until}
+        this._cropFlips = new WeakMap(); // MetaWindow -> recent crop safe/unsafe changes (diagnostics)
         this._settleSources = new Set(); // pending SETTLE_RETRY_MS timeouts
         this._saved = new Map(); // windowId -> saved desktop state
         this._desktopRects = new Map(); // windowId -> last normal desktop rect and work area
@@ -352,6 +355,8 @@ export default class EmberExtension extends Extension {
                 }
             });
 
+        this._injections = new InjectionManager();
+        this._hookDockActivation();
         const appSys = Shell.AppSystem.get_default();
         this._connect(appSys, 'app-state-changed', () => this._queueItemsChanged());
         this._connect(AppFavorites.getAppFavorites(), 'changed', () => this._queueItemsChanged());
@@ -366,6 +371,10 @@ export default class EmberExtension extends Extension {
         this._connect(global.display, 'notify::focus-window', () => {
             if (this._x11TextFocus?.window !== global.display.focus_window)
                 this._x11TextFocus = null;
+            if (this._dash)
+                this._queueLayout();
+        });
+        this._connect(global.display, 'restacked', () => {
             if (this._dash)
                 this._queueLayout();
         });
@@ -390,7 +399,32 @@ export default class EmberExtension extends Extension {
         log('enabled');
     }
 
+    // Clicking a running app in the desktop dock while its window is shown in VR sends the window
+    // back to the desktop instead of focusing it on the (invisible) dashboard monitor.
+    _hookDockActivation() {
+        const vrWindow = w => w && (this._tiles.includes(w) || this._pins.has(w));
+        const ext = this;
+        this._injections.overrideMethod(Shell.App.prototype, 'activate', original => function (...args) {
+            // The app's most recently used window is the one the dock would raise.
+            const [top] = this.get_windows();
+            if (ext._enabled && vrWindow(top)) {
+                ext._returnWindow(top);
+                return;
+            }
+            original.apply(this, args);
+        });
+        this._injections.overrideMethod(Shell.App.prototype, 'activate_window', original => function (window, ...rest) {
+            if (ext._enabled && vrWindow(window)) {
+                ext._returnWindow(window);
+                return;
+            }
+            original.call(this, window, ...rest);
+        });
+    }
+
     disable() {
+        this._injections?.clear();
+        this._injections = null;
         this._consent?.finish(false);
         this._cancelTyping();
         this._closeDashboard(true);
@@ -637,6 +671,10 @@ export default class EmberExtension extends Extension {
             // Only change whether new desktop windows can join the dashboard.
             // Keep the monitor, placements and stream untouched.
             this._dash.hidden = !visible;
+            if (!visible) {
+                this._cancelTyping();
+                this._releaseHeld();
+            }
             this._queueLayout();
         }, {owner: true});
     }
@@ -650,8 +688,10 @@ export default class EmberExtension extends Extension {
                 await dash.layoutTask;
             if (dash !== this._dash)
                 throw new Error('dashboard closed');
-            if (scale === dash.scale)
+            if (scale === dash.scale) {
+                dash.preferredScale = scale;
                 return;
+            }
             dash.rescaling = true;
             try {
                 await this._ensureLayout(scale);
@@ -685,6 +725,24 @@ export default class EmberExtension extends Extension {
             activationStage(job, 'shell_received');
             this._activateItem(itemId, job);
         }, {owner: true});
+    }
+
+    HideWindowAsync([id], invocation) {
+        this._guard(invocation, () => {
+            const w = this._shownWindow(id);
+            if (w)
+                this._returnWindow(w);
+        }, {owner: true});
+    }
+
+    _returnWindow(w) {
+        this._pins.delete(w);
+        this._wasLocked.delete(w);
+        this._hideWindow(w, false);
+        if (this._dash?.viewClosed && this._pins.size === 0)
+            this._closeDashboard(true);
+        else
+            this._retile();
     }
 
     HideAllAsync(_params, invocation) {
@@ -852,7 +910,7 @@ export default class EmberExtension extends Extension {
     _mayPress(what, pressed, allowedNow) {
         if (!pressed)
             return this._held.delete(what);
-        if (!allowedNow)
+        if (!allowedNow || this._held.has(what))
             return false;
         this._held.add(what);
         return true;
@@ -1086,7 +1144,7 @@ export default class EmberExtension extends Extension {
         if (this._dash)
             return this._openDashboard(width, height, scale, ownerName);
         const dash = {
-            width, height, scale, ownerName, hidden: false,
+            width, height, scale, preferredScale: scale, ownerName, hidden: false,
             knownConnectors: this._existingVirtualConnectors(),
             connector: null,
             layout, // snapshot of the other monitors (displayLayout.js)
@@ -1155,11 +1213,16 @@ export default class EmberExtension extends Extension {
     // back to the desktop and the pinned ones stay on the monitor for VR.
     _closeDashboard(force = false) {
         const dash = this._dash;
-        if (!dash)
+        if (!dash || (!force && dash.viewClosed && this._pins.size > 0))
             return;
+        this._cancelTyping();
+        this._releaseHeld();
+        this._cancelSettle();
+        if (this._retileIdle)
+            GLib.source_remove(this._retileIdle);
+        this._retileIdle = 0;
+        this._pendingCorrections.clear();
         if (!force && this._pins.size > 0) {
-            if (dash.viewClosed)
-                return;
             this._rememberShown();
             for (const w of [...this._tiles])
                 this._hideWindow(w, false, {closingDashboard: true});
@@ -1181,8 +1244,6 @@ export default class EmberExtension extends Extension {
             this._pins.delete(w);
             this._restoreFromMonitor(w);
         }
-        this._cancelTyping();
-        this._releaseHeld();
         this._hideIndicator();
         this._dash = null;
         this._stopTextFocus();
@@ -1255,9 +1316,12 @@ export default class EmberExtension extends Extension {
                 activationStage(trace.job, 'monitor_at_requested_size');
                 dash.resizeTrace = null;
             }
-            this._ensureLayout().catch(e => logError(e, '[ember] monitor layout'));
-            this._hideBackground();
-            this._retile();
+            this._ensureLayout().catch(e => logError(e, '[ember] monitor layout')).then(() => {
+                if (this._dash === dash) {
+                    this._hideBackground();
+                    this._retile();
+                }
+            });
             return GLib.SOURCE_REMOVE;
         });
     }
@@ -1344,15 +1408,28 @@ export default class EmberExtension extends Extension {
 
     // A window leaving the monitor altogether: back to its desktop place.
     _restoreFromMonitor(w, {closingDashboard = false, forClose = false} = {}) {
+        if (this._restoring.has(w))
+            return;
+        if (global.display.focus_window === w || this._held.size > 0) {
+            this._cancelTyping();
+            this._releaseHeld();
+        }
         if (!closingDashboard)
             this._sizes.delete(w);
         const wid = windowId(w);
+        this._untrackWindow(wid);
+        this._pendingCorrections.delete(w);
+        this._corrections.delete(w);
         const saved = this._saved.get(wid);
         this._saved.delete(wid);
         const restores = this._dash?.restores;
         const restore = this._restoreWindow(w, saved, forClose)
             .catch(e => logError(e, `[ember] restoring window ${wid}`))
-            .finally(() => restores?.delete(restore));
+            .finally(() => {
+                restores?.delete(restore);
+                if (restores && this._dash?.restores === restores)
+                    this._queueLayout(true);
+            });
         restores?.add(restore);
         return restore;
     }
@@ -1413,7 +1490,7 @@ export default class EmberExtension extends Extension {
         dash.scales = dashboardScales(state, dash.connector);
         if (requested !== null && !dash.scales.some(s => Math.abs(s - requested) <= 0.00001))
             throw new Error('scale unavailable for this monitor mode');
-        const wanted = requested ?? dash.scale;
+        const wanted = requested ?? dash.preferredScale;
         const scale = dash.scales.length
             ? dash.scales.reduce((a, b) => Math.abs(b - wanted) < Math.abs(a - wanted) ? b : a)
             : ours.scale;
@@ -1447,6 +1524,8 @@ export default class EmberExtension extends Extension {
                 return;
         }
         dash.placed = plan.virtualRect;
+        if (requested !== null)
+            dash.preferredScale = scale;
         if (dash.scale !== scale) {
             // Convert logical requests once, only after Mutter accepts the scale.
             for (const [w, size] of shelfSizes) {
@@ -1544,8 +1623,9 @@ export default class EmberExtension extends Extension {
     _items() {
         const appSys = Shell.AppSystem.get_default();
         const favs = AppFavorites.getAppFavorites().getFavorites();
+        const running = new Set(appSys.get_running());
         const apps = [...favs];
-        for (const app of appSys.get_running()) {
+        for (const app of running) {
             if (!apps.includes(app))
                 apps.push(app);
         }
@@ -1560,7 +1640,7 @@ export default class EmberExtension extends Extension {
                 favorite: favs.includes(app),
             };
             if (wins.length === 0) {
-                items.push({...base, id: `app:${base.app_id}`, kind: 'app', title: '', running: false,
+                items.push({...base, id: `app:${base.app_id}`, kind: 'app', title: '', running: running.has(app),
                     shown: false, pending: this._pendingApps.has(base.app_id)});
             } else {
                 for (const w of wins) {
@@ -1593,6 +1673,14 @@ export default class EmberExtension extends Extension {
                 // A locked window stays in its side slot: the launcher only focuses it.
                 w.activate(global.get_current_time());
             } else if (this._tiles.includes(w)) {
+                if (this._layout().blocked?.includes(itemId)) {
+                    activationStage(job, 'blocked_tile_retried');
+                    this._corrections.delete(w);
+                    this._retile();
+                    if (w.get_monitor() === this._dashMonitorIndex())
+                        w.activate(global.get_current_time());
+                    return;
+                }
                 activationStage(job, 'tile_hide_requested');
                 this._hideWindow(w, true);
             } else {
@@ -1683,8 +1771,7 @@ export default class EmberExtension extends Extension {
             return false;
         const onDash = monitor === this._dashMonitorIndex();
         const area = onDash ? w.get_work_area_for_monitor(monitor) : null;
-        this._natural.set(wid, {width, height, maximizeFlags: w.get_maximize_flags(),
-            fullscreen: w.is_fullscreen(), workWidth: area?.width, workHeight: area?.height});
+        this._natural.set(wid, {width, height, workWidth: area?.width, workHeight: area?.height});
         if (onDash)
             log(`first dashboard size for ${wid}: ${width}x${height} in ${area.width}x${area.height} work area`);
         return true;
@@ -1698,7 +1785,11 @@ export default class EmberExtension extends Extension {
         const wid = windowId(w);
         if (this._geomSignals.has(wid))
             return;
-        const note = () => this._noteDesktopRect(w);
+        const note = () => {
+            if (this._restoring.has(w) && this._dash)
+                this._queueLayout(true);
+            this._noteDesktopRect(w);
+        };
         this._geomSignals.set(wid, [
             [w, w.connect('size-changed', note)],
             [w, w.connect('position-changed', note)],
@@ -1706,6 +1797,7 @@ export default class EmberExtension extends Extension {
                 this._unwatchGeometry(wid);
                 this._desktopRects.delete(wid);
                 this._natural.delete(wid);
+                this._sizes.delete(w);
             })],
         ]);
         note();
@@ -1729,8 +1821,9 @@ export default class EmberExtension extends Extension {
         if (monitor < 0 || monitor === this._dashMonitorIndex())
             return;
         const rect = rectOf(w);
-        if (rect.width > 0 && rect.height > 0) {
-            this._desktopRects.set(wid, {rect, area: w.get_work_area_for_monitor(monitor),
+        const area = w.get_work_area_for_monitor(monitor);
+        if (fitsDesktopSize(rect, area)) {
+            this._desktopRects.set(wid, {rect, area,
                 connector: this._monitorConnector(monitor)});
         }
     }
@@ -1741,34 +1834,30 @@ export default class EmberExtension extends Extension {
             return;
         const sigs = [];
         sigs.push([w, w.connect('unmanaged', () => this._onWindowGone(w))]);
-        sigs.push([w, w.connect('size-changed', () => {
+        const changed = () => {
             this._captureAfter.set(w, GLib.get_monotonic_time());
-            // Maximize / fullscreen on the dashboard would cover the other windows: undo it.
-            if ((this._tiles.includes(w) || this._pins.has(w)) && (w.get_maximize_flags() || w.is_fullscreen())) {
-                log(`undoing maximize/fullscreen of ${windowId(w)} on the dashboard`);
-                this._queueRetile();
-            } else if (this._dash && this._placementOf(w) && !this._atPlacement(w)) {
-                this._queueCorrection(w);
-            }
+            this._needsRedraw.add(w);
             this._queueLayout(true);
-        })]);
-        // Minimizing a window in VR takes it off the dashboard (it stays minimized on the desktop).
+            if (!w.minimized)
+                this._queueCorrection(w);
+        };
+        sigs.push([w, w.connect('size-changed', changed)]);
+        sigs.push([w, w.connect('position-changed', changed)]);
+        const actor = w.get_compositor_private();
+        if (actor) {
+            sigs.push([actor, actor.connect('notify::mapped', () => {
+                if (actor.is_mapped()) {
+                    this._captureAfter.set(w, GLib.get_monotonic_time());
+                    this._needsRedraw.add(w);
+                }
+                this._queueLayout(true);
+            })]);
+        }
         sigs.push([w, w.connect('notify::minimized', () => {
-            if (w.minimized && this._tiles.includes(w)) {
-                skipVisibilityEffect(w, 'minimize');
-                log(`window ${windowId(w)} minimized: taking it off the dashboard`);
-                this._hideWindow(w, true);
-            } else if (w.minimized && this._pins.has(w)) {
-                skipVisibilityEffect(w, 'minimize');
-                // still shown in VR: keep it on the shelf (retiling unminimizes it)
-                this._queueRetile();
-            }
-        })]);
-        sigs.push([w, w.connect('position-changed', () => {
-            this._captureAfter.set(w, GLib.get_monotonic_time());
-            if (this._dash && !this._atPlacement(w))
-                this._queueCorrection(w);
-            this._queueLayout(true);
+            if (!w.minimized || !this._saved.has(wid))
+                return;
+            skipVisibilityEffect(w, 'minimize');
+            this._returnWindow(w);
         })]);
         sigs.push([w, w.connect('notify::title', () => this._queueItemsChanged())]);
         this._windowSignals.set(wid, sigs);
@@ -1790,6 +1879,7 @@ export default class EmberExtension extends Extension {
         this._sizes.delete(w);
         this._forgetFresh(w);
         this._tileJobs.delete(w);
+        this._pendingCorrections.delete(w);
         this._corrections.delete(w);
         const pinned = this._pins.delete(w);
         this._locked.delete(w);
@@ -1895,15 +1985,17 @@ export default class EmberExtension extends Extension {
             } else if (monitor >= 0 && monitor !== this._dashMonitorIndex()) {
                 const area = w.get_work_area_for_monitor(monitor);
                 let rect = rectOf(w);
-                if (maximizeFlags || fullscreen) {
-                    rect = desktop?.rect;
-                    if (rect && (desktop.area.x !== area.x || desktop.area.y !== area.y)) {
-                        rect = {...rect, x: rect.x + area.x - desktop.area.x,
-                            y: rect.y + area.y - desktop.area.y};
+                const connector = this._monitorConnector(monitor);
+                if (maximizeFlags || fullscreen || w.minimized || !fitsDesktopSize(rect, area)) {
+                    const cached = desktop && desktop.connector === connector ? desktop : null;
+                    rect = cached?.rect;
+                    if (rect && (cached.area.x !== area.x || cached.area.y !== area.y)) {
+                        rect = {...rect, x: rect.x + area.x - cached.area.x,
+                            y: rect.y + area.y - cached.area.y};
                     }
                 }
                 this._saved.set(wid, {
-                    connector: this._monitorConnector(monitor), area, rect,
+                    connector, area, rect,
                     maximizeFlags, fullscreen, minimized: w.minimized,
                 });
             } else if (desktop) {
@@ -1917,6 +2009,7 @@ export default class EmberExtension extends Extension {
         this._trackWindow(w);
         const before = this._row();
         this._captureAfter.set(w, GLib.get_monotonic_time());
+        this._needsRedraw.add(w);
         this._markFresh(w);
         if (job)
             this._tileJobs.set(w, job);
@@ -1939,6 +2032,7 @@ export default class EmberExtension extends Extension {
     _hideWindow(w, retile, options) {
         this._forgetFresh(w);
         this._tileJobs.delete(w);
+        this._pendingCorrections.delete(w);
         this._corrections.delete(w);
         this._locked.delete(w);
         const i = this._tiles.indexOf(w);
@@ -1976,42 +2070,12 @@ export default class EmberExtension extends Extension {
         const area = w.get_work_area_for_monitor(monitor);
         if (area.width <= 0 || area.height <= 0)
             return null;
-        const natural = this._natural.get(wid);
-        const fullscreen = saved?.fullscreen ?? natural?.fullscreen ?? false;
-        let maximizeFlags = saved?.maximizeFlags ?? natural?.maximizeFlags ?? 0;
-        let rect = saved?.rect;
-        let reason = rect ? 'remembered desktop rectangle' : 'desktop fallback';
-        if (!rect && !saved && natural) {
-            const {width, height, workWidth, workHeight} = natural;
-            const nearWidth = workWidth > 0 && width >= workWidth * MONITOR_EDGE_RATIO;
-            const nearHeight = workHeight > 0 && height >= workHeight * MONITOR_EDGE_RATIO;
-            const nearFull = nearWidth && nearHeight;
-            const monitorRelative = nearWidth || nearHeight;
-            if (nearFull && !fullscreen)
-                maximizeFlags = w.can_maximize() ? Meta.MaximizeFlags.BOTH : 0;
-            const widthRatio = monitorRelative && workWidth > 0 ? area.width / workWidth : 1;
-            const heightRatio = monitorRelative && workHeight > 0 ? area.height / workHeight : 1;
-            const cap = nearFull || maximizeFlags || fullscreen ? NORMAL_SIZE_RATIO : 1;
-            rect = {
-                width: Math.min(Math.round(width * widthRatio), Math.round(area.width * cap)),
-                height: Math.min(Math.round(height * heightRatio), Math.round(area.height * cap)),
-            };
-            reason = nearFull ? 'near-full dashboard first size' : monitorRelative
-                ? 'monitor-relative dashboard first size' : 'first size';
-        }
-
-        const sameArea = sameMonitor && ['x', 'y', 'width', 'height'].every(k => area[k] === saved.area[k]);
-        if (!sameArea || rect?.x === undefined) {
-            const width = Math.max(1, Math.min(rect?.width ?? Math.round(area.width * 0.7), area.width));
-            const height = Math.max(1, Math.min(rect?.height ?? Math.round(area.height * 0.7), area.height));
-            const x = sameMonitor && rect?.x !== undefined
-                ? Math.max(area.x, Math.min(rect.x + area.x - saved.area.x, area.x + area.width - width))
-                : area.x + Math.round((area.width - width) / 2);
-            const y = sameMonitor && rect?.y !== undefined
-                ? Math.max(area.y, Math.min(rect.y + area.y - saved.area.y, area.y + area.height - height))
-                : area.y + Math.round((area.height - height) / 2);
-            rect = {x, y, width, height};
-        }
+        // Only a desktop snapshot establishes the user's desktop state. A first
+        // frame on the virtual output may already be constrained or maximized.
+        const fullscreen = saved?.fullscreen ?? false;
+        const maximizeFlags = saved?.maximizeFlags ?? 0;
+        const rect = desktopRestoreRect(saved?.rect, sameMonitor ? saved.area : null, area, this._natural.get(wid));
+        const reason = fitsDesktopSize(saved?.rect, area) ? 'remembered desktop rectangle' : 'desktop fallback';
         return {monitor, connector: this._monitorConnector(monitor), area, rect, reason,
             maximizeFlags, fullscreen, minimized: Boolean(saved?.minimized || w.minimized)};
     }
@@ -2031,11 +2095,14 @@ export default class EmberExtension extends Extension {
             `on monitor ${monitor} (${reason}${state})`);
 
         const job = {target};
+        const dashboardConnector = this._dash?.connector;
         this._restoring.set(w, job);
         const active = () => this._restoring.get(w) === job && !job.unmanaging && w.get_monitor() >= 0;
         const rectMatches = () => {
             const now = rectOf(w);
-            return now.x === rect.x && now.y === rect.y && now.width === rect.width && now.height === rect.height;
+            return w.get_monitor() === monitor && now.x === rect.x && now.y === rect.y &&
+                Math.abs(now.width - rect.width) <= TILE_SIZE_TOLERANCE &&
+                Math.abs(now.height - rect.height) <= TILE_SIZE_TOLERANCE;
         };
         const applyRect = () => withoutWindowEffect(w, () => {
             if (w.allows_resize())
@@ -2050,13 +2117,19 @@ export default class EmberExtension extends Extension {
                 withoutWindowEffect(w, () => w.unmaximize());
             if (w.get_monitor() !== monitor)
                 withoutWindowEffect(w, () => w.move_to_monitor(monitor));
-            applyRect();
-            if (w.allows_resize() && !rectMatches()) {
+            if (!rectMatches())
+                applyRect();
+            if (w.allows_resize() && !rectMatches() && (!w.minimized || forClose)) {
                 await this._waitForDesktopRect(w, job, rectMatches);
                 if (!active())
                     return;
-                if (!rectMatches() && w.get_monitor() === monitor && !w.is_fullscreen() &&
-                    !w.get_maximize_flags()) {
+                // Let the desktop client settle after its first configure. Only
+                // close requests or failed monitor moves need a second attempt.
+                const onDashboard = dashboardConnector && this._monitorConnector(w.get_monitor()) === dashboardConnector;
+                if (!rectMatches() && !w.is_fullscreen() && !w.get_maximize_flags() &&
+                    (onDashboard || (forClose && w.get_monitor() === monitor))) {
+                    if (w.get_monitor() !== monitor)
+                        withoutWindowEffect(w, () => w.move_to_monitor(monitor));
                     applyRect();
                     await this._waitForDesktopRect(w, job, rectMatches);
                     if (!active())
@@ -2094,8 +2167,12 @@ export default class EmberExtension extends Extension {
                 };
                 const shown = w.connect('shown', () => {
                     stop();
-                    if (w.get_monitor() === monitor && !w.get_maximize_flags() && !w.is_fullscreen() && !rectMatches())
-                        applyRect();
+                    // The virtual output may have gone away and renumbered the monitors.
+                    const current = this._desktopPlacement(w, target);
+                    if (current && w.get_monitor() === current.monitor && !w.get_maximize_flags() && !w.is_fullscreen()) {
+                        const r = current.rect;
+                        withoutWindowEffect(w, () => w.move_resize_frame(false, r.x, r.y, r.width, r.height));
+                    }
                 });
                 const gone = w.connect('unmanaging', stop);
                 job.stopWaiting = stop;
@@ -2104,7 +2181,7 @@ export default class EmberExtension extends Extension {
             if (this._restoring.get(w) === job && !job.stopWaiting) {
                 this._restoring.delete(w);
                 // Resume geometry tracking from the committed desktop rectangle.
-                if (rectMatches() && this._geomSignals.has(wid))
+                if (!job.unmanaging && this._geomSignals.has(wid) && rectMatches())
                     this._noteDesktopRect(w);
             }
         }
@@ -2145,93 +2222,63 @@ export default class EmberExtension extends Extension {
 
     // Compute the row from the original dashboard resolution. Feeding the
     // negotiated monitor size back into this calculation causes resize loops.
-    // The shelf (pinned windows that are not tiles) goes under the row; `rowHeight` is
-    // the row's own height in logical px, which VR uses to place the tiles.
+    // Capture order is independent of the VR positions.
     _row() {
         const {width, height, scale} = this._dash;
-        const n = this._tiles.length;
         const g = this._dash.gap;
-        const widthScale = n < 2 ? 1 : n === 2 ? LAYOUT_WIDTH_SCALE.split : LAYOUT_WIDTH_SCALE.multiple;
-        const base = Math.min(DASH_MAX_PX, 2 * Math.round(width * widthScale / 2));
-        const defaultW = Math.floor((base / scale - g * (n + 1)) / Math.max(n, 1));
+        const defaultW = Math.floor(width / scale) - 2 * g;
         const defaultH = Math.floor(height / scale) - 2 * g;
-        const sizes = this._tiles.map(w => {
+        const shelf = this._shelfWindows();
+        const sizes = [...this._tiles, ...shelf].map(w => {
             const size = this._sizes.get(w) ?? {width: defaultW, height: defaultH};
             if (w.get_maximize_flags() || w.is_fullscreen())
                 return size;
             return w.allows_resize() ? this._reachable(w, size) : rectOf(w);
         });
-        const rowWidth = sizes.reduce((sum, r) => sum + r.width + g, g);
-        // While the dashboard is closed only the shelf is on the monitor.
-        const rowHeight = this._dash.viewClosed ? 0 : Math.max(defaultH, ...sizes.map(r => r.height)) + 2 * g;
-        const shelf = this._shelfWindows().map(w => {
-            const r = this._sizes.get(w) ?? rectOf(w);
-            return {width: Math.max(1, r.width), height: Math.max(1, r.height)};
-        });
-        const shelfWidth = shelf.reduce((sum, r) => sum + r.width + g, g);
-        const shelfHeight = shelf.length ? Math.max(...shelf.map(r => r.height)) + g : 0;
-        return {sizes, shelf, rowHeight,
-            width: Math.min(DASH_MAX_PX, Math.max(base, 2 * Math.ceil(Math.max(rowWidth, shelfWidth) * scale / 2))),
-            height: Math.min(DASH_MAX_PX, 2 * Math.ceil(Math.max(height, (rowHeight + shelfHeight) * scale) / 2))};
+        // Pack pins alongside tiles. Detaching a lone tile now keeps its exact
+        // stream coordinates, and several detached windows can wrap safely.
+        const packed = packTiles(sizes, g, DASH_MAX_PX / scale, defaultH);
+        const tiles = packed.rects.slice(0, this._tiles.length);
+        const rowHeight = this._dash.viewClosed ? 0 :
+            Math.max(defaultH + 2 * g, ...tiles.map(r => r.y + r.height + g));
+        return {tiles, shelf, rects: packed.rects, rowHeight,
+            width: captureDimension(Math.max(width, packed.width * scale), DASH_MAX_PX),
+            height: captureDimension(Math.max(height, packed.height * scale), DASH_MAX_PX)};
     }
 
-    // Height of the tile row on monitor `mon` (it may still be renegotiating).
-    _rowArea(mon) {
-        return Math.min(this._row().rowHeight, mon.height);
+    _placements(mon, row = this._row()) {
+        const windows = [...this._tiles, ...row.shelf];
+        return row.rects.map((r, i) => [windows[i], {...r, x: mon.x + r.x, y: mon.y + r.y}]);
     }
 
-    _tileRects(mon) {
-        const {sizes} = this._row();
-        const g = this._dash.gap;
-        const rowArea = this._rowArea(mon);
-        const available = mon.width - g * (sizes.length + 1);
-        const total = sizes.reduce((sum, r) => sum + r.width, 0);
-        // Keep surfaces inside the current monitor while PipeWire renegotiates.
-        const factor = Math.min(1, available / Math.max(total, 1));
-        let x = mon.x + Math.floor((mon.width - total * factor - (sizes.length - 1) * g) / 2);
-        return sizes.map(size => {
-            const width = Math.max(1, Math.floor(size.width * factor));
-            const height = Math.min(size.height, rowArea - 2 * g);
-            const rect = {x, y: mon.y + Math.floor((rowArea - height) / 2), width, height};
-            x += width + g;
-            return rect;
-        });
-    }
-
-    // The shelf: left to right under the row, at each window's own size.
-    _shelfRects(mon) {
-        const {shelf} = this._row();
-        const g = this._dash.gap;
-        const top = mon.y + this._rowArea(mon);
-        let x = mon.x + g;
-        return shelf.map(size => {
-            const rect = {x, y: top, width: size.width, height: size.height};
-            x += size.width + g;
-            return rect;
-        });
-    }
-
-    // Every window the dashboard monitor holds, with where it goes.
-    _placements(mon) {
-        const tiles = this._tileRects(mon).map((r, i) => [this._tiles[i], r]);
-        const shelf = this._shelfRects(mon).map((r, i) => [this._shelfWindows()[i], r]);
-        return [...tiles, ...shelf];
-    }
-
-    _queueRetile() {
-        if (this._retileIdle)
+    _placeWindow(w, r, idx) {
+        if (!this._saved.has(windowId(w)))
             return;
-        this._retileIdle = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
-            this._retileIdle = 0;
-            if (this._dash)
-                this._retile();
-            return GLib.SOURCE_REMOVE;
-        });
+        try {
+            if (w.minimized) {
+                skipVisibilityEffect(w, 'unminimize');
+                withoutWindowEffect(w, () => w.unminimize());
+            }
+            if (w.is_fullscreen())
+                withoutWindowEffect(w, () => w.unmake_fullscreen());
+            if (w.get_maximize_flags())
+                withoutWindowEffect(w, () => w.unmaximize());
+            if (w.get_monitor() !== idx)
+                withoutWindowEffect(w, () => w.move_to_monitor(idx));
+            if (this._atPlacement(w, r))
+                return;
+            if (w.allows_resize())
+                withoutWindowEffect(w, () => w.move_resize_frame(false, r.x, r.y, r.width, r.height));
+            else
+                withoutWindowEffect(w, () => w.move_frame(false, r.x, r.y));
+        } catch (e) {
+            logError(e, '[ember] tiling');
+        }
     }
 
     _retile() {
         const dash = this._dash;
-        if (dash?.rescaling)
+        if (!dash || dash.rescaling)
             return;
         const mon = this._dashMonitor();
         const idx = this._dashMonitorIndex();
@@ -2240,24 +2287,8 @@ export default class EmberExtension extends Extension {
             return;
         }
         for (const [w, r] of this._placements(mon)) {
-            try {
-                if (w.minimized) {
-                    skipVisibilityEffect(w, 'unminimize');
-                    withoutWindowEffect(w, () => w.unminimize());
-                }
-                if (w.is_fullscreen())
-                    withoutWindowEffect(w, () => w.unmake_fullscreen());
-                if (w.get_maximize_flags())
-                    withoutWindowEffect(w, () => w.unmaximize());
-                if (w.get_monitor() !== idx)
-                    withoutWindowEffect(w, () => w.move_to_monitor(idx));
-                if (!w.allows_resize())
-                    withoutWindowEffect(w, () => w.move_frame(false, r.x, r.y));
-                else if (!this._atPlacement(w, r))
-                    withoutWindowEffect(w, () => w.move_resize_frame(false, r.x, r.y, r.width, r.height));
-            } catch (e) {
-                logError(e, '[ember] tiling');
-            }
+            if (fitsMonitor(r, mon))
+                this._placeWindow(w, r, idx);
         }
         // Apply again while the move settles: unmaximize, monitor moves and slow clients
         // (Electron apps especially) don't always take the first request.
@@ -2287,22 +2318,18 @@ export default class EmberExtension extends Extension {
         const mon = this._dashMonitor();
         if (!mon)
             return;
+        const idx = this._dashMonitorIndex();
         for (const [w, r] of this._placements(mon)) {
-            if (this._atPlacement(w, r) || w.get_maximize_flags() || w.is_fullscreen())
+            if (w.minimized || !fitsMonitor(r, mon))
+                continue;
+            if (w.get_monitor() === idx && !w.get_maximize_flags() && !w.is_fullscreen() && this._atPlacement(w, r))
                 continue;
             if (last) {
                 const fr = rectOf(w);
                 log(`window ${windowId(w)} is ${fr.width}x${fr.height}+${fr.x}+${fr.y}, tile asks ` +
                     `${r.width}x${r.height}+${r.x}+${r.y}`);
             }
-            try {
-                if (w.allows_resize())
-                    withoutWindowEffect(w, () => w.move_resize_frame(false, r.x, r.y, r.width, r.height));
-                else
-                    withoutWindowEffect(w, () => w.move_frame(false, r.x, r.y));
-            } catch (e) {
-                logError(e, '[ember] tiling');
-            }
+            this._placeWindow(w, r, idx);
         }
         this._queueLayout(true);
     }
@@ -2310,7 +2337,7 @@ export default class EmberExtension extends Extension {
     // Where window `w` goes on the dashboard monitor, or null.
     _placementOf(w) {
         const mon = this._dashMonitor();
-        return mon ? this._placements(mon).find(([t]) => t === w)?.[1] ?? null : null;
+        return mon ? this._placements(mon).find(([t, r]) => t === w && fitsMonitor(r, mon))?.[1] ?? null : null;
     }
 
     // The rect Mutter can actually give `w` for placement `r` (its min / max size win).
@@ -2328,26 +2355,72 @@ export default class EmberExtension extends Extension {
         if (!w.allows_resize())
             return fr.x === r.x && fr.y === r.y;
         const want = this._reachable(w, r);
-        return fr.x === want.x && fr.y === want.y && fr.width === want.width && fr.height === want.height;
+        return fr.x === want.x && fr.y === want.y &&
+            Math.abs(fr.width - want.width) <= TILE_SIZE_TOLERANCE &&
+            Math.abs(fr.height - want.height) <= TILE_SIZE_TOLERANCE;
     }
 
-    // A tile or pin changed size on its own: put it back, within a budget.
+    // A configure can report both position and size before the final frame.
+    // Check once at idle and charge only actual adjustments to the retry budget.
     _queueCorrection(w) {
-        const now = GLib.get_monotonic_time();
-        let c = this._corrections.get(w);
-        if (!c || now - c.since > CORRECTION_WINDOW_MS * 1000)
-            c = {since: now, count: 0};
-        this._corrections.set(w, c);
-        if (c.count >= CORRECTION_BUDGET) {
-            if (c.count === CORRECTION_BUDGET) {
-                const fr = rectOf(w);
-                log(`window ${windowId(w)} keeps its own size ${fr.width}x${fr.height}: not correcting it again for now`);
-                c.count++;
-            }
+        this._pendingCorrections.add(w);
+        if (this._retileIdle)
             return;
+        this._retileIdle = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+            this._retileIdle = 0;
+            const pending = this._pendingCorrections;
+            this._pendingCorrections = new Set();
+            const mon = this._dashMonitor();
+            if (!mon || this._dash.rescaling)
+                return GLib.SOURCE_REMOVE;
+            const idx = this._dashMonitorIndex();
+            const now = GLib.get_monotonic_time();
+            for (const [win, rect] of this._placements(mon)) {
+                if (!pending.has(win) || win.minimized || !fitsMonitor(rect, mon))
+                    continue;
+                if (!win.get_maximize_flags() && !win.is_fullscreen() &&
+                    win.get_monitor() === idx && this._atPlacement(win, rect))
+                    continue;
+                let budget = this._corrections.get(win);
+                if (!budget || (now - budget.since > CORRECTION_WINDOW_MS * 1000 && now >= budget.until)) {
+                    // A window that used up its budget last time is still disagreeing: wait twice
+                    // as long before trying again (up to ~48 s) instead of nudging it every 3 s.
+                    const level = budget?.count >= CORRECTION_BUDGET ? Math.min(budget.level + 1, 4) : 0;
+                    budget = {since: now, count: 0, level, until: 0};
+                    this._corrections.set(win, budget);
+                }
+                if (budget.count < CORRECTION_BUDGET) {
+                    budget.count++;
+                    if (budget.count === CORRECTION_BUDGET) {
+                        budget.until = now + (CORRECTION_WINDOW_MS << budget.level) * 1000;
+                        if (budget.level > 0)
+                            log(`window ${windowId(win)} keeps ignoring its tile; backing off ${(CORRECTION_WINDOW_MS << budget.level) / 1000} s`);
+                    }
+                    this._placeWindow(win, rect, idx);
+                }
+            }
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    // Diagnostics: a window whose crop keeps going safe and unsafe flickers in VR. Say which
+    // conditions held, once per 10 s per window (no titles).
+    _noteCropState(w, ok, why) {
+        const now = GLib.get_monotonic_time();
+        let f = this._cropFlips.get(w);
+        if (!f) {
+            f = {ok, times: [], logged: 0};
+            this._cropFlips.set(w, f);
         }
-        c.count++;
-        this._queueRetile();
+        if (f.ok !== ok) {
+            f.ok = ok;
+            f.times.push(now);
+        }
+        f.times = f.times.filter(t => now - t < 5 * GLib.USEC_PER_SEC);
+        if (f.times.length >= 6 && now - f.logged > 10 * GLib.USEC_PER_SEC) {
+            f.logged = now;
+            log(`window ${windowId(w)}: crop flapping (${f.times.length} changes in 5 s): ${JSON.stringify(why)}`);
+        }
     }
 
     // ---- joining windows are kept out of VR until they reach their tile size
@@ -2372,11 +2445,9 @@ export default class EmberExtension extends Extension {
         this._fresh.delete(w);
     }
 
-    // Tile sizes before any shrink for a monitor that is still renegotiating its size.
-    _intendedTileSizes() {
-        const {sizes, rowHeight} = this._row();
-        return new Map(this._tiles.map((w, i) => [w, {width: sizes[i].width,
-            height: Math.min(sizes[i].height, rowHeight - 2 * this._dash.gap)}]));
+    // Tile sizes can be known before the capture has renegotiated.
+    _intendedTileSizes({tiles} = this._row()) {
+        return new Map(this._tiles.map((w, i) => [w, tiles[i]]));
     }
 
     _nearTileSize(w, want) {
@@ -2425,7 +2496,7 @@ export default class EmberExtension extends Extension {
         const resize = this._dash.resizeTrace;
         if (resize?.width === row.width && resize.height === row.height)
             out.resize_activation_job = resize.job;
-        out.row_height = this._rowArea(mon);
+        out.row_height = Math.min(row.rowHeight, mon.height);
         const fw = global.display.focus_window;
         const isFocused = w => Boolean(fw) && w === fw;
         const rel = r => ({x: r.x - mon.x, y: r.y - mon.y, width: r.width, height: r.height});
@@ -2435,25 +2506,38 @@ export default class EmberExtension extends Extension {
         // Keep a slot in the layout while a client settles. Only sample a crop
         // owned by this window, even after the fresh-window deadline passes.
         const windows = allWindows();
-        const frames = new Map(windows.filter(w => !w.minimized &&
-            (this._saved.has(windowId(w)) || this._restoring.has(w) || isEligible(w)))
-            .map(w => [w, rectOf(w)]));
-        const intended = this._intendedTileSizes();
+        const visible = windows.filter(w => !w.minimized &&
+            (this._saved.has(windowId(w)) || this._restoring.has(w) || isEligible(w)) &&
+            w.get_compositor_private()?.is_mapped());
+        const stacked = global.display.sort_windows_by_stacking(visible);
+        const frames = stacked.map(rectOf);
+        const stackIndex = new Map(stacked.map((w, i) => [w, i]));
+        const intended = this._intendedTileSizes(row);
         const slots = new Map();
         out.blocked = [];
         out.capture_after = {};
-        for (const [w, slot] of this._placements(mon)) {
-            const frame = frames.get(w);
-            const others = [...frames].filter(([other]) => other !== w).map(([, rect]) => rect);
-            const ready = frame && w.get_monitor() === idx && !w.is_fullscreen() &&
+        for (const [w, slot] of this._placements(mon, row)) {
+            const index = stackIndex.get(w);
+            const frame = frames[index];
+            const ready = frame && fitsMonitor(slot, mon) && w.get_monitor() === idx && !w.is_fullscreen() &&
                 !w.get_maximize_flags() && this._freshReady(w, intended.get(w));
-            const crop = ready && captureRect(slot, frame, mon, others);
+            const crop = ready && captureRect(slot, frame, mon, frames.slice(index + 1));
             const id = `win:${windowId(w)}`;
+            this._noteCropState(w, Boolean(crop), {frame: Boolean(frame), onMonitor: frame && w.get_monitor() === idx,
+                fresh: this._freshReady(w, intended.get(w)), maximized: Boolean(w.get_maximize_flags()),
+                fits: Boolean(frame) && fitsMonitor(slot, mon)});
             out.capture_after[id] = this._captureAfter.get(w) ?? 0;
-            if (!crop)
+            if (!crop) {
                 out.blocked.push(id);
-            else if (isFocused(w))
-                out.focused_id = id;
+                this._needsRedraw.add(w);
+            } else {
+                // Static clients may have painted before the final geometry signal.
+                // Request one fresh frame after the crop becomes safe to sample.
+                if (this._needsRedraw.delete(w))
+                    w.get_compositor_private()?.queue_redraw();
+                if (isFocused(w))
+                    out.focused_id = id;
+            }
             slots.set(w, {id, focused: Boolean(crop) && isFocused(w),
                 limits: w.allows_resize() ? this._resizeLimits(w) : null,
                 title: w.get_title() ?? '', ...rel(crop || slot)});

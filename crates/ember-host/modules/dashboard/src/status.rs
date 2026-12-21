@@ -11,8 +11,10 @@ use serde::Deserialize;
 pub const PANEL: PanelId = PanelId(4);
 /// Metres per panel px.
 const MM: f32 = 0.001;
+/// Logical px the small texts are raised so their baseline meets the clock's.
+const BASELINE_LIFT: f32 = 15.0;
 /// Gap between the row's bottom and the main window's top, metres.
-pub const GAP_M: f32 = 0.062;
+pub const GAP_M: f32 = 0.020;
 /// How often the batteries are asked for.
 const POLL_NS: u64 = 20_000_000_000;
 pub const LOW_PERCENT: u8 = 20;
@@ -149,17 +151,21 @@ impl Status {
         let root = ui.root();
         let row = ui.add(root, Div::new().row().items(Align::FLEX_END).gap(ui.dim("status.gap")).pad(ui.dim("status.pad")));
         let floating = |ui: &mut Ui, parent: Id| {
+            // The icon, outline and text share one horizontal middle.
             let mut d = Div::new().row().items(Align::CENTER).gap(ui.dim("space.sm"));
             if let Some(h) = halo {
                 d = d.shadow(h).radius(ui.dim("radius.md"));
             }
             ui.add(parent, d)
         };
-        let time = ui.add(row, Div::new().row().items(Align::BASELINE).gap(18.0));
+        let time = ui.add(row, Div::new().row().items(Align::FLEX_END).gap(18.0));
         self.clock = Some(ui.label(time, &crate::model::clock_text(self.time.0, self.time.1), "status_clock"));
-        self.date = Some(ui.label(time, &date_text(self.time.0, self.time.1), "status_date"));
+        // Boxes line up by their bottom edge, so the big clock's letters sit higher than the small texts'.
+        // Padding (not margin, which a bottom-aligned box ignores) raises the others by the difference.
+        let date = ui.add(time, Div::new().pad_ltrb(0.0, 0.0, 0.0, BASELINE_LIFT));
+        self.date = Some(ui.label(date, &date_text(self.time.0, self.time.1), "status_date"));
         for b in &self.batteries {
-            let group = ui.add(row, Div::new().pad_ltrb(0.0, 0.0, 0.0, 7.0));
+            let group = ui.add(row, Div::new().pad_ltrb(0.0, 0.0, 0.0, BASELINE_LIFT));
             let cell = floating(ui, group);
             let colour = if b.low() { "battery_low" } else { "rail_icon" };
             ui.icon(cell, b.icon(), ui.dim("status.icon"), Some(colour));
@@ -198,16 +204,25 @@ impl Status {
         // The panel's padding sits outside the window's edge so the text lines up with it.
         let pose = frame.attach(frame.left() - pad, frame.top() + GAP_M - pad, m, -1.0, -1.0);
         match dl {
-            Some(dl) if self.sent.is_none_or(|(_, s)| s != dl.size) => {
-                out.panels.push(PanelUpdate::Set {
-                    id: PANEL,
-                    desc: PanelDesc { width_m: m.x, placement: Placement::Anchor(pose), display: dl, interactive: false, accepts: Vec::new() },
-                });
-            }
-            Some(dl) => {
-                out.panels.push(PanelUpdate::Display { id: PANEL, display: dl });
-                if self.sent.is_some_and(|(p, _)| p != pose) {
-                    out.panels.push(PanelUpdate::Place { id: PANEL, placement: Placement::Anchor(pose) });
+            Some(mut dl) => {
+                // An invisible backing over the row, so the laser stops at it rather than passing through.
+                let pad = self.ui.dim("status.pad");
+                dl.prims.push(ember_proto::display::Primitive::InputRegion(ember_proto::display::Rect::new(
+                    pad,
+                    pad,
+                    (dl.size[0] - 2.0 * pad).max(0.0),
+                    (dl.size[1] - 2.0 * pad).max(0.0),
+                )));
+                if self.sent.is_none_or(|(_, s)| s != dl.size) {
+                    out.panels.push(PanelUpdate::Set {
+                        id: PANEL,
+                        desc: PanelDesc { width_m: m.x, placement: Placement::Anchor(pose), display: dl, interactive: true, accepts: Vec::new() },
+                    });
+                } else {
+                    out.panels.push(PanelUpdate::Display { id: PANEL, display: dl });
+                    if self.sent.is_some_and(|(p, _)| p != pose) {
+                        out.panels.push(PanelUpdate::Place { id: PANEL, placement: Placement::Anchor(pose) });
+                    }
                 }
             }
             None => {
@@ -257,7 +272,7 @@ mod tests {
         assert!(s.result(CommandId(7), Some(r#"[{"role":"left","percent":90}]"#)));
         assert_eq!(s.batteries().len(), 1);
         assert!(!s.poll(1_000, CommandId(9), &mut out), "next poll in 20 s");
-        let frame = crate::model::MainFrame::fallback(1.0);
+        let frame = crate::model::MainFrame::default();
         s.output(&frame, true, &mut out);
         assert!(out.panels.iter().any(|p| matches!(p, PanelUpdate::Set { id: PANEL, .. })));
     }

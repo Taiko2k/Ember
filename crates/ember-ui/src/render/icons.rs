@@ -111,12 +111,6 @@ fn body(id: &str) -> Option<&'static str> {
         "icon:power" => {
             "<path d='M12 3.5v8M7 6.2a7.5 7.5 0 1010 0' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/>"
         }
-        "icon:folder" => {
-            "<path d='M3.5 7a2 2 0 012-2h4l2 2.2h7a2 2 0 012 2V17a2 2 0 01-2 2h-13a2 2 0 01-2-2z' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/>"
-        }
-        "icon:file" => {
-            "<path d='M6.5 3.5h7l4.5 4.5v11a1.5 1.5 0 01-1.5 1.5h-10A1.5 1.5 0 015 19V5a1.5 1.5 0 011.5-1.5zM13.5 3.5V8H18' fill='none' stroke='#fff' stroke-width='1.7' stroke-linejoin='round'/>"
-        }
         "icon:headset" => {
             "<path d='M3 9a2 2 0 012-2h14a2 2 0 012 2v6a2 2 0 01-2 2h-3.5l-2-2.5h-3l-2 2.5H5a2 2 0 01-2-2z' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/>"
         }

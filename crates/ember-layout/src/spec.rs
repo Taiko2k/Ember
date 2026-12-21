@@ -15,6 +15,10 @@ pub const ANCHOR_DISTANCE_MIN: f32 = 0.60;
 pub const ANCHOR_DISTANCE_MAX: f32 = 1.90;
 /// FEATURES 2.4: centre of the window row relative to the anchor.
 pub const MAIN_AREA_OFFSET: Vec3 = Vec3::new(0.0, 0.16, -0.35);
+/// The dashboard's pivot (the point placed at eye height and swung by the hand), in anchor coordinates.
+/// It sits above the main area's centre, so the whole dashboard rests a little lower than eye level.
+pub const PIVOT_RISE: f32 = 0.12;
+pub const PIVOT_OFFSET: Vec3 = Vec3::new(0.0, 0.16 + PIVOT_RISE, -0.35);
 
 /// FEATURES 2.13: window-scale slider.
 pub const WINDOW_SCALE_MIN: f32 = 0.5;
@@ -64,9 +68,9 @@ pub const RESIZE_MIN_LOGICAL: (f32, f32) = (320.0, 200.0);
 pub const RESIZE_MAX_WIDTH_FACTOR: f32 = 1.25;
 pub const RESIZE_MAX_HEIGHT_FACTOR: f32 = 1.4;
 /// FEATURES 4.6
-pub const BUTTON_RADIUS: f32 = 0.016;
-pub const BUTTON_HIT_RADIUS: f32 = 0.024;
-pub const BUTTON_SPACING: f32 = 0.040;
+pub const BUTTON_RADIUS: f32 = 0.020;
+pub const BUTTON_HIT_RADIUS: f32 = 0.030;
+pub const BUTTON_SPACING: f32 = 0.062;
 /// FEATURES 4.7
 pub const CLOSE_INSET_X: f32 = 0.004;
 pub const CLOSE_UP: f32 = 0.030;

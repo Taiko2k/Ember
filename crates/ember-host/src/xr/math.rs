@@ -46,13 +46,13 @@ pub fn view_proj(v: &xr::View) -> Mat4 {
     projection(v.fov, NEAR, FAR) * pose_to_mat(v.pose).inverse()
 }
 
-/// Anchor placement (PLAN 3.6): `distance` in front of the head, yaw only.
+/// Level dashboard placement with the primary slot centred at eye height.
+/// `distance` is measured to the anchor's depth, before the slot's depth offset.
 pub fn place_by_yaw(head: Vec3, head_rot: Quat, distance: f32) -> (Vec3, Quat) {
-    let fwd = head_rot * Vec3::NEG_Z;
-    let flat = Vec3::new(fwd.x, 0.0, fwd.z);
-    let flat = if flat.length() < 1e-3 { Vec3::NEG_Z } else { flat.normalize() };
-    let yaw = (-flat.x).atan2(-flat.z);
-    (head + flat * distance, Quat::from_rotation_y(yaw))
+    let slot = ember_layout::spec::PIVOT_OFFSET;
+    let rot = Quat::from_rotation_y(ember_layout::Anchor::yaw_of(head_rot));
+    let centre = head + rot * Vec3::NEG_Z * (distance - slot.z);
+    (centre - rot * slot, rot)
 }
 
 /// glam pose -> ember_proto pose.
@@ -71,10 +71,11 @@ mod tests {
     #[test]
     fn placement_is_in_front_by_yaw_only() {
         let rot = Quat::from_rotation_y(0.5) * Quat::from_rotation_x(-0.6);
-        let (p, r) = place_by_yaw(Vec3::new(0.0, 1.6, 0.0), rot, 1.2);
-        assert!((p.y - 1.6).abs() < 1e-5, "height unchanged");
-        assert!(((p - Vec3::new(0.0, 1.6, 0.0)).length() - 1.2).abs() < 1e-5);
-        let fwd = r * Vec3::NEG_Z;
-        assert!(fwd.y.abs() < 1e-5 && (fwd - (p - Vec3::new(0.0, 1.6, 0.0)).normalize()).length() < 1e-4);
+        let head = Vec3::new(0.3, 1.6, -0.2);
+        let (p, r) = place_by_yaw(head, rot, 1.2);
+        let slot = ember_layout::spec::PIVOT_OFFSET;
+        let forward = Quat::from_rotation_y(0.5) * Vec3::NEG_Z;
+        assert!((p + r * slot).abs_diff_eq(head + forward * (1.2 - slot.z), 1e-5));
+        assert!((r * Vec3::NEG_Z).abs_diff_eq(forward, 1e-5));
     }
 }

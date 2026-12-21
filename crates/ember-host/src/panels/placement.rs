@@ -83,6 +83,31 @@ fn key(p: &WindowPanel) -> String {
     format!("{}|{:?}|{}", p.window, p.instance, p.popup_of.as_deref().unwrap_or(""))
 }
 
+fn unbent_x(pose: &Pose, curved: bool, design_distance: f32) -> f32 {
+    if curved {
+        let radius = design_distance - ember_layout::spec::MAIN_AREA_OFFSET.z;
+        pose.pos[0].atan2(design_distance - pose.pos[2]) * radius
+    } else {
+        pose.pos[0]
+    }
+}
+
+/// Widen the curve for rows whose full-sized tiles would otherwise wrap too far.
+pub fn window_curve(layout: &WindowLayout, radius: f32, design_distance: f32) -> f32 {
+    if radius <= 0.0 {
+        return 0.0;
+    }
+    let minimum = layout.panels.iter().filter_map(|panel| {
+        if panel.instance != WindowInstance::Tile || panel.popup_of.is_some() {
+            return None;
+        }
+        let Placement::Anchor(pose) = &panel.placement else { return None };
+        let edge = unbent_x(pose, layout.curved, design_distance).abs() + panel.size_m[0] * 0.5;
+        Some(edge / ember_layout::spec::CURVE_MAX_HALF_ANGLE)
+    }).fold(0.0, f32::max);
+    radius.max(minimum)
+}
+
 /// Resolves every panel's frame (anchor, hands); panels whose frame is untracked are dropped.
 pub fn resolve_all(layout: &WindowLayout, frames: &Frames, curve_radius: f32, design_distance: f32) -> Vec<WinPanel> {
     layout
@@ -95,12 +120,7 @@ pub fn resolve_all(layout: &WindowLayout, frames: &Frames, curve_radius: f32, de
             if curve_radius > 0.0 && p.instance == WindowInstance::Tile {
                 if let (Placement::Anchor(pose), Some((anchor, orientation))) = (&p.placement, frames.anchor) {
                     // Undo the module's design-radius bend before applying the runtime radius.
-                    let x = if layout.curved {
-                        let radius = design_distance - ember_layout::spec::MAIN_AREA_OFFSET.z;
-                        pose.pos[0].atan2(design_distance - pose.pos[2]) * radius
-                    } else {
-                        pose.pos[0]
-                    };
+                    let x = unbent_x(pose, layout.curved, design_distance);
                     let offset = if p.popup_of.is_some() { ember_layout::spec::POPUP_OFFSET } else { 0.0 };
                     let local = Vec3::new(x, pose.pos[1], ember_layout::spec::MAIN_AREA_OFFSET.z + offset);
                     let (bent, tangent, surface_radius) = surface::bend(local, Quat::IDENTITY, curve_radius, offset);

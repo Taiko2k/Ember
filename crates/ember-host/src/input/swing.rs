@@ -1,11 +1,14 @@
 //! Swinging the whole dashboard around the head from the grab bar (concept2 window controls,
-//! FEATURES 3.14): hold the trigger on the bar and point elsewhere. The anchor moves on a
-//! sphere around the head at the same distance; panels keep facing the head, no roll.
+//! FEATURES 3.14): hold the trigger on the bar and point elsewhere. The primary slot
+//! moves on a sphere around the head, with radius controlled by the grabbing hand's stick.
 //! Elevation is limited to ±65°. Reopening the dashboard puts it straight ahead again.
 
 use glam::{Quat, Vec3};
 
-use ember_layout::spec::MAIN_AREA_OFFSET;
+use ember_layout::{
+    interact::{dashboard_distance_step, stick_deflection},
+    spec::PIVOT_OFFSET,
+};
 
 pub const MAX_PITCH: f32 = 65.0 * std::f32::consts::PI / 180.0;
 
@@ -26,18 +29,27 @@ pub struct Swing {
     pub hand: usize,
     aim0: Vec3,
     offset0: Vec3,
-    centre: Vec3,
+    radius: f32,
     rotation_correction: Quat,
 }
 
 impl Swing {
     /// Starts a swing with the hand's aim direction and the anchor's position now.
     pub fn start(hand: usize, aim_dir: Vec3, head: Vec3, anchor: (Vec3, Quat)) -> Swing {
-        let centre = MAIN_AREA_OFFSET;
-        let offset0 = anchor.0 + anchor.1 * centre - head;
+        let offset0 = anchor.0 + anchor.1 * PIVOT_OFFSET - head;
         let (yaw, pitch) = yaw_pitch(offset0);
         let facing = Quat::from_rotation_y(yaw) * Quat::from_rotation_x(pitch);
-        Swing { hand, aim0: aim_dir, offset0, centre, rotation_correction: facing.inverse() * anchor.1 }
+        Swing { hand, aim0: aim_dir, offset0, radius: offset0.length(), rotation_correction: facing.inverse() * anchor.1 }
+    }
+
+    /// Change the radius and return the selected distance to the anchor's depth.
+    pub fn adjust_distance(&mut self, stick_y: f32, dt: f32) -> Option<f32> {
+        if stick_deflection(stick_y) == 0.0 {
+            return None;
+        }
+        let distance = dashboard_distance_step(self.radius + PIVOT_OFFSET.z, stick_y, dt);
+        self.radius = distance - PIVOT_OFFSET.z;
+        Some(distance)
     }
 
     /// The anchor for the hand's current aim direction.
@@ -53,14 +65,37 @@ impl Swing {
         let motion = wrap(yb - ya).hypot(pb - pa);
         let correction = self.rotation_correction.slerp(Quat::IDENTITY, (motion / 0.12).clamp(0.0, 1.0));
         let rot = facing * correction;
-        let centre = head + facing * Vec3::NEG_Z * self.offset0.length();
-        (centre - rot * self.centre, rot)
+        let centre = head + facing * Vec3::NEG_Z * self.radius;
+        (centre - rot * PIVOT_OFFSET, rot)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stick_changes_the_sphere_radius_while_swinging() {
+        let head = Vec3::new(0.0, 1.6, 0.0);
+        let anchor = crate::xr::math::place_by_yaw(head, Quat::IDENTITY, 1.2);
+        let mut swing = Swing::start(1, Vec3::NEG_Z, head, anchor);
+        let aim = Vec3::new(-0.5, 0.4, -1.0).normalize();
+        let centre = |swing: &Swing| {
+            let (pos, rot) = swing.update(head, aim);
+            pos + rot * PIVOT_OFFSET - head
+        };
+        let initial = centre(&swing);
+        assert_eq!(swing.adjust_distance(0.15, 0.05), None);
+        assert!(centre(&swing).abs_diff_eq(initial, 1e-5));
+        let distance = swing.adjust_distance(1.0, 0.05).unwrap();
+        assert!((distance - 1.2 - 0.65 * 0.05).abs() < 1e-5);
+        let farther = centre(&swing);
+        assert!((farther.length() - initial.length() - 0.65 * 0.05).abs() < 1e-5);
+        assert!(farther.normalize().abs_diff_eq(initial.normalize(), 1e-5));
+        let distance = swing.adjust_distance(-1.0, 0.05).unwrap();
+        assert!((distance - 1.2).abs() < 1e-5);
+        assert!(centre(&swing).abs_diff_eq(initial, 1e-5));
+    }
 
     #[test]
     fn follows_the_aim_at_the_same_distance_and_faces_the_head() {
@@ -70,16 +105,16 @@ mod tests {
         let (p, r) = s.update(head, Vec3::NEG_Z);
         assert!(p.abs_diff_eq(original.0, 1e-4));
         assert!(r.abs_diff_eq(original.1, 1e-4));
-        let distance = (original.0 + MAIN_AREA_OFFSET - head).length();
+        let distance = (original.0 + PIVOT_OFFSET - head).length();
         for aim in [Vec3::NEG_X, Vec3::Y] {
             let (p, r) = s.update(head, aim);
-            let centre = p + r * MAIN_AREA_OFFSET;
+            let centre = p + r * PIVOT_OFFSET;
             assert!(((centre - head).length() - distance).abs() < 1e-4);
             assert!((r * Vec3::Z).abs_diff_eq((head - centre).normalize(), 1e-4));
             assert!((r * Vec3::X).y.abs() < 1e-4);
         }
         let (p, r) = s.update(head, Vec3::Y);
-        let centre = p + r * MAIN_AREA_OFFSET;
+        let centre = p + r * PIVOT_OFFSET;
         let up = ((centre - head).normalize().y).asin();
         assert!((up - MAX_PITCH).abs() < 1e-3);
     }

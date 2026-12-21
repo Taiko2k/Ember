@@ -13,6 +13,8 @@ use serde_json::{Value, json};
 pub const PANEL: PanelId = PanelId(21);
 const SIZE: [f32; 2] = [920.0, 560.0];
 const CARD: [f32; 2] = [180.0, 91.0];
+/// The title section of a card (name and DEFAULT badge): the trigger drags the card from here.
+const TITLE_H: f32 = 31.0;
 const INK: Rgba = Rgba::new(233, 238, 245, 255);
 const CARD_FILL: Rgba = Rgba::new(20, 24, 32, 255);
 const BORDER: Rgba = Rgba::new(233, 238, 245, 45);
@@ -126,6 +128,8 @@ pub struct Patchbay {
     graph: Graph,
     shown: BTreeSet<String>,
     revealed: BTreeSet<String>,
+    /// Nodes that have been on screen since the page opened: unlinking them leaves them there.
+    kept: BTreeSet<String>,
     order: Vec<String>,
     positions: BTreeMap<String, Vec2>,
     targets: Vec<(Rect, Target)>,
@@ -150,6 +154,7 @@ impl Patchbay {
             graph: Graph::default(),
             shown: BTreeSet::new(),
             revealed: BTreeSet::new(),
+            kept: BTreeSet::new(),
             order: Vec::new(),
             positions: BTreeMap::new(),
             targets: Vec::new(),
@@ -184,9 +189,10 @@ impl Patchbay {
         self.shown = graph
             .nodes
             .iter()
-            .filter(|node| node.active || self.revealed.contains(&node.key))
+            .filter(|node| node.active || self.revealed.contains(&node.key) || self.kept.contains(&node.key))
             .map(|node| node.key.clone())
             .collect();
+        self.kept.extend(self.shown.iter().cloned());
         for node in &graph.nodes {
             if self.shown.contains(&node.key) && !self.order.contains(&node.key) {
                 self.order.push(node.key.clone());
@@ -199,6 +205,7 @@ impl Patchbay {
     }
 
     pub fn hidden(&mut self) {
+        self.kept.clear();
         self.drag = None;
         self.pressed = None;
         self.menu = None;
@@ -269,7 +276,8 @@ impl Patchbay {
 
     fn dropdown(&mut self, root: Id, rect: Rect, label: &str, target: Target) {
         let color = if self.hover == Some(target) { DEFAULT_BORDER } else { BORDER };
-        let text = ember_ui::shorten(label, (rect.w / 7.0).max(4.0) as usize - 2);
+        // Characters that fit between the padding (names run ~7.2 px a character), less the ellipsis.
+        let text = ember_ui::shorten(label, (((rect.w - 24.0) / 7.2) as usize).saturating_sub(1).max(4));
         let id = self.ui.add(
             root,
             at(rect)
@@ -418,7 +426,7 @@ impl Patchbay {
         let profile = self.profile().to_string();
         label(&mut self.ui, canvas, "Profile", 20.0, 32.0, 48.0, 30.0, "patch_label");
         self.dropdown(canvas, Rect::new(67.0, 32.0, 89.0, 30.0), &profile, Target::Profile);
-        for (input, x, w, title) in [(0, 178.0, 137.0, "Default output"), (1, 432.0, 130.0, "Default input")] {
+        for (input, x, w, title) in [(0, 178.0, 200.0, "Default output"), (1, 495.0, 200.0, "Default input")] {
             let id = self.graph.defaults[input];
             let name = id.and_then(|id| self.name(id)).unwrap_or("Unavailable").to_string();
             let field = if input == 0 { 95.0 } else { 86.0 };
@@ -430,14 +438,17 @@ impl Patchbay {
                 self.slider(canvas, x + 28.0, 19.0, field + w - 56.0, node.id, volume, INK);
             }
         }
-        let plus = Rect::new(670.0, 30.0, 32.0, 32.0);
+        let plus = Rect::new(715.0, 30.0, 32.0, 32.0);
         let outline = if self.hover == Some(Target::AddNode) {
             DEFAULT_BORDER
         } else {
             BORDER
         };
-        let id = self.ui.add(canvas, at(plus).center().radius(16.0).border(1.0, outline));
-        self.ui.label(id, "+", "body");
+        self.ui.add(canvas, at(plus).radius(16.0).border(1.0, outline));
+        // Two bars centred on the circle (a "+" glyph sits off its middle).
+        let (cx, cy) = (plus.x + plus.w * 0.5, plus.y + plus.h * 0.5);
+        shape(&mut self.ui, canvas, Rect::new(cx - 6.0, cy - 1.0, 12.0, 2.0), 1.0, INK);
+        shape(&mut self.ui, canvas, Rect::new(cx - 1.0, cy - 6.0, 2.0, 12.0), 1.0, INK);
         self.targets.push((plus, Target::AddNode));
         if let Some(error) = self.graph.error.clone() {
             label(
@@ -479,7 +490,7 @@ impl Patchbay {
                     .filter(|n| n.kind == target)
                     .map(|n| (n.name.clone(), Target::PickDevice(kind, n.id)))
                     .collect();
-                (if kind == 0 { 273.0 } else { 518.0 }, 67.0, 270.0, rows)
+                (if kind == 0 { 273.0 } else { 581.0 }, 67.0, 270.0, rows)
             }
             Menu::Add => {
                 let rows = self
@@ -489,7 +500,7 @@ impl Patchbay {
                     .filter(|n| !self.shown.contains(&n.key))
                     .map(|n| (n.name.clone(), Target::Reveal(n.id)))
                     .collect();
-                (650.0, 67.0, 250.0, rows)
+                (670.0, 67.0, 250.0, rows)
             }
             Menu::Wire(out, input, p) => (
                 p.x.clamp(0.0, 750.0),
@@ -671,7 +682,10 @@ impl Patchbay {
                         self.menu = None;
                         self.dirty = true;
                     }
-                    Some(Target::Card(id)) if button == Button::Grip => {
+                    Some(Target::Card(id))
+                        if button == Button::Grip
+                            || self.targets.iter().any(|(r, t)| *t == Target::Card(id) && p.y - r.y < TITLE_H) =>
+                    {
                         if let Some(r) = self.targets.iter().find_map(|(r, t)| (*t == Target::Card(id)).then_some(r)) {
                             self.drag = Some((hand, button, Drag::Card(id, p - Vec2::new(r.x, r.y))));
                         }
@@ -759,7 +773,7 @@ impl Patchbay {
         let width = frame.size.x.max(0.75);
         let scale = width / SIZE[0];
         let pose = frame.attach(
-            frame.left() + 30.0 * scale,
+            frame.left() + 6.0 * scale,
             frame.top() - 7.0 * scale,
             Vec2::from_array(SIZE) * scale,
             -1.0,
@@ -895,7 +909,7 @@ mod tests {
     fn glass_is_limited_to_the_translucent_node_cards() {
         let mut bay = Patchbay::new();
         bay.set_graph(&graph(false));
-        let frame = crate::model::MainFrame::fallback(1.0);
+        let frame = crate::model::MainFrame::default();
         let mut out = Output::default();
         bay.output(true, &frame, &mut out);
         let PanelUpdate::Set { desc, .. } = &out.panels[0] else {
@@ -916,6 +930,41 @@ mod tests {
                 .iter()
                 .all(|(r, p)| [r.w, r.h] == CARD && (0.0..1.0).contains(&p.opacity_base))
         );
+    }
+
+    #[test]
+    fn trigger_on_the_title_drags_a_card_and_unlinked_nodes_stay() {
+        let mut bay = Patchbay::new();
+        bay.set_graph(&graph(false));
+        bay.build();
+        let (key, start) = {
+            let (id, key) = {
+                let node = bay.graph.nodes.iter().find(|n| n.active).unwrap();
+                (node.id, node.key.clone())
+            };
+            let p = bay.cards().into_iter().find(|(n, _)| n.id == id).unwrap().1;
+            (key, p)
+        };
+        let (mut next, mut out) = (1, Output::default());
+        let title = start + Vec2::new(60.0, 12.0);
+        bay.pointer(Hand::Right, title.x, title.y, PointerKind::Move, &mut next, &mut out);
+        bay.pointer(Hand::Right, title.x, title.y, PointerKind::Down(Button::Primary), &mut next, &mut out);
+        let to = title + Vec2::new(40.0, 20.0);
+        bay.pointer(Hand::Right, to.x, to.y, PointerKind::Move, &mut next, &mut out);
+        bay.pointer(Hand::Right, to.x, to.y, PointerKind::Up(Button::Primary), &mut next, &mut out);
+        let moved = bay.positions.get(&key).copied().expect("the card moved");
+        assert!((moved - (start + Vec2::new(40.0, 20.0))).length() < 1.0, "{moved:?} from {start:?}");
+        // Once shown, a node stays when it stops being active (all its links removed).
+        let mut quiet: Graph = serde_json::from_str(&graph(false)).unwrap();
+        for node in &mut quiet.nodes {
+            node.active = false;
+        }
+        quiet.links.clear();
+        bay.set_graph(&serde_json::to_string(&serde_json::json!({
+            "nodes": quiet.nodes.iter().map(|n| serde_json::json!({"id": n.id, "key": n.key, "name": n.name, "kind": n.kind, "active": false, "ins": n.ins, "outs": n.outs, "volume": n.volume})).collect::<Vec<_>>(),
+            "links": [], "defaults": quiet.defaults, "profile": "VR", "profiles": ["VR"]
+        })).unwrap());
+        assert!(bay.shown.contains(&key), "the node stays on screen");
     }
 
     #[test]

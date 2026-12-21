@@ -80,8 +80,6 @@ pub enum CtlEvent {
     Scale(f32),
     /// The slider was let go.
     ScaleReleased,
-    /// Apply the selected Wayland scale once the user releases the slider.
-    UiScale(f64),
     /// Trigger down on the grab bar / up again.
     Grab(Hand),
     Release(Hand),
@@ -92,12 +90,9 @@ pub enum CtlEvent {
 pub struct WindowControls {
     pub ui: Ui,
     slider: Option<Id>,
-    ui_slider: Option<Id>,
-    ui_readout: Option<Id>,
-    ui_scales: Vec<f64>,
-    ui_index: usize,
-    ui_drag: bool,
     bar: Option<(Id, Id)>,
+    /// The window's width in panel px (0 until known): the strip spans it.
+    width_px: f32,
     hand: Option<Hand>,
     grabbing: Option<Hand>,
     rebuild: bool,
@@ -109,12 +104,8 @@ impl WindowControls {
         WindowControls {
             ui: Ui::new(Theme::default(), Fonts::embedded(), PanelSize::Fit),
             slider: None,
-            ui_slider: None,
-            ui_readout: None,
-            ui_scales: Vec::new(),
-            ui_index: 0,
-            ui_drag: false,
             bar: None,
+            width_px: 0.0,
             hand: None,
             grabbing: None,
             rebuild: true,
@@ -143,38 +134,8 @@ impl WindowControls {
         }
     }
 
-    pub fn set_ui_scales(&mut self, scales: &[f64], current: f32) {
-        if self.ui_scales != scales {
-            if self.ui_drag {
-                self.release_slider();
-            }
-            self.ui_scales = scales.to_vec();
-            self.rebuild = true;
-        }
-        self.ui_index = scales.iter()
-            .enumerate()
-            .min_by(|(_, a), (_, b)| (**a - current as f64).abs().total_cmp(&(**b - current as f64).abs()))
-            .map_or(0, |(i, _)| i);
-        if !self.ui_drag && !self.rebuild {
-            self.reset_ui_slider();
-        }
-    }
-
-    fn reset_ui_slider(&mut self) {
-        if let Some(slider) = self.ui_slider {
-            self.ui.set_slider(slider, self.ui_index as f32);
-            self.update_readout(self.ui_index);
-        }
-    }
-
-    fn update_readout(&mut self, index: usize) {
-        if let (Some(label), Some(value)) = (self.ui_readout, self.ui_scales.get(index)) {
-            self.ui.set_text(label, &format!("{:.0}%", value * 100.0));
-        }
-    }
-
     fn height(&self) -> f32 {
-        self.ui.dim("controls.h") * if self.ui_scales.len() > 1 { 2.0 } else { 1.0 }
+        self.ui.dim("controls.h")
     }
 
     fn build(&mut self, scale: &Scale) {
@@ -188,14 +149,20 @@ impl WindowControls {
         let hit_w = ui.dim("controls.grab_hit_w");
         let gap = ui.dim("controls.gap");
         let track = ui.dim("window_scale.track_w");
-        let show_ui = self.ui_scales.len() > 1;
-        let readout = if show_ui { ui.dim("window_scale.value_w") + 18.0 } else { 0.0 };
-        let side = track + gap + readout;
-        // Grab bar centred; the slider to its right; a spacer of the same width on the left
-        // keeps the bar on the window's centre line.
+        let small_square = 10.0;
+        let large_square = 16.0;
+        let icon_gap = ui.dim("window_scale.pad");
+        let icon_color = ui.color("secondary");
+        let trailing = large_square + 2.0 * icon_gap;
+        // The strip is as wide as the window: the grab bar sits on its centre line and the size
+        // slider at its right edge (two equal halves on either side of the bar).
         let column = ui.add(root, Div::new().col());
-        let row = ui.add(column, Div::new().row().items(Align::CENTER).h(h));
-        ui.add(row, Div::new().w(side).h(h));
+        let mut strip = Div::new().row().items(Align::CENTER).h(h);
+        if self.width_px > 0.0 {
+            strip = strip.w(self.width_px);
+        }
+        let row = ui.add(column, strip);
+        ui.add(row, Div::new().w(0.0).grow(1.0).h(h));
         let hit = ui.add(row, Div::new().size(hit_w, h).center().interactive());
         let bar_fill = if lit { ui.fill("accent") } else { ui.fill("sheet.window_bar") };
         let mut bar = Div::new().size(ui.dim("controls.grab_w"), ui.dim("controls.grab_h")).radius(ui.dim("controls.grab_h") * 0.5).fill(bar_fill);
@@ -204,30 +171,18 @@ impl WindowControls {
         }
         let bar = ui.add(hit, bar);
         self.bar = Some((hit, bar));
-        let ui = &mut self.ui;
-        let label = ui.add(row, Div::new().size(gap, h).center());
-        if show_ui {
-            ui.label(label, "Window", "readout");
-        }
-        let right = ui.add(row, Div::new().row().items(Align::CENTER).w(track));
+        let cluster = ui.add(row, Div::new().row().items(Align::CENTER).w(0.0).grow(1.0).h(h));
+        ui.add(cluster, Div::new().grow(1.0).h(h));
+        let left_icon = ui.add(cluster, Div::new().size(gap, h));
+        ui.add(left_icon, Div::new().size(small_square, small_square).border(2.0, icon_color)
+            .abs(None, Some((h - small_square) * 0.5), Some(icon_gap), None));
+        let right = ui.add(cluster, Div::new().row().items(Align::CENTER).w(track));
         let slider = ui.slider(right, WINDOW_SCALE_MIN, WINDOW_SCALE_MAX, WINDOW_SCALE_STEP, scale.value);
         ui.set_slider_pivot(slider, WINDOW_SCALE_DEFAULT, ui.dim("window_scale.unity_position"));
+        let right_icon = ui.add(cluster, Div::new().size(trailing, h));
+        ui.add(right_icon, Div::new().size(large_square, large_square).border(2.0, icon_color)
+            .abs(Some(icon_gap), Some((h - large_square) * 0.5), None, None));
         self.slider = Some(slider);
-        self.ui_slider = None;
-        self.ui_readout = None;
-        if show_ui {
-            ui.add(row, Div::new().w(readout));
-            let lower = ui.add(column, Div::new().row().items(Align::CENTER).h(h));
-            ui.add(lower, Div::new().w(side + hit_w));
-            let label = ui.add(lower, Div::new().size(gap, h).center());
-            ui.label(label, "App UI", "readout");
-            let track = ui.add(lower, Div::new().row().items(Align::CENTER).w(track));
-            let last = (self.ui_scales.len() - 1) as f32;
-            self.ui_slider = Some(ui.slider(track, 0.0, last, 1.0, self.ui_index as f32));
-            let value = ui.add(lower, Div::new().size(readout, h).center());
-            self.ui_readout = Some(ui.label(value, "", "readout"));
-            self.update_readout(self.ui_index);
-        }
     }
 
     fn ui_hovered_bar(&self) -> bool {
@@ -248,7 +203,6 @@ impl WindowControls {
         }
         let mut out = Vec::new();
         let mut events = Vec::new();
-        let mut released_ui = false;
         match kind {
             PointerKind::Enter | PointerKind::Move => {
                 self.hand = Some(hand);
@@ -267,7 +221,6 @@ impl WindowControls {
                     self.grabbing = Some(hand);
                     out.push(CtlEvent::Grab(hand));
                 } else {
-                    self.ui_drag = self.ui_slider.is_some() && self.ui.hovered() == self.ui_slider;
                     events.extend(self.ui.pointer_down());
                 }
             }
@@ -278,10 +231,7 @@ impl WindowControls {
                 let released = self.ui.dragging_slider();
                 events = if x >= 0.0 { self.ui.pointer_move(x, y) } else { self.ui.pointer_leave() };
                 events.extend(self.ui.pointer_up());
-                if released && self.ui_drag {
-                    released_ui = true;
-                    self.ui_drag = false;
-                } else if released {
+                if released {
                     out.push(CtlEvent::ScaleReleased);
                 }
             }
@@ -290,15 +240,8 @@ impl WindowControls {
         for e in events {
             match e {
                 ember_ui::Event::SliderChanged(id, v) if self.slider == Some(id) => out.push(CtlEvent::Scale(v)),
-                ember_ui::Event::SliderChanged(id, v) if self.ui_slider == Some(id) => self.update_readout(v.round() as usize),
                 ember_ui::Event::HoverChanged(Some(_)) => out.push(CtlEvent::Hover(hand)),
                 _ => {}
-            }
-        }
-        if released_ui && let Some(slider) = self.ui_slider {
-            let index = self.ui.slider_value(slider).round() as usize;
-            if index != self.ui_index {
-                out.push(CtlEvent::UiScale(self.ui_scales[index]));
             }
         }
         self.paint_bar();
@@ -320,6 +263,11 @@ impl WindowControls {
             }
             return None;
         }
+        let width = (frame.size.x / MM).round();
+        if width != self.width_px && !self.ui.dragging_slider() {
+            self.width_px = width;
+            self.rebuild = true;
+        }
         if self.rebuild && !self.ui.dragging_slider() {
             self.build(scale);
         }
@@ -340,7 +288,7 @@ impl WindowControls {
         }
         self.sent = Some((pose, size));
         // The controls' bottom edge in the anchor's frame (y, z): the keyboard hangs below it.
-        let (p, _) = frame.point(0.0, -frame.top() - GAP_M - m.y);
+        let p = frame.point(0.0, -frame.top() - GAP_M - m.y);
         Some((p.y, p.z))
     }
 
@@ -351,14 +299,11 @@ impl WindowControls {
         self.ui.pointer_leave();
         self.ui.pointer_up();
         self.hand = None;
-        if std::mem::take(&mut self.ui_drag) {
-            self.reset_ui_slider();
-        }
         true
     }
 
     pub fn bottom(&self, frame: &crate::model::MainFrame) -> (f32, f32) {
-        let (p, _) = frame.point(0.0, -frame.top() - GAP_M - self.height() * MM);
+        let p = frame.point(0.0, -frame.top() - GAP_M - self.height() * MM);
         (p.y, p.z)
     }
 
@@ -373,14 +318,6 @@ impl WindowControls {
         self.ui.layout();
         let r = self.ui.rect(hit);
         Some((r.x + r.w * 0.5, r.y + r.h * 0.5))
-    }
-
-    #[cfg(test)]
-    pub fn ui_slider_rect(&mut self) -> Option<[f32; 4]> {
-        let s = self.ui_slider?;
-        self.ui.layout();
-        let r = self.ui.rect(s);
-        Some([r.x, r.y, r.w, r.h])
     }
 
     #[cfg(test)]
@@ -407,7 +344,7 @@ mod tests {
         let mut c = WindowControls::new();
         let scale = Scale::default();
         let mut out = Output::default();
-        let frame = crate::model::MainFrame::fallback(1.0);
+        let frame = crate::model::MainFrame::default();
         assert!(c.output(&frame, &scale, true, &mut out).is_some());
         let (x, y) = c.bar_centre().unwrap();
         c.pointer(Hand::Right, x, y, PointerKind::Enter);
