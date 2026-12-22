@@ -5,8 +5,10 @@
 
 [sky]
 clouds = false                 # twilight cloud layers instead of aurora curtains
-resolution = "auto"            # auto | high (8192x4096) | low (4096x4096)
+resolution = "auto"            # auto | ultra (12288x6144) | high (8192x4096) | low (4096x4096)
 seed = 7
+black_point = 0.005             # linear luminance that falls off to black; 0 = off
+saturation = 1.15
 zenith = [0.0012, 0.0018, 0.0036]
 horizon = [0.0026, 0.0031, 0.0046]
 gradient_power = 0.6
@@ -19,10 +21,10 @@ horizon_softness = 0.25
 
 star_warm = [1.0, 0.708, 0.479]  # #FFDBB8
 star_cool = [0.708, 0.807, 1.0]  # #DBE8FF
-star_size = 0.022                # gaussian sigma, degrees (floored at ~half a texel)
-star_max = 0.72                  # soft maximum, stars never saturate
+star_size = 0.02                 # gaussian sigma, degrees (floored at ~half a texel)
+star_max = 0.42                  # soft maximum, stars never saturate
 star_density = 1.0
-star_brightness = 1.6
+star_brightness = 1.1
 star_faint = 1.0
 star_band_boost = 2.0
 
@@ -67,7 +69,6 @@ fold = 1.0
 seed = 29
 
 [grid]
-resolution = "auto"            # auto | high (8192^2) | low (5120^2)
 color = [0.39, 0.50, 0.62]
 opacity = 0.15
 grid_opacity = 1.0

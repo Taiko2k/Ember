@@ -7,7 +7,7 @@ layout(push_constant) uniform Views {
 layout(set = 0, binding = 2, std140) uniform DrawParams {
     vec4 grid_color;
     vec4 grid_fade;    // start, end, power, half size
-    vec4 grid_misc;    // floor y
+    vec4 grid_misc;    // floor y, cell, line width, eye height
     vec4 dither;
 } dp;
 layout(location = 0) out vec3 v_pos;

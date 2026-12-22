@@ -1,11 +1,11 @@
 //! One-off bake passes: render a fullscreen fragment shader into an image in row stripes
-//! (each stripe its own submission so a slow GPU never hits a driver timeout), then build mips.
+//! (each stripe its own submission so a slow GPU never hits a driver timeout).
 
 use crate::gpu::{barrier, color_range, create_pipeline, vkerr, Gpu, Image, PipelineDesc};
 use ash::vk;
 
-/// Render `frag` over mip 0 of `img` with `ubo` bound at set 0 binding 0.
-/// Leaves mip 0 in COLOR_ATTACHMENT_OPTIMAL.
+/// Render `frag` over `img` with `ubo` bound at set 0 binding 0.
+/// Leaves it in COLOR_ATTACHMENT_OPTIMAL.
 pub(crate) fn render_fullscreen(gpu: &Gpu, vert: &[u32], frag: &[u32], ubo: &[u8], img: &Image) -> Result<(), String> {
     let d = &gpu.device;
     let buf = gpu.create_host_buffer(ubo.len().max(16) as u64, vk::BufferUsageFlags::UNIFORM_BUFFER)?;
@@ -126,93 +126,18 @@ pub(crate) fn render_fullscreen(gpu: &Gpu, vert: &[u32], frag: &[u32], ubo: &[u8
     result
 }
 
-/// Mip 0 in COLOR_ATTACHMENT_OPTIMAL -> full box-filtered mip chain, all in SHADER_READ_ONLY.
+/// COLOR_ATTACHMENT_OPTIMAL -> SHADER_READ_ONLY.
 pub(crate) fn finish_image(gpu: &Gpu, img: &Image) -> Result<(), String> {
-    let d = &gpu.device;
     gpu.submit_wait(|cmd| {
-        if img.mips == 1 {
-            barrier(
-                d,
-                cmd,
-                img.image,
-                color_range(0, 1),
-                vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
-                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-                vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
-                vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
-                vk::PipelineStageFlags::FRAGMENT_SHADER,
-                vk::AccessFlags::SHADER_READ,
-            );
-            return;
-        }
         barrier(
-            d,
+            &gpu.device,
             cmd,
             img.image,
             color_range(0, 1),
             vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
-            vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
             vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
             vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
-            vk::PipelineStageFlags::TRANSFER,
-            vk::AccessFlags::TRANSFER_READ,
-        );
-        let (mut w, mut h) = (img.extent.width as i32, img.extent.height as i32);
-        for m in 1..img.mips {
-            let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
-            barrier(
-                d,
-                cmd,
-                img.image,
-                color_range(m, 1),
-                vk::ImageLayout::UNDEFINED,
-                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                vk::PipelineStageFlags::TOP_OF_PIPE,
-                vk::AccessFlags::empty(),
-                vk::PipelineStageFlags::TRANSFER,
-                vk::AccessFlags::TRANSFER_WRITE,
-            );
-            let layer = |mip| vk::ImageSubresourceLayers { aspect_mask: vk::ImageAspectFlags::COLOR, mip_level: mip, base_array_layer: 0, layer_count: 1 };
-            let blit = vk::ImageBlit {
-                src_subresource: layer(m - 1),
-                src_offsets: [vk::Offset3D::default(), vk::Offset3D { x: w, y: h, z: 1 }],
-                dst_subresource: layer(m),
-                dst_offsets: [vk::Offset3D::default(), vk::Offset3D { x: nw, y: nh, z: 1 }],
-            };
-            unsafe {
-                d.cmd_blit_image(
-                    cmd,
-                    img.image,
-                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                    img.image,
-                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                    &[blit],
-                    vk::Filter::LINEAR,
-                )
-            };
-            barrier(
-                d,
-                cmd,
-                img.image,
-                color_range(m, 1),
-                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                vk::PipelineStageFlags::TRANSFER,
-                vk::AccessFlags::TRANSFER_WRITE,
-                vk::PipelineStageFlags::TRANSFER,
-                vk::AccessFlags::TRANSFER_READ,
-            );
-            (w, h) = (nw, nh);
-        }
-        barrier(
-            d,
-            cmd,
-            img.image,
-            color_range(0, img.mips),
-            vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-            vk::PipelineStageFlags::TRANSFER,
-            vk::AccessFlags::TRANSFER_READ,
             vk::PipelineStageFlags::FRAGMENT_SHADER,
             vk::AccessFlags::SHADER_READ,
         );

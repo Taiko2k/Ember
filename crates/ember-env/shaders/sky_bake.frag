@@ -4,7 +4,7 @@
 // Azimuth 0 is forward (-z), positive azimuth turns right (+x).
 layout(set = 0, binding = 0, std140) uniform SkyBake {
     vec4 size;          // x: width, y: height, z: seed, w: twilight clouds
-    vec4 zenith;        // rgb sky at zenith
+    vec4 zenith;        // rgb sky at zenith, w: black point (linear luminance)
     vec4 horizon;       // rgb sky near horizon, w: gradient exponent
     vec4 hband;         // rgb horizon band, w: band height (rad)
     vec4 ground_hz;     // rgb ground just below horizon, w: falloff (rad)
@@ -13,7 +13,7 @@ layout(set = 0, binding = 0, std140) uniform SkyBake {
     vec4 star_cool;     // rgb cool-white tint, w: soft max (never saturates past this)
     vec4 star_a;        // x: density scale, y: brightness, z: faint tail factor, w: extra density in band
     vec4 mw_normal;     // xyz galactic-band plane normal, w: band half width (rad)
-    vec4 mw_color;      // rgb, w: unused
+    vec4 mw_color;      // rgb, w: saturation
     vec4 mw_dust;       // x: dust lane strength, y: lane width (fraction of band), z: lane offset, w: clumpiness
     vec4 glow;          // x: azimuth, y: azimuth width, z: elevation height, w: depth below horizon (rad)
     vec4 glow_color;    // rgb, w: halo strength
@@ -140,7 +140,7 @@ vec3 star_layer(vec3 d, float N, float prob, float bright, float gamma, float si
         float tint = u01(pcg(h + 1u));
         vec3 col = mix(P.star_warm.rgb, P.star_cool.rgb, tint);
         // Brighter stars are a touch larger, still compact and round.
-        float sg = sigma * (1.0 + 0.6 * pow(m, gamma * 0.5));
+        float sg = sigma * (1.0 + 0.35 * pow(m, gamma * 0.5));
         acc += col * mag * exp(-0.5 * dist * dist / (sg * sg));
     }
     return acc;
@@ -346,7 +346,14 @@ void main() {
     ground += P.hband.rgb * 0.6 * exp(-g / (0.25 * P.hband.w));
     ground += P.glow_color.rgb * (P.size.w > 0.5 ? 0.018 : 0.5) * gaz * exp(-g / P.glow.w);
 
-    vec3 c = mix(ground, sky, sky_w);
+    vec3 c = max(mix(ground, sky, sky_w), 0.0);
+
+    // Pull the near-black haze down to black with a smooth toe that keeps the hue and leaves
+    // light well above the black point alone, then restore a little colour.
+    float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    c *= lum / max(lum + P.zenith.w, 1e-6);
+    lum *= lum / max(lum + P.zenith.w, 1e-6);
+    c = max(mix(vec3(lum), c, P.mw_color.w), 0.0);
 
     // Bake-time dither: +-half an ulp of the 11/10-bit float storage.
     vec2 q = v_uv * P.size.xy;

@@ -86,7 +86,7 @@ fn main() -> Result<()> {
         // Force the fallback sizes through a temporary params file layered on the given one.
         let base = params.as_ref().map(std::fs::read_to_string).transpose()?.unwrap_or_default();
         let mut doc: toml::Table = toml::from_str(&base)?;
-        for k in ["sky", "grid"] {
+        for k in ["sky"] {
             let t = doc.entry(k).or_insert(toml::Value::Table(Default::default()));
             t.as_table_mut().unwrap().insert("resolution".into(), "low".into());
         }
@@ -126,9 +126,6 @@ fn main() -> Result<()> {
     println!("  shader compile + pipelines: {:.0} ms", r.compile.as_secs_f64() * 1e3);
     if let Some((d, e)) = r.sky_bake {
         println!("  sky bake {}x{}: {:.0} ms", e.width, e.height, d.as_secs_f64() * 1e3);
-    }
-    if let Some((d, e)) = r.grid_bake {
-        println!("  grid bake {}^2 + mips: {:.0} ms", e.width, d.as_secs_f64() * 1e3);
     }
     if let Some(e) = env.last_error() {
         println!("  startup error (fell back to built-ins): {e}");
@@ -290,13 +287,13 @@ fn test_hot_reload(ctx: &Ctx, env: &mut Env, dir: &Path) -> Result<()> {
         anyhow::ensure!(ctx.read_layer0(&target)? == before, "old submission picked up the replacement build");
         unsafe { env.retire_completed(serial) };
         let report = applied.map_err(anyhow::Error::msg)?;
-        anyhow::ensure!(report.sky_bake.is_some() && report.grid_bake.is_none());
+        anyhow::ensure!(report.sky_bake.is_some());
         anyhow::ensure!(env.sky_image().0 != old_sky);
         ctx.render(env, &target, &views, None)?;
         serial += 1;
         anyhow::ensure!(ctx.read_layer0(&target)? != before, "reloaded draw pixels did not change");
 
-        // Prefer the dedicated queue for a grid-only parameter change when supported.
+        // A grid-only parameter change replaces only the draw uniform.
         let stable_sky = env.sky_image().0;
         let floor_views = eye_views(0.0, -45.0, 100.0);
         ctx.render(env, &target, &floor_views, None)?;
@@ -318,7 +315,7 @@ fn test_hot_reload(ctx: &Ctx, env: &mut Env, dir: &Path) -> Result<()> {
         })?;
         let report = env.apply_reload(job, serial).map_err(anyhow::Error::msg)?;
         unsafe { env.retire_completed(serial) };
-        anyhow::ensure!(report.sky_bake.is_none() && report.grid_bake.is_some() && report.compile.is_zero());
+        anyhow::ensure!(report.sky_bake.is_none() && report.compile.is_zero());
         anyhow::ensure!(env.apply_reload(stale, serial).is_err());
         anyhow::ensure!(env.params() == &params && env.sky_image().0 == stable_sky);
         ctx.render(env, &target, &floor_views, None)?;
@@ -331,7 +328,7 @@ fn test_hot_reload(ctx: &Ctx, env: &mut Env, dir: &Path) -> Result<()> {
             .join().expect("reload thread panicked").map_err(anyhow::Error::msg)?;
         let report = env.apply_reload(job, serial).map_err(anyhow::Error::msg)?;
         unsafe { env.retire_completed(serial) };
-        anyhow::ensure!(report.sky_bake.is_none() && report.grid_bake.is_none() && env.sky_image().0 == stable_sky);
+        anyhow::ensure!(report.sky_bake.is_none() && env.sky_image().0 == stable_sky);
 
         let file = dir.join("env-params.toml");
         std::fs::write(&file, "[grid]\nopacity_typo = 0.6\n")?;
@@ -350,7 +347,7 @@ fn test_hot_reload(ctx: &Ctx, env: &mut Env, dir: &Path) -> Result<()> {
             .join().expect("reload thread panicked").map_err(anyhow::Error::msg)?;
         let report = env.apply_reload(job, serial).map_err(anyhow::Error::msg)?;
         unsafe { env.retire_completed(serial) };
-        anyhow::ensure!(report.compile.is_zero() && report.sky_bake.is_none() && report.grid_bake.is_none());
+        anyhow::ensure!(report.compile.is_zero() && report.sky_bake.is_none());
         anyhow::ensure!(env.params() == &changed);
         println!("reload checks passed (sky pixels changed, grid params and draw-only reload applied)");
         Ok(())
@@ -461,10 +458,8 @@ impl Ctx {
             timeline_features.timeline_semaphore = timeline.into();
             let mut f13 = vk::PhysicalDeviceVulkan13Features::default().dynamic_rendering(true);
             let mut f11 = vk::PhysicalDeviceVulkan11Features::default().multiview(true);
-            let f10 = vk::PhysicalDeviceFeatures::default().sampler_anisotropy(true);
             let dci = vk::DeviceCreateInfo::default()
                 .queue_create_infos(&qci)
-                .enabled_features(&f10)
                 .push_next(&mut f13)
                 .push_next(&mut timeline_features)
                 .push_next(&mut f11);

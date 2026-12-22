@@ -9,7 +9,6 @@ use std::time::SystemTime;
 pub enum ShaderId {
     FullscreenVert,
     SkyBake,
-    GridBake,
     SkyDrawVert,
     SkyDrawFrag,
     GridDrawVert,
@@ -17,10 +16,9 @@ pub enum ShaderId {
 }
 
 impl ShaderId {
-    pub const ALL: [ShaderId; 7] = [
+    pub const ALL: [ShaderId; 6] = [
         ShaderId::FullscreenVert,
         ShaderId::SkyBake,
-        ShaderId::GridBake,
         ShaderId::SkyDrawVert,
         ShaderId::SkyDrawFrag,
         ShaderId::GridDrawVert,
@@ -31,7 +29,6 @@ impl ShaderId {
         match self {
             ShaderId::FullscreenVert => "fullscreen.vert",
             ShaderId::SkyBake => "sky_bake.frag",
-            ShaderId::GridBake => "grid_bake.frag",
             ShaderId::SkyDrawVert => "sky_draw.vert",
             ShaderId::SkyDrawFrag => "sky_draw.frag",
             ShaderId::GridDrawVert => "grid_draw.vert",
@@ -43,7 +40,6 @@ impl ShaderId {
         match self {
             ShaderId::FullscreenVert => include_str!("../shaders/fullscreen.vert"),
             ShaderId::SkyBake => include_str!("../shaders/sky_bake.frag"),
-            ShaderId::GridBake => include_str!("../shaders/grid_bake.frag"),
             ShaderId::SkyDrawVert => include_str!("../shaders/sky_draw.vert"),
             ShaderId::SkyDrawFrag => include_str!("../shaders/sky_draw.frag"),
             ShaderId::GridDrawVert => include_str!("../shaders/grid_draw.vert"),

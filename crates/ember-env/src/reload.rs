@@ -4,7 +4,7 @@ use crate::gpu::{self, BufferMemory, Gpu, Image, PipelineDesc};
 use crate::params::{self, Resolution};
 use crate::shaders::{self, Compiled, ShaderId, Sources};
 use crate::{
-    DeviceContext, EnvConfig, GridParams, Params, Push, ReloadReport, SkyParams, bake, dither_for,
+    DeviceContext, EnvConfig, Params, Push, ReloadReport, SkyParams, bake, dither_for,
 };
 use ash::vk;
 use std::path::{Path, PathBuf};
@@ -93,7 +93,7 @@ impl ReloadWorker {
             params.unwrap_or_else(|| self.base.primary.params.clone()),
             &shaders,
         )?;
-        if !same_queue && (report.sky_bake.is_some() || report.grid_bake.is_some()) {
+        if !same_queue && report.sky_bake.is_some() {
             gpu.publish(shared.render_queue, &self.render_queue_lock)?;
         }
         Ok(ReloadJob {
@@ -130,7 +130,6 @@ pub(super) struct Shared {
     set_layout: vk::DescriptorSetLayout,
     pub(super) pipe_layout: vk::PipelineLayout,
     sky_sampler: vk::Sampler,
-    grid_sampler: vk::Sampler,
 }
 
 pub(super) struct Build {
@@ -141,7 +140,6 @@ pub(super) struct Build {
     pub(super) afterglow: Option<Look>,
     pub(super) sky_pipe: Arc<DrawPipeline>,
     pub(super) grid_pipe: Arc<DrawPipeline>,
-    grid: Arc<Image>,
 }
 
 pub(super) struct Look {
@@ -170,17 +168,11 @@ impl Shared {
             set_layout: vk::DescriptorSetLayout::null(),
             pipe_layout: vk::PipelineLayout::null(),
             sky_sampler: vk::Sampler::null(),
-            grid_sampler: vk::Sampler::null(),
         };
         unsafe {
             let bindings = [
                 vk::DescriptorSetLayoutBinding::default()
                     .binding(0)
-                    .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
-                    .descriptor_count(1)
-                    .stage_flags(vk::ShaderStageFlags::FRAGMENT),
-                vk::DescriptorSetLayoutBinding::default()
-                    .binding(1)
                     .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
                     .descriptor_count(1)
                     .stage_flags(vk::ShaderStageFlags::FRAGMENT),
@@ -220,25 +212,6 @@ impl Shared {
                         .address_mode_v(vk::SamplerAddressMode::CLAMP_TO_EDGE)
                         .address_mode_w(vk::SamplerAddressMode::CLAMP_TO_EDGE)
                         .max_lod(0.0),
-                    None,
-                )
-                .map_err(gpu::vkerr("sampler"))?;
-            let aniso = shared
-                .cfg
-                .max_anisotropy
-                .min(props.limits.max_sampler_anisotropy);
-            shared.grid_sampler = d
-                .create_sampler(
-                    &vk::SamplerCreateInfo::default()
-                        .mag_filter(vk::Filter::LINEAR)
-                        .min_filter(vk::Filter::LINEAR)
-                        .mipmap_mode(vk::SamplerMipmapMode::LINEAR)
-                        .address_mode_u(vk::SamplerAddressMode::CLAMP_TO_EDGE)
-                        .address_mode_v(vk::SamplerAddressMode::CLAMP_TO_EDGE)
-                        .address_mode_w(vk::SamplerAddressMode::CLAMP_TO_EDGE)
-                        .anisotropy_enable(aniso > 1.0)
-                        .max_anisotropy(aniso.max(1.0))
-                        .max_lod(vk::LOD_CLAMP_NONE),
                     None,
                 )
                 .map_err(gpu::vkerr("sampler"))?;
@@ -311,21 +284,7 @@ impl Shared {
                 .into_iter()
                 .all(|id| sources.get(id) == b.sources.get(id))
         };
-        let grid = if let Some(old) = old.filter(|b| {
-            grid_bake_params(&b.primary.params.grid) == grid_bake_params(&params.grid)
-                && same_bake_shader(b, GridBake)
-        }) {
-            old.grid.clone()
-        } else {
-            let t = Instant::now();
-            let img = self
-                .bake_grid(gpu, &compiled, &params.grid)
-                .map_err(|e| format!("grid bake: {e}"))?;
-            report.grid_bake = Some((t.elapsed(), img.extent));
-            Arc::new(img)
-        };
         let (dm, ds) = dither_for(self.cfg.color_format);
-        let same_grid = old.is_some_and(|b| Arc::ptr_eq(&grid, &b.grid));
         let same_shader = old.is_some_and(|b| same_bake_shader(b, SkyBake));
         let mut look = |params: Params, previous: Option<&Look>| -> Result<Look, String> {
             let sky = match previous {
@@ -341,9 +300,9 @@ impl Shared {
             };
             let draw = params::draw_gpu(&params.grid, dm, ds);
             let bindings = match previous {
-                Some(prev) if same_grid && Arc::ptr_eq(&sky, &prev.sky)
+                Some(prev) if Arc::ptr_eq(&sky, &prev.sky)
                     && draw.v == params::draw_gpu(&prev.params.grid, dm, ds).v => prev.bindings.clone(),
-                _ => Arc::new(DrawBindings::new(self, gpu, &sky, &grid, &draw)?),
+                _ => Arc::new(DrawBindings::new(self, gpu, &sky, &draw)?),
             };
             Ok(Look { params, bindings, sky })
         };
@@ -371,7 +330,6 @@ impl Shared {
                 afterglow,
                 sky_pipe,
                 grid_pipe,
-                grid,
             }),
             report,
         ))
@@ -408,32 +366,30 @@ impl Shared {
         })
     }
 
-    fn sizes(&self, res: Resolution, high: vk::Extent2D, low: vk::Extent2D) -> Vec<vk::Extent2D> {
-        let fits = |e: vk::Extent2D| e.width.max(e.height) <= self.max_dim;
+    /// Sky sizes to try, largest first.
+    fn sky_sizes(&self, res: Resolution) -> Vec<vk::Extent2D> {
+        let ultra = vk::Extent2D { width: 12288, height: 6144 };
+        let high = vk::Extent2D { width: 8192, height: 4096 };
+        let low = vk::Extent2D { width: 4096, height: 4096 };
+        // Two ultra skies take about 580 MiB; leave that to GPUs with room for it.
+        let roomy = self.mem_props.memory_heaps_as_slice().iter()
+            .any(|h| h.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL) && h.size >= 6 << 30);
         match res {
+            Resolution::Ultra => vec![ultra],
             Resolution::High => vec![high],
             Resolution::Low => vec![low],
-            Resolution::Auto => [high, low].into_iter().filter(|&e| fits(e)).collect(),
+            Resolution::Auto => [ultra, high, low].into_iter()
+                .filter(|&e| e.width <= self.max_dim && (roomy || e != ultra))
+                .collect(),
         }
     }
 
     fn bake_sky(&self, gpu: &Gpu, c: &Compiled, p: &SkyParams) -> Result<Image, String> {
         let mut last = String::from("no usable size");
-        for ext in self.sizes(
-            p.resolution,
-            vk::Extent2D {
-                width: 8192,
-                height: 4096,
-            },
-            vk::Extent2D {
-                width: 4096,
-                height: 4096,
-            },
-        ) {
+        for ext in self.sky_sizes(p.resolution) {
             let img = match gpu.create_image(
                 self.sky_format,
                 ext,
-                1,
                 vk::ImageUsageFlags::COLOR_ATTACHMENT
                     | vk::ImageUsageFlags::SAMPLED
                     | vk::ImageUsageFlags::TRANSFER_SRC,
@@ -466,70 +422,12 @@ impl Shared {
         Err(last)
     }
 
-    fn bake_grid(&self, gpu: &Gpu, c: &Compiled, p: &GridParams) -> Result<Image, String> {
-        let mut last = String::from("no usable size");
-        for ext in self.sizes(
-            p.resolution,
-            vk::Extent2D {
-                width: 8192,
-                height: 8192,
-            },
-            vk::Extent2D {
-                width: 5120,
-                height: 5120,
-            },
-        ) {
-            let mips = 32 - ext.width.leading_zeros();
-            let img = match gpu.create_image(
-                vk::Format::R8_UNORM,
-                ext,
-                mips,
-                vk::ImageUsageFlags::COLOR_ATTACHMENT
-                    | vk::ImageUsageFlags::SAMPLED
-                    | vk::ImageUsageFlags::TRANSFER_SRC
-                    | vk::ImageUsageFlags::TRANSFER_DST,
-            ) {
-                Ok(i) => i,
-                Err(e) => {
-                    log::warn!("grid {}^2: {e}, trying smaller", ext.width);
-                    last = e;
-                    continue;
-                }
-            };
-            let gp = p.bake_gpu(ext.width);
-            let bytes = unsafe {
-                std::slice::from_raw_parts(&gp as *const _ as *const u8, std::mem::size_of_val(&gp))
-            };
-            let r = bake::render_fullscreen(
-                gpu,
-                c.get(ShaderId::FullscreenVert),
-                c.get(ShaderId::GridBake),
-                bytes,
-                &img,
-            )
-            .and_then(|_| bake::finish_image(gpu, &img));
-            r?;
-            return Ok(img);
-        }
-        Err(last)
-    }
-}
-
-fn grid_bake_params(grid: &GridParams) -> (Resolution, f32, f32, f32, f32) {
-    (
-        grid.resolution,
-        grid.size,
-        grid.cell,
-        grid.line_width,
-        grid.eye_height,
-    )
 }
 
 impl Drop for Shared {
     fn drop(&mut self) {
         unsafe {
             self.device.destroy_sampler(self.sky_sampler, None);
-            self.device.destroy_sampler(self.grid_sampler, None);
             self.device.destroy_pipeline_layout(self.pipe_layout, None);
             self.device
                 .destroy_descriptor_set_layout(self.set_layout, None);
@@ -566,7 +464,6 @@ impl DrawBindings {
         shared: &Shared,
         gpu: &Gpu,
         sky: &Image,
-        grid: &Image,
         draw: &params::DrawGpu,
     ) -> Result<Self, String> {
         let d = &gpu.device;
@@ -584,7 +481,7 @@ impl DrawBindings {
         let sizes = [
             vk::DescriptorPoolSize {
                 ty: vk::DescriptorType::COMBINED_IMAGE_SAMPLER,
-                descriptor_count: 2,
+                descriptor_count: 1,
             },
             vk::DescriptorPoolSize {
                 ty: vk::DescriptorType::UNIFORM_BUFFER,
@@ -619,11 +516,6 @@ impl DrawBindings {
             image_view: sky.view,
             image_layout: vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
         }];
-        let grid = [vk::DescriptorImageInfo {
-            sampler: shared.grid_sampler,
-            image_view: grid.view,
-            image_layout: vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-        }];
         let ubo = [vk::DescriptorBufferInfo {
             buffer: bindings.uniform.buffer,
             offset: 0,
@@ -635,11 +527,6 @@ impl DrawBindings {
                 .dst_binding(0)
                 .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
                 .image_info(&sky),
-            vk::WriteDescriptorSet::default()
-                .dst_set(bindings.set)
-                .dst_binding(1)
-                .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
-                .image_info(&grid),
             vk::WriteDescriptorSet::default()
                 .dst_set(bindings.set)
                 .dst_binding(2)

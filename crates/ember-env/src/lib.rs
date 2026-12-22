@@ -1,11 +1,11 @@
 //! Ember VR environment: the baked Aurora and Afterglow skies and the floor grid.
 //!
-//! Both are baked once (at startup and on hot reload) into immutable textures; per frame the
+//! The skies are baked once (at startup and on hot reload) into immutable textures; per frame the
 //! environment costs one fullscreen lookup per view plus one transparent quad, recorded into the
 //! caller's multiview projection-layer render pass. See README.md for the integration recipe.
 //!
 //! Device requirements: Vulkan 1.3 with `dynamicRendering` (and `multiview` for 2 views)
-//! enabled; `samplerAnisotropy` if `EnvConfig::max_anisotropy > 1`; push constants >= 160 bytes.
+//! enabled; push constants >= 160 bytes.
 
 mod bake;
 mod gpu;
@@ -58,8 +58,6 @@ pub struct EnvConfig {
     pub view_count: u32,
     /// Depth convention of the caller's projection (reverse-Z: near = 1, far = 0).
     pub reverse_z: bool,
-    /// Anisotropy for the grid texture (needs `samplerAnisotropy`); <= 1 disables it.
-    pub max_anisotropy: f32,
     /// Directory with shader overrides (`sky_bake.frag`, ...). Missing files use the built-ins.
     pub shader_dir: Option<PathBuf>,
     /// TOML look parameters (see `env-params.toml`). Missing file = built-in defaults.
@@ -75,7 +73,6 @@ impl EnvConfig {
             depth_format,
             view_count: 2,
             reverse_z: false,
-            max_anisotropy: 16.0,
             shader_dir: None,
             params_path: None,
             prepare_afterglow: false,
@@ -96,8 +93,6 @@ pub struct View {
 pub struct ReloadReport {
     /// Combined time of sky bakes, if any, and the last baked size.
     pub sky_bake: Option<(Duration, vk::Extent2D)>,
-    /// Wall time of the grid bake (incl. mips) if re-baked, and its size.
-    pub grid_bake: Option<(Duration, vk::Extent2D)>,
     /// Time spent compiling shaders and creating pipelines.
     pub compile: Duration,
 }
@@ -415,7 +410,7 @@ mod tests {
 
     #[test]
     fn afterglow_preserves_the_users_floor_and_resolution() {
-        let base = Params::from_toml("[sky]\nresolution = 'low'\n[grid]\nfloor_y = -0.1\ngrid_opacity = 0.4").unwrap();
+        let base = Params::from_toml("[sky]\nresolution = 'low'\n[grid]\nresolution = 'high'\nfloor_y = -0.1\ngrid_opacity = 0.4").unwrap();
         let dusk = base.afterglow();
         assert!(!base.sky.clouds && dusk.sky.clouds);
         assert_eq!(dusk.sky.resolution, base.sky.resolution);
@@ -430,7 +425,7 @@ mod tests {
     fn params_toml_round_trip() {
         let mut params = Params::default();
         params.sky.aurora[1].brightness = 0.42;
-        params.grid.resolution = params::Resolution::Low;
+        params.sky.resolution = params::Resolution::Low;
         params.grid.floor_y = -0.1;
         assert_eq!(Params::from_toml(&toml::to_string(&params).unwrap()).unwrap(), params);
     }

@@ -2,7 +2,8 @@
 
 Ember's home environment (FEATURES.md section 10) includes the Aurora night sky, the
 Afterglow sunset and a shared floor grid. The host bakes both skies and their glass lighting
-maps at startup. The extra sky uses 128 MiB at 8192 × 4096 in B10G11R11. Switching selects
+maps at startup. Each sky uses 288 MiB at 12288 × 6144 in B10G11R11 (128 MiB at 8192 × 4096,
+used on GPUs with less than 6 GiB of memory). Switching selects
 the matching texture and grid tint without rebaking. Each frame draws one
 fullscreen equirect lookup per view plus one transparent 32 × 32 m quad, drawn into the
 multiview projection layer.
@@ -32,7 +33,7 @@ env.lighting_map(256, 128); // soft CPU equirect for the glass lighting map (~5 
 ```
 
 Device requirements: Vulkan 1.3 with `dynamicRendering` and `multiview` enabled,
-`samplerAnisotropy` if `max_anisotropy > 1` (default 16), push constants ≥ 160 bytes.
+push constants ≥ 160 bytes.
 `new` bakes synchronously before rendering starts. The compatibility methods
 `poll_reload()` and `reload_shaders()` still reload synchronously and report errors through
 `last_error()`. Use them only with workers stopped and exclusive access to the device queues.
@@ -42,7 +43,7 @@ evaluates the sky's terms from the parameters with stars and noise replaced by t
 about 5 ms at 256x128 in release, within a few percent of the box-filtered bake per elevation
 band (`env-preview --lighting` measures both). It touches no Vulkan objects, so it can run on
 any thread; a `sky_bake.frag` override is not reflected. `read_sky` stays for dev tooling
-(it reads the whole bake back: about 4 s for the 8192-wide sky).
+(it reads the whole bake back: several seconds at full size).
 
 `View::view_proj` maps the caller's stage space (y up, floor at `grid.floor_y`) to Vulkan clip
 space (y down, depth 0..1, or 1..0 with `reverse_z`); infinite far planes are fine. `eye` is the
@@ -76,9 +77,8 @@ The worker reads and compiles affected shader stages, parses changed TOML, and b
 replacement Vulkan objects. Deleted overrides fall back to built-ins. If startup fell back
 to built-ins, include all configured override paths in the first retry.
 
-A sky bake shader edit affects the sky, a grid bake shader edit affects the grid, and an edit
-to `fullscreen.vert` affects both. Each draw shader affects its own pipeline. Unchanged
-shader stages are reused from the last good build. `Params` implements serde
+Edits to the sky bake shader or `fullscreen.vert` re-bake the sky. Each draw shader affects
+its own pipeline. Unchanged shader stages are reused from the last good build. `Params` implements serde
 `Serialize`/`Deserialize`, `Clone`, and `PartialEq`. With Aurora selected, clone `env.params()` on the frame thread,
 edit the clone, and call `worker.set_params(params)` on the worker. This uses the same
 transaction as a file reload and leaves the TOML file untouched.
@@ -141,9 +141,8 @@ unsafe { env.retire_completed(completed_serial) };
 
 `env-params.toml` in this crate is the full list with the built-in defaults (also available via
 `env-preview --write-params FILE`). Every key is optional; unknown keys are an error. Sky keys
-re-bake the sky, `grid.size/cell/line_width/eye_height/resolution` re-bake the grid, the other
-grid keys (colour, opacity, `grid_opacity`, fades, `floor_y`) only replace the draw
-uniform and its descriptor set.
+re-bake the sky. Grid keys only replace the draw uniform and its descriptor set
+(`grid.resolution` is accepted but ignored).
 
 The built-in Afterglow preset in `afterglow.toml` enables volumetric clouds and four
 mountain ranges. It inherits the primary sky resolution and all grid parameters except
@@ -160,10 +159,9 @@ and the error text is returned. A broken file at startup falls back to the built
 | file | role |
 |---|---|
 | `fullscreen.vert` | bake passes |
-| `sky_bake.frag` | Aurora or Afterglow sky → 8192×4096 equirect (fallback 4096×4096) |
-| `grid_bake.frag` | grid line coverage → R8 8192² (fallback 5120²) + mips |
+| `sky_bake.frag` | Aurora or Afterglow sky → 12288×6144 equirect (fallback 8192×4096, 4096×4096), black point and saturation |
 | `sky_draw.vert/.frag` | per-view ray from inverse view-projection, equirect lookup, dither |
-| `grid_draw.vert/.frag` | floor quad, trilinear + anisotropic coverage, fade 1→13 m |
+| `grid_draw.vert/.frag` | floor quad, analytic pixel-filtered line coverage, fade 1→13 m |
 
 ## env-preview
 
@@ -184,5 +182,4 @@ times and the GPU cost of the projection pass at 2 × 2560² with and without th
 render target. It submits draws during a worker bake, checks readback before and after the
 swap, and exercises failed prepares, programmatic parameters and draw-only changes.
 It automatically enables Khronos Vulkan and synchronization validation when the layer
-is available and fails on validation errors. The grid check uses a dedicated queue when
-the device exposes a second queue in the rendering family.
+is available and fails on validation errors.

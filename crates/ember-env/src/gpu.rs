@@ -20,7 +20,6 @@ pub(crate) struct Image {
     pub view: vk::ImageView,
     pub format: vk::Format,
     pub extent: vk::Extent2D,
-    pub mips: u32,
 }
 
 pub(crate) struct Buffer {
@@ -112,7 +111,6 @@ impl Gpu {
         &self,
         format: vk::Format,
         extent: vk::Extent2D,
-        mips: u32,
         usage: vk::ImageUsageFlags,
     ) -> Result<Image, String> {
         unsafe {
@@ -120,7 +118,7 @@ impl Gpu {
                 .image_type(vk::ImageType::TYPE_2D)
                 .format(format)
                 .extent(vk::Extent3D { width: extent.width, height: extent.height, depth: 1 })
-                .mip_levels(mips)
+                .mip_levels(1)
                 .array_layers(1)
                 .samples(vk::SampleCountFlags::TYPE_1)
                 .tiling(vk::ImageTiling::OPTIMAL)
@@ -142,14 +140,14 @@ impl Gpu {
                     return Err(format!("allocate {} MiB: {e:?}", req.size >> 20));
                 }
             };
-            let mut img = Image { device: self.device.clone(), image, memory, view: vk::ImageView::null(), format, extent, mips };
+            let mut img = Image { device: self.device.clone(), image, memory, view: vk::ImageView::null(), format, extent };
             self.device.bind_image_memory(image, memory, 0).map_err(vkerr("bind_image_memory"))?;
             img.view = self.device.create_image_view(
                 &vk::ImageViewCreateInfo::default()
                     .image(image)
                     .view_type(vk::ImageViewType::TYPE_2D)
                     .format(format)
-                    .subresource_range(color_range(0, mips)),
+                    .subresource_range(color_range(0, 1)),
                 None,
             ).map_err(vkerr("create_image_view"))?;
             Ok(img)

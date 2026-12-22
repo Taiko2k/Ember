@@ -8,7 +8,7 @@ layout(set = 0, binding = 0) uniform sampler2D sky_tex;
 layout(set = 0, binding = 2, std140) uniform DrawParams {
     vec4 grid_color;   // rgb linear, a = peak opacity (already * grid_opacity)
     vec4 grid_fade;    // fade start, fade end, fade power, half size (m)
-    vec4 grid_misc;    // floor y, -, -, -
+    vec4 grid_misc;    // floor y, cell, line width, eye height
     vec4 dither;       // x: 0 none, 1 dither in sRGB domain, 2 linear unorm; y: quantization steps
 } dp;
 layout(location = 0) in vec4 v_world;

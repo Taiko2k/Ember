@@ -22,7 +22,7 @@ pub struct LightingMap {
 }
 
 /// Rows of the high-resolution bake; star cores are floored at about half its texel.
-const BAKE_ROWS: f32 = 4096.0;
+const BAKE_ROWS: f32 = 6144.0;
 /// Sub-samples per texel along each axis (box prefilter).
 const SUB: u32 = 2;
 
@@ -166,7 +166,15 @@ impl<'a> Sky<'a> {
         std::array::from_fn(|i| (p.aurora_teal[i] * teal + p.aurora_violet[i] * violet) * env)
     }
 
+    /// The black point and saturation applied at the end of the bake.
     fn radiance(&self, r: &Row, c: &Col) -> [f32; 3] {
+        let c = self.raw_radiance(r, c).map(|v| v.max(0.0));
+        let lum = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        let toe = lum / (lum + self.p.black_point.max(0.0)).max(1e-6);
+        c.map(|v| (toe * (lum + (v - lum) * self.p.saturation)).max(0.0))
+    }
+
+    fn raw_radiance(&self, r: &Row, c: &Col) -> [f32; 3] {
         let p = self.p;
         let mut ground = r.ground;
         add(&mut ground, p.glow_color, c.gaz * r.ground_glow);
@@ -241,7 +249,7 @@ fn star_layers(p: &SkyParams) -> [f32; 3] {
         1.5,
     )];
     layers.map(|(radius, prob, bright, gamma)| {
-        let sg = sigma * (1.0 + 0.6 / (gamma * 0.5 + 1.0));
+        let sg = sigma * (1.0 + 0.35 / (gamma * 0.5 + 1.0));
         radius * radius * prob * bright / (gamma + 1.0) * 2.0 * PI * sg * sg
     })
 }

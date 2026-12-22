@@ -33,11 +33,13 @@ impl Params {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Resolution {
-    /// Pick the high resolution and fall back to low if the device can't.
+    /// Ultra on GPUs with at least 6 GiB of memory, else high; falls back if the device can't.
     Auto,
-    /// Sky 8192x4096, grid 8192^2.
+    /// 12288x6144.
+    Ultra,
+    /// 8192x4096.
     High,
-    /// Sky 4096x4096, grid 5120^2.
+    /// 4096x4096.
     Low,
 }
 
@@ -73,6 +75,10 @@ pub struct SkyParams {
     pub clouds: bool,
     pub resolution: Resolution,
     pub seed: u32,
+    /// Linear luminance below which the sky and ground fall off to black (0 = off).
+    pub black_point: f32,
+    /// Colour strength of the finished sky (1 = unchanged).
+    pub saturation: f32,
     pub zenith: [f32; 3],
     pub horizon: [f32; 3],
     /// Exponent of the horizon to zenith gradient.
@@ -138,6 +144,8 @@ impl Default for SkyParams {
             resolution: Resolution::Auto,
             clouds: false,
             seed: 7,
+            black_point: 0.005,
+            saturation: 1.15,
             zenith: [0.0012, 0.0018, 0.0036],
             horizon: [0.0026, 0.0031, 0.0046],
             gradient_power: 0.6,
@@ -150,10 +158,10 @@ impl Default for SkyParams {
 
             star_warm: [1.0, 0.708, 0.479],  // #FFDBB8
             star_cool: [0.708, 0.807, 1.0],  // #DBE8FF
-            star_size: 0.022,
-            star_max: 0.72,
+            star_size: 0.02,
+            star_max: 0.42,
             star_density: 1.0,
-            star_brightness: 1.6,
+            star_brightness: 1.1,
             star_faint: 1.0,
             star_band_boost: 2.0,
 
@@ -187,7 +195,9 @@ impl Default for SkyParams {
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct GridParams {
-    pub resolution: Resolution,
+    /// Ignored: the grid is no longer a texture. Accepted so older files still load.
+    #[serde(skip_serializing)]
+    pub resolution: Option<Resolution>,
     /// Linear RGB line colour.
     pub color: [f32; 3],
     /// Peak opacity of a line.
@@ -213,7 +223,7 @@ pub struct GridParams {
 impl Default for GridParams {
     fn default() -> Self {
         Self {
-            resolution: Resolution::Auto,
+            resolution: None,
             color: [0.39, 0.50, 0.62],
             opacity: 0.15,
             grid_opacity: 1.0,
@@ -236,13 +246,6 @@ impl Default for GridParams {
 #[derive(Clone, Copy, Default)]
 pub(crate) struct SkyBakeGpu {
     pub v: [[f32; 4]; 22],
-}
-
-/// std140 mirror of `GridBake` in grid_bake.frag.
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub(crate) struct GridBakeGpu {
-    pub v: [[f32; 4]; 2],
 }
 
 /// std140 mirror of `DrawParams` in the draw shaders.
@@ -270,7 +273,7 @@ impl SkyParams {
         let n = dir(self.band_through[0]).cross(dir(self.band_through[1])).normalize_or(glam::Vec3::X);
         let mut v = [[0.0f32; 4]; 22];
         v[0] = [w as f32, h as f32, self.seed as f32, self.clouds as u8 as f32];
-        v[1] = c4(self.zenith, 0.0);
+        v[1] = c4(self.zenith, self.black_point.max(0.0));
         v[2] = c4(self.horizon, self.gradient_power);
         v[3] = c4(self.horizon_band, rad(self.horizon_band_height));
         v[4] = c4(self.ground_horizon, rad(self.ground_falloff));
@@ -279,7 +282,7 @@ impl SkyParams {
         v[7] = c4(self.star_cool, self.star_max);
         v[8] = [self.star_density, self.star_brightness, self.star_faint, self.star_band_boost];
         v[9] = [n.x, n.y, n.z, rad(self.band_width)];
-        v[10] = c4(self.band_color, 0.0);
+        v[10] = c4(self.band_color, self.saturation);
         v[11] = [self.dust_strength, self.dust_width, self.dust_offset, self.band_clumpiness];
         v[12] = [rad(self.glow_azimuth), rad(self.glow_width), rad(self.glow_height), rad(self.glow_depth)];
         v[13] = c4(self.glow_color, self.glow_halo);
@@ -293,18 +296,12 @@ impl SkyParams {
     }
 }
 
-impl GridParams {
-    pub(crate) fn bake_gpu(&self, texels: u32) -> GridBakeGpu {
-        GridBakeGpu { v: [[self.size, self.cell, self.line_width, self.eye_height], [texels as f32, 0.0, 0.0, 0.0]] }
-    }
-}
-
 pub(crate) fn draw_gpu(g: &GridParams, dither_mode: f32, dither_steps: f32) -> DrawGpu {
     DrawGpu {
         v: [
             c4(g.color, g.opacity * g.grid_opacity),
             [g.fade_start, g.fade_end, g.fade_power, g.size * 0.5],
-            [g.floor_y, 0.0, 0.0, 0.0],
+            [g.floor_y, g.cell.max(1e-3), g.line_width, g.eye_height.max(1e-3)],
             [dither_mode, dither_steps, 0.0, 0.0],
         ],
     }
