@@ -14,7 +14,7 @@ This project is a vibe-coded research concept. It has undergone little testing a
 
  - View your apps in high resolution with proper UI scaling.
  - Launch apps and move windows between your VR environment and your desktop.
- - Playspace mover (tap and hold `B`)
+ - Playspace mover (tap and hold `B`, Monado only)
  - Dictation support (hold `Y`)
  - Audio device patchbay with auto switching
  - Speed dial your AI agent for help
