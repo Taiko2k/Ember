@@ -62,3 +62,22 @@ Point at a window with either controller's laser.
 | Double-tap and hold left `Y`, away from windows | Move the playspace |
 
 On SteamVR, click the right thumbstick to show or hide the dashboard (Index controllers; [others use a menu button](crates/ember-host/README.md#steamvr-openvr-overlay)). Moving the playspace isn't available there.
+
+## Uninstall
+
+Quit Ember and Envision, then run:
+
+```sh
+tools/uninstall.py
+```
+
+Log out and back in to finish. This removes:
+
+- **GNOME:** the extension.
+- **Envision:** the Ember plugin and its entry in the plugin list.
+- **SteamVR:** the files Ember wrote for it. Ember only registers with SteamVR while it runs, so there is no entry to remove. If you changed Ember's bindings in SteamVR, SteamVR keeps those itself.
+- **Monado:** nothing to remove. If the playspace is still shifted, restart Monado.
+
+To also delete Ember's settings, speech models and logs, add `--purge`. Use `--dry-run` to see what would be removed first. Screenshots in `Pictures/Ember` are kept.
+
+Afterwards you can delete this folder. Run the script first: the extension is a link into it. Don't use **Remove** in GNOME's Extensions app, because it deletes the extension's source files from this folder.
