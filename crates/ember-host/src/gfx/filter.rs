@@ -13,7 +13,7 @@
 //!  2. vertical: intermediate -> kernel -> coverage alpha of the rounded content rect inside a
 //!     transparent border -> premultiplied -> *_SRGB target (hardware encode).
 //!
-//! Kernel choice (spikes/xr-dashboard `--filter-test`): Mitchell-Netravali (B = C = 1/3).
+//! Kernel choice (compared in the first prototype): Mitchell-Netravali (B = C = 1/3).
 
 use anyhow::{Context, Result};
 use ash::vk;

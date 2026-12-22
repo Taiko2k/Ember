@@ -1,6 +1,6 @@
 # Ember
 
-(Instructions for Codex and other agents; same rules as CLAUDE.md.)
+(Instructions for coding agents.)
 
 Ember is an app-centric VR dashboard for GNOME on Monado.
 Design and features: see `CONCEPT/`.

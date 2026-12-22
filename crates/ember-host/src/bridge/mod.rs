@@ -1,4 +1,4 @@
-//! Client of the GNOME extension (ported from spikes/xr-dashboard; own token file, since the
+//! Client of the GNOME extension (ported from the first prototype; own token file, since the
 //! extension approves per executable path)'s `org.ember.Bridge1` (see CONCEPT/DBUS.md).
 //!
 //! All calls go over ONE session-bus connection: approval (`Hello`) and dashboard ownership

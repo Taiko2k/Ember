@@ -1,5 +1,5 @@
 //! Instance, system and XR_EXTX_overlay session creation; raw acquire/release/end_frame
-//! (ported from spikes/xr-dashboard xr_util.rs).
+//! (ported from the first prototype).
 
 use std::ffi::c_void;
 use std::ptr;

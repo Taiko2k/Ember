@@ -214,7 +214,7 @@ mod tests {
         }
     }
 
-    // The logged double-click (xr-dashboard.log, 09:34:43.431 / .511 / .618): DOWN at
+    // The logged double-click (first prototype, 09:34:43.431 / .511 / .618): DOWN at
     // (1355, 140), UP 80 ms later, DOWN 107 ms after the UP at (1358, 147). The trigger pull
     // jerks the aim; the frames in between are scripted with a 30 px jerk (1.1°).
     const SCRIPT: &[(f64, (f64, f64), Option<bool>)] = &[

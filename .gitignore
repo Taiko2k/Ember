@@ -10,10 +10,9 @@ target/
 *~
 # Test captures (may show the desktop): keep them out of the repo
 captures/
-# Local planning notes (design concept, to-do list, test checklist): not shared
+# Local planning notes (design concept, to-do list): not shared
 /CONCEPT/
 /TODO.md
-/TEST-NOW.md
 # Frames the pw-dmabuf spike writes when it runs
 /spikes/pw-dmabuf/*.png
 # Generated preview renders (orb-preview, env-preview): regenerate locally
