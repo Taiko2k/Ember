@@ -158,7 +158,7 @@ pub fn window_buttons(size: Vec2, detached: bool) -> Vec<Button> {
     v
 }
 
-/// Nearest button whose 24 mm hit radius contains `local`; the nearest wins when two are in reach.
+/// Nearest button whose 30 mm hit radius contains `local`; the nearest wins when two are in reach.
 pub fn pick_button(buttons: &[Button], local: Vec2) -> Option<ButtonKind> {
     buttons
         .iter()
@@ -168,7 +168,7 @@ pub fn pick_button(buttons: &[Button], local: Vec2) -> Option<ButtonKind> {
         .map(|(k, _)| k)
 }
 
-/// The two buttons above a window's top edge: close, and minimize 40 mm to its left (FEATURES 4.7, 4.8).
+/// The two buttons above a window's top edge: close, and minimize 52 mm to its left (FEATURES 4.7, 4.8).
 pub fn top_buttons(size: Vec2) -> [Button; 2] {
     let close = Vec2::new(size.x * 0.5 - CLOSE_INSET_X, size.y * 0.5 + CLOSE_UP);
     [Button { kind: ButtonKind::Close, center: close }, Button { kind: ButtonKind::Minimize, center: close - Vec2::new(BUTTON_SPACING, 0.0) }]
@@ -176,7 +176,7 @@ pub fn top_buttons(size: Vec2) -> [Button; 2] {
 
 /// Where the laser must be for a window that has no resize glow (layout `limits` null) to show its
 /// buttons: its top band (60 mm inside the top edge) and the strip above it up to the glow's pick-up
-/// reach (80 mm; 120 mm once `showing`), as wide as the window plus 40 mm each side.
+/// reach (80 mm; 120 mm once `showing`), as wide as the window plus 52 mm each side.
 pub fn button_zone(local: Vec2, size: Vec2, showing: bool) -> bool {
     let half = size * 0.5;
     let reach = if showing { GLOW_KEEP_REACH } else { GLOW_PICKUP_REACH };

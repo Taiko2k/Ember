@@ -249,7 +249,7 @@ mod tests {
         assert!((c - Vec3::new(0.4 - 0.004, 1.5 + 0.25 + 0.03, -1.0)).length() < 1e-6);
         assert_eq!(rot, Quat::IDENTITY);
         let (m, _) = pose(&p, min.center);
-        assert!((c.x - m.x - 0.062).abs() < 1e-6 && (c.y - m.y).abs() < 1e-6);
+        assert!((c.x - m.x - 0.052).abs() < 1e-6 && (c.y - m.y).abs() < 1e-6);
     }
 
     #[test]
@@ -288,7 +288,7 @@ mod tests {
         assert_eq!(pick(std::slice::from_ref(&p), |_| true, o, d).unwrap().kind, ButtonKind::Close);
         let (o, d) = at(min.center);
         assert_eq!(pick(std::slice::from_ref(&p), |_| true, o, d).unwrap().kind, ButtonKind::Minimize);
-        // 29 mm either side of the midpoint's centre: both within 30 mm, the nearer one wins.
+        // 4 mm either side of the midpoint: both within 30 mm, the nearer one wins.
         let mid = (close.center + min.center) * 0.5;
         let (o, d) = at(mid + Vec2::new(0.004, 0.0));
         assert_eq!(pick(std::slice::from_ref(&p), |_| true, o, d).unwrap().kind, ButtonKind::Close);

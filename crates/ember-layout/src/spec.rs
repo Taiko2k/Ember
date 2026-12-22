@@ -71,7 +71,7 @@ pub const RESIZE_MAX_HEIGHT_FACTOR: f32 = 1.4;
 /// FEATURES 4.6
 pub const BUTTON_RADIUS: f32 = 0.020;
 pub const BUTTON_HIT_RADIUS: f32 = 0.030;
-pub const BUTTON_SPACING: f32 = 0.062;
+pub const BUTTON_SPACING: f32 = 0.052;
 /// FEATURES 4.7
 pub const CLOSE_INSET_X: f32 = 0.004;
 pub const CLOSE_UP: f32 = 0.030;

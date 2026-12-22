@@ -126,19 +126,19 @@ fn window_buttons_positions_and_picking() {
     let get = |k| b.iter().find(|x| x.kind == k).unwrap().center;
     approx(get(ButtonKind::Close).x, 0.4 - 0.004);
     approx(get(ButtonKind::Close).y, 0.25 + 0.030);
-    approx(get(ButtonKind::Close).x - get(ButtonKind::Minimize).x, 0.062);
+    approx(get(ButtonKind::Close).x - get(ButtonKind::Minimize).x, 0.052);
     approx(get(ButtonKind::DockLeft).x, -0.418);
     approx(get(ButtonKind::DockRight).y, -0.268);
     approx(get(ButtonKind::Unlock).x, 0.0);
     assert!(b.iter().all(|x| x.kind != ButtonKind::Mover));
     let d = window_buttons(SIZE, true);
     let dg = |k| d.iter().find(|x| x.kind == k).unwrap().center;
-    approx(dg(ButtonKind::SendBack).x - dg(ButtonKind::Mover).x, 0.062);
+    approx(dg(ButtonKind::SendBack).x - dg(ButtonKind::Mover).x, 0.052);
     assert!(d.iter().all(|x| x.kind != ButtonKind::Unlock));
-    // hit radius 24 mm, nearest wins
+    // hit radius 30 mm, nearest wins
     assert_eq!(pick_button(&b, get(ButtonKind::Close) + v(0.02, 0.0)), Some(ButtonKind::Close));
     assert_eq!(pick_button(&b, get(ButtonKind::Close) + v(0.0, 0.04)), None); // 40 mm: outside the 30 mm hit radius
-    // between close and minimize (centres 40 mm apart), a point 15 mm from minimize is closer to minimize
+    // between close and minimize (centres 52 mm apart), a point 15 mm from minimize is closer to minimize
     let mid = get(ButtonKind::Minimize) + v(0.015, 0.0);
     assert_eq!(pick_button(&b, mid), Some(ButtonKind::Minimize));
     assert_eq!(pick_button(&b, v(0.0, 0.0)), None);
@@ -278,7 +278,7 @@ fn top_buttons_match_the_full_set_and_the_zone_covers_them() {
     }
     approx(t[0].center.x, 0.4 - 0.004);
     approx(t[0].center.y, 0.25 + 0.03);
-    approx(t[0].center.x - t[1].center.x, 0.062);
+    approx(t[0].center.x - t[1].center.x, 0.052);
     // Top band inside the window, the strip above it, not the middle or far above.
     assert!(button_zone(v(0.0, 0.25 - 0.05), SIZE, false));
     assert!(!button_zone(v(0.0, 0.0), SIZE, false));
