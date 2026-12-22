@@ -2,9 +2,9 @@
 
 Ember is a VR dashboard overlay.
 
-It works on Linux (GNOME only) with Monado (OpenXR) or SteamVR (OpenVR).
+It works on Linux (GNOME or KDE Plasma) with Monado (OpenXR) or SteamVR (OpenVR).
 
-Windows can be placed from your desktop into the VR environment and moved independently. This is achieved using a GNOME extension.
+Windows can be placed from your desktop into the VR environment and moved independently. This is achieved using a GNOME extension, or a small bridge program on KDE Plasma.
 
 This project is a vibe-coded research concept and is alpha quality. Run at your own risk.
 
@@ -20,7 +20,8 @@ This project is a vibe-coded research concept and is alpha quality. Run at your 
 
 ## Requirements
 
-- GNOME Shell 49–51 and [Monado](https://monado.freedesktop.org/) (for example through Envision)
+- GNOME Shell 49–51, or KDE Plasma 6.8 or newer on Wayland (new, and so far only tested without a headset)
+- [Monado](https://monado.freedesktop.org/) (for example through Envision)
 - Rust with the WASM target: `rustup target add wasm32-unknown-unknown`
 - For voice (optional): ROCm on AMD, or otherwise `cmake`, `clang`, `glslc` and the Vulkan headers
 
@@ -34,15 +35,20 @@ It picks the voice backend for you (ROCm if installed, else Vulkan) and tells yo
 
 ## Install and run
 
-1. Install the GNOME extension, then log out and back in:
+1. Connect Ember to your desktop.
+   On GNOME, install the extension, then log out and back in:
    ```sh
    tools/install-extension.sh
+   ```
+   On KDE Plasma, install the bridge (no need to log out):
+   ```sh
+   tools/install-kde.sh
    ```
 2. Start Monado, then run Ember from a terminal:
    ```sh
    tools/ember-host-run.sh
    ```
-   The first time, approve Ember in the dialog on your desktop.
+   The first time, approve Ember on your desktop: in the dialog on GNOME, in the notification on KDE.
 3. Optional: add Ember to Envision with `tools/install-envision-host-plugin.sh`, then enable "Ember" in Envision's plugin list.
 
 Speech models are offered for download in the headset the first time you use dictation.
@@ -71,9 +77,10 @@ Quit Ember and Envision, then run:
 tools/uninstall.py
 ```
 
-Log out and back in to finish. This removes:
+On GNOME, log out and back in to finish. This removes:
 
 - **GNOME:** the extension.
+- **KDE Plasma:** the bridge's two files (its permission to use KWin, and how D-Bus starts it).
 - **Envision:** the Ember plugin and its entry in the plugin list.
 - **SteamVR:** the files Ember wrote for it. Ember only registers with SteamVR while it runs, so there is no entry to remove. If you changed Ember's bindings in SteamVR, SteamVR keeps those itself.
 - **Monado:** nothing to remove. If the playspace is still shifted, restart Monado.

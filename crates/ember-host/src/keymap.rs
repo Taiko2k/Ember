@@ -1,16 +1,19 @@
 //! The desktop's keyboard layout for the VR keyboard (FEATURES 7.5): GNOME's current input
-//! source (`org.gnome.desktop.input-sources`) compiled with libxkbcommon and turned into
-//! legends per evdev key code. Modules get it as the `Keymap` bus signal (JSON, see
+//! source (`org.gnome.desktop.input-sources`) or KDE's current layout (`kxkbrc`), compiled with
+//! libxkbcommon and turned into legends per evdev key code. Modules get it as the `Keymap` bus signal (JSON, see
 //! [`Keymap`]); the keyboard itself sends evdev codes back (`KeyCode`), which the desktop
 //! interprets with its own keymap, so a stale legend never changes what is typed.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::process::Command;
+use std::sync::OnceLock;
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
 use serde::Serialize;
 use xkbcommon::xkb;
+
+use crate::bridge::connect::Desktop;
 
 /// Keys whose legends come from the keymap (the printable block of a 105-key board).
 pub const PRINTABLE: &[u32] = &[
@@ -87,8 +90,47 @@ fn dead_key_legend(keysym_name: &str) -> &'static str {
     }
 }
 
-/// The current xkb input source and options from GNOME's settings, as (layout, variant, options).
+/// KDE's current layout: the settings file has the list, KWin knows which one is in use.
+fn kde_source() -> Option<(String, String, String)> {
+    let dir = std::env::var_os("XDG_CONFIG_HOME").map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config"));
+    let index = || -> Option<u32> {
+        static BUS: OnceLock<Option<zbus::blocking::Connection>> = OnceLock::new();
+        let bus = BUS.get_or_init(|| zbus::blocking::Connection::session().ok()).as_ref()?;
+        bus.call_method(Some("org.kde.keyboard"), "/Layouts", Some("org.kde.KeyboardLayouts"), "getLayout", &()).ok()?.body().deserialize().ok()
+    };
+    let text = std::fs::read_to_string(dir.join("kxkbrc")).unwrap_or_default();
+    let several = kxkbrc(&text, 1).is_some();
+    let system = || (std::env::var("XKB_DEFAULT_LAYOUT").unwrap_or_else(|_| "us".into()), std::env::var("XKB_DEFAULT_VARIANT").unwrap_or_default(), String::new());
+    Some(kxkbrc(&text, if several { index().unwrap_or(0) as usize } else { 0 }).unwrap_or_else(system))
+}
+
+/// Layout number `index` of a `kxkbrc`; `None` if it has none or isn't in use.
+fn kxkbrc(text: &str, index: usize) -> Option<(String, String, String)> {
+    let mut inside = false;
+    let mut values = HashMap::new();
+    for l in text.lines() {
+        if l.starts_with('[') {
+            inside = l.trim() == "[Layout]";
+        } else if let Some((k, v)) = l.split_once('=').filter(|_| inside) {
+            values.insert(k.trim(), v.trim());
+        }
+    }
+    let get = |k: &str| values.get(k).copied().unwrap_or("");
+    let nth = |k: &str| get(k).split(',').nth(index).unwrap_or("").trim().to_string();
+    (get("Use") == "true" && !nth("LayoutList").is_empty()).then(|| (nth("LayoutList"), nth("VariantList"), get("Options").to_string()))
+}
+
+/// The current layout of the desktop, as (layout, variant, options).
 fn current_source() -> Option<(String, String, String)> {
+    match Desktop::current() {
+        Desktop::Kde => kde_source(),
+        Desktop::Gnome => gnome_source(),
+    }
+}
+
+/// The current xkb input source and options from GNOME's settings.
+fn gnome_source() -> Option<(String, String, String)> {
     let get = |key: &str| -> Option<String> {
         let out = Command::new("gsettings").args(["get", "org.gnome.desktop.input-sources", key]).output().ok()?;
         out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
@@ -157,6 +199,15 @@ mod tests {
         assert_eq!(de.keys[&16][2], "@"); // AltGr+Q
         assert_eq!(de.keys[&13][0], "´"); // a dead key keeps a legend
         assert_eq!(de.keys[&86][0], "<");
+    }
+
+    #[test]
+    fn kde_layouts() {
+        let text = "[Layout]\nLayoutList=us,de\nVariantList=,nodeadkeys\nOptions=caps:escape\nUse=true\n[Other]\nLayoutList=fr\n";
+        assert_eq!(kxkbrc(text, 1).unwrap(), ("de".into(), "nodeadkeys".into(), "caps:escape".into()));
+        assert_eq!(kxkbrc(text, 0).unwrap().0, "us");
+        assert!(kxkbrc(text, 2).is_none());
+        assert!(kxkbrc(&text.replace("Use=true", "Use=false"), 0).is_none());
     }
 
     #[test]

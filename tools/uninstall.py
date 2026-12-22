@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Undo tools/install-extension.sh and tools/install-envision-host-plugin.sh.
+"""Undo tools/install-extension.sh, tools/install-kde.sh and tools/install-envision-host-plugin.sh.
 
-  tools/uninstall.py             remove the GNOME extension, the Envision plugin and the SteamVR files
+  tools/uninstall.py             remove the GNOME extension, the KDE bridge, the Envision plugin and the SteamVR files
   tools/uninstall.py --purge     also delete Ember's settings, speech models and logs (asks first)
   tools/uninstall.py --dry-run   only show what would be removed
 
@@ -97,6 +97,15 @@ def extension():
         remove(link)
     elif link.exists():
         print(f"left {link}: it is a copy, not the link Ember installs; delete it yourself")
+
+
+def kde():
+    files = [DATA / "applications/org.ember.kde-bridge.desktop", DATA / "dbus-1/services/org.ember.Bridge.service"]
+    found = any(there(f) for f in files)
+    for f in files:
+        remove(f)
+    if found and not dry and shutil.which("kbuildsycoca6"):
+        subprocess.run(["kbuildsycoca6"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def envision():
@@ -199,14 +208,16 @@ def main():
     dry = args.dry_run
     if running("ember-host") and not dry:
         sys.exit("Ember is running. Quit it first, then run this again.")
+    had_extension = there(DATA / "gnome-shell/extensions" / UUID)
     extension()
+    kde()
     envision()
     steamvr()
     if args.purge:
         purge(args.yes)
     if not dry:
         leftovers()
-        print("\nDone. Log out and back in to finish unloading the GNOME extension.")
+        print("\nDone." + (" Log out and back in to finish unloading the GNOME extension." if had_extension else ""))
 
 
 if __name__ == "__main__":

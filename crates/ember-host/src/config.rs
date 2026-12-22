@@ -25,7 +25,7 @@ ember-host [options]
   --filter KERNEL  --oversample X (1.25)  --corner-radius PX (8)
   --env-dir DIR          laid out like crates/ember-env (shaders/, env-params.toml), watched
   --shader-dir DIR       host shader overrides, watched (default: the crate's shaders/ if present)
-  --headless-bridge      --headless with the GNOME extension and its window streams (for tests in a private GNOME)
+  --headless-bridge      --headless with the desktop's bridge and its window streams (for tests in a private GNOME or KWin)
   --fake-bridge          no GNOME: canned app list, emulated tiling, a test texture as the stream
   --theme FILE           ember-ui theme TOML, watched (default: ember-ui's Ember Float)
   --module NAME=PATH     load a wasm module (repeatable); default: the dashboard module

@@ -522,7 +522,7 @@ fn run_inner(
             }
             if let Some((b, node_id)) = polled.ready {
                 connector = None;
-                log::info!("[dbus] GNOME extension connected; starting the stream");
+                log::info!("[dbus] {} connected; starting the stream", crate::bridge::connect::Desktop::current().bridge());
                 dash.0 = Some(Dashboard::Bridge(b.clone()));
                 let (importer, mods) = stream_importer(&vkc, args);
                 stream_ctx = Some(Feeds::new(importer, mods, node_id, args.size)?);

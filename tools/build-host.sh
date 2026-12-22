@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build ember-host, emberctl and both WASM modules into target/host (run from anywhere).
+# Build ember-host, emberctl, the KDE bridge and both WASM modules into target/host (run from anywhere).
 # Speech backend: ROCm/HIP when ROCm is installed, else Vulkan. Override with
 # EMBER_VOICE_BACKEND=hip|vulkan|cpu. SteamVR (OpenVR) support is built in; --no-openvr leaves it
 # out (Monado only). Extra arguments go to the host `cargo build`.
@@ -62,6 +62,7 @@ fi
 echo "build-host: speech backend = $backend, OpenVR $([ "$openvr" = 1 ] && echo on || echo off)"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target/host}"
 cargo build --release -p ember-host "${flags[@]}" "${extra[@]}"
+cargo build --release -p ember-kde --bin ember-kde-bridge
 for m in dashboard agent; do
   cargo build --release --target wasm32-unknown-unknown \
     --manifest-path "crates/ember-host/modules/$m/Cargo.toml"

@@ -1,6 +1,6 @@
-//! Connecting to the GNOME extension without blocking the frame loop: a worker thread checks
-//! that `org.ember.Bridge` is on the bus, calls `Hello` (which can wait up to 120 s on GNOME's
-//! consent dialog), refreshes the items and opens the dashboard, retrying while that fails. The
+//! Connecting to the desktop bridge (the GNOME extension, or ember-kde-bridge on Plasma) without
+//! blocking the frame loop: a worker thread checks that `org.ember.Bridge` is on the bus (Plasma's
+//! is started on request), calls `Hello` (which can wait up to 120 s for the user's consent), refreshes the items and opens the dashboard, retrying while that fails. The
 //! frame loop polls [`Connector::poll`] each frame and shows [`notice`] meanwhile.
 //!
 //! [`Retry`] and [`notice`]/[`classify`] are plain state and text, tested without D-Bus.
@@ -18,6 +18,27 @@ pub const RETRY: Duration = Duration::from_secs(3);
 pub const PENDING_SHOW_DELAY: Duration = Duration::from_millis(1000);
 /// Key of the connection notice in [`crate::panels::notice::Notices`].
 pub const NOTICE_KEY: &str = "gnome-extension";
+
+/// The desktop Ember runs on, for what differs between them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Desktop {
+    Gnome,
+    Kde,
+}
+
+impl Desktop {
+    pub fn current() -> Self {
+        let names = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+        if names.split(':').any(|n| n.eq_ignore_ascii_case("kde")) { Self::Kde } else { Self::Gnome }
+    }
+
+    pub fn bridge(self) -> &'static str {
+        match self {
+            Self::Gnome => "GNOME extension",
+            Self::Kde => "KDE bridge",
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Status {
@@ -61,21 +82,28 @@ pub fn classify(error: &str) -> Outcome {
 
 /// What the headset shows for a status; `None` while connecting quietly or once connected.
 /// `pending_for`: how long `Hello` has been waiting.
-pub fn notice(status: &Status, pending_for: Duration) -> Option<Notice> {
+pub fn notice(status: &Status, pending_for: Duration, desktop: Desktop) -> Option<Notice> {
     Some(match status {
         Status::Starting | Status::Connected => return None,
+        Status::Absent if desktop == Desktop::Kde => Notice::new(
+            "KDE bridge not found",
+            "Ember needs its bridge to KDE Plasma. Install it with tools/install-kde.sh, then start Ember again.",
+        ),
         Status::Absent => Notice::new(
             "GNOME extension not found",
             "Ember needs its GNOME Shell extension. Install it with tools/install-extension.sh, then log out and back in. \
              If it is installed, run: gnome-extensions enable ember@ember.local",
         ),
         Status::Pending if pending_for < PENDING_SHOW_DELAY => return None,
+        Status::Pending if desktop == Desktop::Kde => {
+            Notice::new("Approve Ember on your desktop", "A notification is asking whether Ember may control your windows.")
+        }
         Status::Pending => Notice::new("Approve Ember on your desktop", "A GNOME dialog is asking whether Ember may control your windows."),
         Status::Denied => Notice::new("Ember was not allowed", "Access was declined on the desktop. Restart Ember and choose Allow."),
         Status::Busy => Notice::new("Another dialog is open or the screen is locked", "Close the dialog or unlock the screen. Ember tries again every few seconds."),
         Status::Failed(first_line) => {
             let line: String = first_line.chars().take(140).collect();
-            Notice::new("Cannot reach the GNOME extension", format!("Ember tries again every few seconds. {line}"))
+            Notice::new(format!("Cannot reach the {}", desktop.bridge()), format!("Ember tries again every few seconds. {line}"))
         }
     })
 }
@@ -170,7 +198,7 @@ impl Connector {
                 }
             }
         }
-        Polled { notice: notice(&self.status, now.saturating_duration_since(self.pending_since)), ready }
+        Polled { notice: notice(&self.status, now.saturating_duration_since(self.pending_since), Desktop::current()), ready }
     }
 }
 
@@ -180,10 +208,20 @@ fn name_has_owner(conn: &zbus::blocking::Connection) -> Result<bool, String> {
     bus.name_has_owner(name).map_err(|e| e.to_string())
 }
 
+/// Plasma's bridge is a program that D-Bus starts when asked. Without this, a call would start it
+/// too, but `Hello` should only count as pending once there is someone to answer it.
+fn start(conn: &zbus::blocking::Connection) -> Result<(), Outcome> {
+    let failed = |e: String| classify(&e);
+    let bus = zbus::blocking::fdo::DBusProxy::new(conn).map_err(|e| failed(e.to_string()))?;
+    let name = zbus::names::WellKnownName::try_from(super::BUS).map_err(|e| failed(e.to_string()))?;
+    bus.start_service_by_name(name, 0).map(drop).map_err(|e| failed(e.to_string()))
+}
+
 /// One attempt: the name is on the bus, `Hello`, items, dashboard.
 fn attempt(conn: &zbus::blocking::Connection, icons: &Icons, size: (u32, u32), scale: f64, retry: &mut Retry, tx: &Sender<Msg>) -> Result<(Bridge, u32), Outcome> {
     match name_has_owner(conn) {
         Ok(true) => {}
+        Ok(false) if Desktop::current() == Desktop::Kde => start(conn)?,
         Ok(false) => return Err(Outcome::Absent),
         Err(e) => return Err(Outcome::Failed(e)),
     }
@@ -221,7 +259,7 @@ fn worker(conn: zbus::blocking::Connection, icons: Icons, size: (u32, u32), scal
             Err(o) => retry.done(o, Instant::now()),
         }
         if last_logged.as_ref() != Some(&retry.status) {
-            log::warn!("[dbus] GNOME extension not connected: {:?}", retry.status);
+            log::warn!("[dbus] {} not connected: {:?}", Desktop::current().bridge(), retry.status);
             last_logged = Some(retry.status.clone());
         }
         if tx.send(Msg::Status(retry.status.clone())).is_err() || retry.finished() {
@@ -245,7 +283,7 @@ mod tests {
 
     #[test]
     fn texts_per_status() {
-        let t = |s: &Status, d| notice(s, Duration::from_millis(d));
+        let t = |s: &Status, d| notice(s, Duration::from_millis(d), Desktop::Gnome);
         assert_eq!(t(&Status::Starting, 0), None);
         assert_eq!(t(&Status::Connected, 0), None);
         assert_eq!(t(&Status::Absent, 0).unwrap().title, "GNOME extension not found");
@@ -256,6 +294,11 @@ mod tests {
         assert!(t(&Status::Busy, 0).unwrap().title.contains("screen is locked"));
         let f = t(&Status::Failed("it broke".into()), 0).unwrap();
         assert!(f.body.contains("it broke"));
+        let kde = |s: &Status| notice(s, Duration::from_secs(2), Desktop::Kde).unwrap();
+        assert!(kde(&Status::Absent).body.contains("tools/install-kde.sh"));
+        for s in [Status::Absent, Status::Pending, Status::Denied, Status::Busy, Status::Failed("x".into())] {
+            assert!(!format!("{:?}", kde(&s)).contains("GNOME"), "{s:?}");
+        }
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! Client of the GNOME extension (ported from the first prototype; own token file, since the
+//! Client of the desktop bridge: the GNOME extension, or ember-kde on KDE Plasma (ported from the first prototype; own token file, since the
 //! extension approves per executable path)'s `org.ember.Bridge1` (see CONCEPT/DBUS.md).
 //!
 //! All calls go over ONE session-bus connection: approval (`Hello`) and dashboard ownership
@@ -359,14 +359,14 @@ impl Bridge {
         Ok(Proxy::new(&self.conn, BUS, PATH, IFACE)?)
     }
 
-    /// `Hello(s saved_token) -> (s token)`. May block up to 120 s while GNOME shows the
-    /// consent dialog. Saves a new token to ~/.config/ember/ember-host-token (0600).
+    /// `Hello(s saved_token) -> (s token)`. May block up to 120 s while the desktop
+    /// asks the user for consent. Saves a new token to ~/.config/ember/ember-host-token (0600).
     pub fn hello(&self) -> Result<()> {
         let path = token_path();
         let saved = std::fs::read_to_string(&path).map(|s| s.trim().to_string()).unwrap_or_default();
         if saved.is_empty() {
             log::warn!(
-                "no saved token at {}: GNOME will show \"Allow VR dashboard access?\" on the desktop now. \
+                "no saved token at {}: the desktop will ask \"Allow VR dashboard access?\" now. \
                  Take off the headset and click Allow (120 s timeout).",
                 path.display()
             );

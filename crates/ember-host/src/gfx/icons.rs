@@ -14,7 +14,7 @@ use ember_ui::render::{ImageData, ImageSource};
 /// Icons ember-ui draws itself (its built-in set wins for these ids).
 const BUILTIN: [&str; 23] = ["search", "apps", "chevron-left", "chevron-right", "volume", "volume-off", "microphone", "settings", "info", "keyboard", "check", "ember", "backspace", "enter", "shift", "caps", "tab", "arrow-left", "arrow-right", "arrow-up", "arrow-down", "close", "minimize"];
 const SIZES: [&str; 11] = ["scalable", "512x512", "256x256", "192x192", "128x128", "96x96", "72x72", "64x64", "48x48", "32x32", "symbolic"];
-const THEMES: [&str; 3] = ["hicolor", "Adwaita", "AdwaitaLegacy"];
+const THEMES: [&str; 4] = ["hicolor", "Adwaita", "AdwaitaLegacy", "breeze"];
 
 #[derive(Default)]
 struct Inner {
@@ -106,6 +106,13 @@ pub fn find_icon(name: &str, symbolic: bool) -> Option<PathBuf> {
                     if p.is_file() {
                         return Some(p);
                     }
+                }
+            }
+            // Breeze sorts by kind first.
+            for size in ["64", "48", "32"] {
+                let p = root.join(theme).join("apps").join(size).join(format!("{name}.svg"));
+                if p.is_file() {
+                    return Some(p);
                 }
             }
         }
