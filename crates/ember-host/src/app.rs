@@ -1878,11 +1878,8 @@ fn run_inner(
                     (None, _) => "Not typed: the laser was not on a window".into(),
                     (_, None) => "Not typed: no GNOME bridge in this mode".into(),
                 },
-                (Mode::Dictate, Target::Panel { module, panel, x, y }) => {
-                    let body = serde_json::json!({ "panel": panel, "x": x, "y": y, "text": text }).to_string();
-                    modules.push_event(ember_proto::ModuleId(module), Event::BusSignal { name: "DictationText".into(), body });
-                    format!("Sent to {}", job.label)
-                }
+                // No module panel takes text.
+                (Mode::Dictate, Target::Panel { .. }) => "Not typed: the laser was not on a window".into(),
                 (Mode::Dictate, Target::Nothing) => "Not typed: the laser pointed at nothing".into(),
             };
             log::info!("[voice] {:?}: {text:?} -> {note}", job.mode);

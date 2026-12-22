@@ -59,7 +59,7 @@ pub fn no_model_notice(model: &std::path::Path) -> Notice {
 pub enum Target {
     /// A desktop window, at dashboard-monitor logical px.
     Window { x: f64, y: f64 },
-    /// A module panel (a Ember text field later).
+    /// A module panel (takes no dictated text).
     Panel { module: u32, panel: u32, x: f32, y: f32 },
     Nothing,
 }
