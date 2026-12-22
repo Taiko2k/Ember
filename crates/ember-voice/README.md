@@ -44,14 +44,14 @@ Events: `Ready{load_ms}` (model loaded), `Recording{level}` (0..1, log-scaled RM
   AMD only, ~10x faster than Vulkan), `vulkan` (any GPU with a Vulkan driver; needs `cmake`, `clang`,
   Vulkan headers, `glslc`), or neither = CPU-only (`--no-default-features`). `ember_voice::BACKEND` names the
   compiled-in one and is logged when the worker starts. NVIDIA CUDA is not supported (use `vulkan`).
-  HIP: `PATH=/opt/rocm/bin:$PATH AMDGPU_TARGETS=gfx1100 cargo build --release -p ember-voice`
+  HIP: `PATH=/opt/rocm/bin:$PATH cargo build --release -p ember-voice` (for the GPUs in this machine; `AMDGPU_TARGETS=gfx1100` picks one)
   (needs hipcc, hipblas, rocblas; HIP_PATH defaults to /opt/rocm). Runtime links libhipblas/librocblas/libamdhip64 from /opt/rocm/lib.
   Vulkan: `cargo build --release -p ember-voice --no-default-features --features vulkan`. In the host these are
   the `voice-hip` / `voice-vulkan` features; `tools/build-host.sh` picks one.
 - Runtime fallback: if the model fails to initialise with `Device::Gpu`, the worker logs it, retries with
   `Device::Cpu` and emits `VoiceEvent::Notice("Speech runs on the CPU (GPU backend unavailable): slower")`
   (not an `Error`). The host shows it once with the next dictation.
-- AVX2/FMA: whisper-rs-sys passes `-march=x86-64`; the workspace `.cargo/config.toml` `[env]` sets `GGML_AVX/AVX2/FMA/F16C/BMI2=ON` for all builds.
+- AVX2/FMA: whisper-rs-sys passes `-march=x86-64`; the workspace `.cargo/config.toml` `[env]` sets `GGML_NATIVE=ON`, so builds use what the building machine's CPU supports.
 - whisper-rs 0.16 bug worked around: `set_abort_callback_safe` casts the user pointer to the wrong type
   (segfault); we pass `F = Box<dyn FnMut() -> bool>` (leaks one tiny box per pass).
 - Debug: `EMBER_VOICE_DUMP=file.wav` saves the raw capture; `EMBER_VOICE_NO_FA=1` disables flash attention (Whisper logs are not routed).

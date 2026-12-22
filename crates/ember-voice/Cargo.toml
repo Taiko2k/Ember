@@ -10,7 +10,7 @@ default = ["hip"]
 # with a Vulkan driver. Enable at most one of `hip` / `vulkan`; neither = CPU-only.
 vulkan = ["whisper-rs/vulkan"]
 # Build whisper.cpp with HIP/hipBLAS (ROCm). Build with --no-default-features --features hip.
-# Env: AMDGPU_TARGETS=gfx1100, HIP_PATH=/opt/rocm (default).
+# Env: AMDGPU_TARGETS (default: the GPUs in this machine), HIP_PATH=/opt/rocm (default).
 hip = ["whisper-rs/hipblas"]
 
 [dependencies]
