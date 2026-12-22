@@ -1,6 +1,6 @@
 # ![Ember XR](data/branding/ember-xr-readme.png)
 
-Ember is a VR dashboard overlay.
+Ember is a VR dashboard overlay. (Think [WayVR](https://github.com/wayvr-org/wayvr) but its different.)
 
 It works on Linux (GNOME or KDE Plasma) with Monado (OpenXR) or SteamVR (OpenVR).
 
