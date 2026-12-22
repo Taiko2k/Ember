@@ -25,7 +25,7 @@ This project is a vibe-coded research concept. It has undergone little testing a
 - [Monado](https://monado.freedesktop.org/) (for example through Envision) or SteamVR
 - Rust with the WASM target: `rustup target add wasm32-unknown-unknown`
 - For voice (optional): ROCm on AMD, or otherwise `cmake`, `clang`, `glslc` and the Vulkan headers
-- A GPU with lots of VRAM
+- A GPU with lots of VRAM (Suggested)
 
 ## Build
 
