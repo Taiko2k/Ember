@@ -1,8 +1,9 @@
 //! The in-VR agent (PLAN "Priority track", 12.4): a headless coding agent as a child process in
 //! the Ember repo, one conversation kept across requests (the process stays alive; after a
-//! crash it is restarted and the conversation resumed). Two backends map onto the same
-//! [`Ev`] events: Codex (`codex app-server`, default, `codex.rs`) and Claude Code (stream-json,
-//! `parse.rs`). The text below describes the Claude protocol; for Codex see `codex.rs`
+//! crash it is restarted and the conversation resumed). The backends map onto the same
+//! [`Ev`] events: Codex (`codex app-server`, default, `codex.rs`), Claude Code (stream-json,
+//! `parse.rs`), and Gemini CLI and Qwen Code (Agent Client Protocol, `acp.rs`). The user picks
+//! one on the settings page. The text below describes the Claude protocol; for Codex see `codex.rs`
 //! (stop = `turn/interrupt`, approvals = `item/*/requestApproval`).
 //!
 //! - Request: [`Agent::send`] writes one stream-json user message (transcript + compact context).
@@ -13,6 +14,7 @@
 //! - Permissions: `--permission-mode acceptEdits` plus an allow list; anything else arrives as a
 //!   `can_use_tool` control request and becomes an approval bubble ([`Agent::answer`]).
 
+pub mod acp;
 pub mod codex;
 pub mod event;
 pub mod parse;
@@ -65,10 +67,22 @@ pub struct Bubble {
     pub request_id: Option<String>,
 }
 
+/// A JSON-RPC backend's protocol, without I/O: every call returns the lines to write to the child.
+pub trait Rpc {
+    /// A fresh process: the handshake. An earlier conversation is resumed.
+    fn connect(&mut self, instructions: String) -> Vec<String>;
+    fn send_user(&mut self, text: &str) -> Vec<String>;
+    fn interrupt(&mut self) -> Vec<String>;
+    fn answer(&mut self, request_id: &str, allow: bool) -> Vec<String>;
+    /// One line from the child: the events for the host, and lines to write back.
+    fn on_line(&mut self, line: &str) -> (Vec<Ev>, Vec<String>);
+}
+
 pub struct Agent {
     cfg: AgentCfg,
     proc: Option<proc::Proc>,
-    codex: codex::Session,
+    /// `None`: the Claude format (also what the fake agent replays).
+    rpc: Option<Box<dyn Rpc>>,
     session_id: Option<String>,
     pub bubbles: VecDeque<Bubble>,
     pub state: AgentState,
@@ -110,6 +124,8 @@ pub fn stopped_notice(backend: Backend, stderr: &[String], error: Option<&str>) 
     let login = match backend {
         Backend::Codex => "Run `codex login` in a terminal, then ask again.",
         Backend::Claude => "Run `claude` in a terminal and log in, then ask again.",
+        Backend::Gemini => "Run `gemini` in a terminal and sign in, then ask again.",
+        Backend::Qwen => "Run `qwen` in a terminal and sign in, then ask again.",
     };
     let line = useful_line(stderr).or(error.filter(|e| !e.trim().is_empty()));
     let body = match line {
@@ -129,15 +145,20 @@ pub struct Poll {
 
 impl Agent {
     pub fn new(cfg: AgentCfg) -> Self {
-        let codex = codex::Session::new(codex::CodexCfg {
-            model: cfg.model.clone().unwrap_or_else(|| codex::DEFAULT_MODEL.into()),
-            effort: cfg.effort.clone().unwrap_or_else(|| codex::DEFAULT_EFFORT.into()),
-            cwd: cfg.cwd.clone(),
-            instructions: String::new(),
-        });
+        let rpc: Option<Box<dyn Rpc>> = match cfg.backend {
+            _ if cfg.fake.is_some() => None,
+            Backend::Claude => None,
+            Backend::Codex => Some(Box::new(codex::Session::new(codex::CodexCfg {
+                model: cfg.model.clone().unwrap_or_else(|| codex::DEFAULT_MODEL.into()),
+                effort: cfg.effort.clone().unwrap_or_else(|| codex::DEFAULT_EFFORT.into()),
+                cwd: cfg.cwd.clone(),
+                instructions: String::new(),
+            }))),
+            Backend::Gemini | Backend::Qwen => Some(Box::new(acp::Session::new(cfg.backend.label(), cfg.cwd.clone()))),
+        };
         Self {
             cfg,
-            codex,
+            rpc,
             proc: None,
             session_id: None,
             bubbles: VecDeque::new(),
@@ -182,11 +203,6 @@ impl Agent {
         }
     }
 
-    /// The Codex app-server is in use (the fake agent replays the Claude format).
-    fn is_codex(&self) -> bool {
-        self.cfg.backend == Backend::Codex && self.cfg.fake.is_none()
-    }
-
     fn write(&self, lines: Vec<String>) {
         if let Some(p) = &self.proc {
             for l in lines {
@@ -201,10 +217,9 @@ impl Agent {
         }
         self.proc = None;
         self.proc = Some(proc::spawn(&self.cfg, self.session_id.clone().as_deref())?);
-        if self.is_codex() {
+        if let Some(rpc) = &mut self.rpc {
             // SYSTEM.md is read at every (re)start, so edits apply without a rebuild.
-            self.codex.set_instructions(proc::system_prompt(&self.cfg.cwd));
-            let l = self.codex.connect();
+            let l = rpc.connect(proc::system_prompt(&self.cfg.cwd));
             self.write(l);
         }
         Ok(())
@@ -216,8 +231,8 @@ impl Agent {
         let content = format!("[Voice request from inside the headset]\n{transcript}\n\n[Context when the button was pressed (names only)]\n{context}");
         match self.ensure_proc() {
             Ok(()) => {
-                if self.is_codex() {
-                    let l = self.codex.send_user(&content);
+                if let Some(rpc) = &mut self.rpc {
+                    let l = rpc.send_user(&content);
                     self.write(l);
                 } else {
                     let line = json!({ "type": "user", "message": { "role": "user", "content": content } }).to_string();
@@ -240,8 +255,8 @@ impl Agent {
         if !self.busy {
             return;
         }
-        if self.is_codex() {
-            let l = self.codex.interrupt();
+        if let Some(rpc) = &mut self.rpc {
+            let l = rpc.interrupt();
             self.write(l);
         } else if let Some(p) = &self.proc {
             let _ = p.tx.send(json!({ "type": "control_request", "request_id": format!("stop_{}", self.next_id), "request": { "subtype": "interrupt" } }).to_string());
@@ -259,8 +274,8 @@ impl Agent {
         let Some(b) = self.bubbles.iter_mut().find(|b| b.request_id.as_deref() == Some(request_id) && b.resolved.is_none()) else { return };
         b.resolved = Some(allow);
         self.rev += 1;
-        if self.is_codex() {
-            let l = self.codex.answer(request_id, allow);
+        if let Some(rpc) = &mut self.rpc {
+            let l = rpc.answer(request_id, allow);
             self.write(l);
             if !self.pending_approval() && self.busy {
                 self.set_state(AgentState::Working);
@@ -295,8 +310,8 @@ impl Agent {
             }
         }
         for l in lines {
-            let evs = if self.is_codex() {
-                let (evs, reply) = self.codex.on_line(&l);
+            let evs = if let Some(rpc) = &mut self.rpc {
+                let (evs, reply) = rpc.on_line(&l);
                 self.write(reply);
                 evs
             } else {

@@ -13,6 +13,7 @@ use std::path::PathBuf;
 
 use serde_json::{Value, json};
 
+use super::Rpc;
 use super::event::{Ev, clip, summarize_thinking};
 
 pub const DEFAULT_MODEL: &str = "gpt-6.2-sol";
@@ -346,6 +347,29 @@ impl Session {
             }
             _ => {}
         }
+    }
+}
+
+impl Rpc for Session {
+    fn connect(&mut self, instructions: String) -> Vec<String> {
+        self.set_instructions(instructions);
+        Session::connect(self)
+    }
+
+    fn send_user(&mut self, text: &str) -> Vec<String> {
+        Session::send_user(self, text)
+    }
+
+    fn interrupt(&mut self) -> Vec<String> {
+        Session::interrupt(self)
+    }
+
+    fn answer(&mut self, request_id: &str, allow: bool) -> Vec<String> {
+        Session::answer(self, request_id, allow)
+    }
+
+    fn on_line(&mut self, line: &str) -> (Vec<Ev>, Vec<String>) {
+        Session::on_line(self, line)
     }
 }
 

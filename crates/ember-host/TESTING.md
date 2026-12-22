@@ -112,6 +112,9 @@ Real run: `tools/ember-host-run.sh` (add `--fake-agent` to avoid spending usage 
 - [ ] **Release off a window.** Start dictating on a window, then point at the empty sky: the panel keeps showing the
       starting window and the text is typed there on release. Pointing at another window instead types into that one.
 - [ ] **Dictate into nothing.** Point at the empty sky for the whole dictation: after release the widget says "Not typed: the laser pointed at nothing".
+- [ ] **Switch agents.** Settings, Agent card: pick another agent. The bubbles clear and the next request starts that
+      program (`[agent] started ...`). The choice is still there after a restart. Ask each one to run a command: it must
+      show Allow / Deny first.
 - [ ] **Agent.** Double-tap B and hold on the second press: widget says `Listening to you -> Agent`, the orb turns
       cyan and ripples with your voice. Release: your words appear as a bubble (right, warm tint), the orb goes thinking
       (lavender), working (teal pulse per tool call, tool chips appear), amber when an approval bubble shows, a pale

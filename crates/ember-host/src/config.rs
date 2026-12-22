@@ -41,12 +41,12 @@ ember-host [options]
   --no-agent             no in-VR agent this session (voice dictation only); else settings.toml decides
   --fake-agent           replay testdata/fake-agent.jsonl instead of running an agent (no usage)
   --agent-script FILE    with --fake-agent: another recorded stream
-  --agent codex|claude   the agent backend (default codex: `codex app-server`, ChatGPT login)
+  --agent NAME           codex (ChatGPT login), claude, gemini or qwen, for this session (default: settings.toml, else codex)
   --codex PATH           the `codex` binary (default: PATH)
   --agent-effort E       Codex reasoning effort (default medium)
   --claude PATH          the `claude` binary (default: PATH, else the newest ~/.config/Claude/claude-code/*/*/claude)
   --agent-allow LIST     claude only: tools allowed without asking (default: read/search, cargo, read-only git, emberctl)
-  --agent-model M        (codex default gpt-6.2-sol)
+  --agent-model M        for the agent selected at start (codex default gpt-6.2-sol)
   --agent-cwd DIR        (default cwd: the Ember repo)
   --no-orb  --orb-dir DIR   the orb (default: crates/ember-orb, whose theme and shaders are watched)
   --no-haptics  --no-hover-haptics  --haptic-hover S,MS  --haptic-click S,MS  --haptic-scale X
@@ -55,7 +55,7 @@ ember-host [options]
   --no-hover-sound  --no-click-sound  --no-key-sounds
   --no-keyboard-auto     show the dashboard keyboard only when opened by hand
   --sound-hover G  --sound-click G  --sound-key G   per-sound gain (1, range 0..2)
-                         (--no-agent, --no-sounds/--sounds, --no-key-sounds and --no-hover-haptics
+                         (--no-agent, --agent, --no-sounds/--sounds, --no-key-sounds and --no-hover-haptics
                          override $XDG_CONFIG_HOME/ember/settings.toml for the session)
   --fake-aim             self-test: fixed right-hand ray towards the dashboard
   --aim-at TARGET        with --fake-aim: aim at `dock:X,Y` (dock panel px) or `win:N,X,Y`
@@ -104,7 +104,6 @@ pub struct Args {
     pub agent_script: PathBuf,
     pub claude: Option<PathBuf>,
     pub codex: Option<PathBuf>,
-    pub agent_backend: crate::agent::Backend,
     pub agent_effort: Option<String>,
     pub agent_allow: String,
     pub agent_model: Option<String>,
@@ -196,7 +195,6 @@ pub fn parse() -> Result<Args> {
         agent_script: PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/fake-agent.jsonl")),
         claude: None,
         codex: None,
-        agent_backend: crate::agent::Backend::Codex,
         agent_effort: None,
         agent_allow: crate::agent::proc::DEFAULT_ALLOWED.into(),
         agent_model: None,
@@ -279,7 +277,7 @@ pub fn parse() -> Result<Args> {
             }
             "--fake-agent" => a.fake_agent = true,
             "--agent-script" => a.agent_script = val("FILE")?.into(),
-            "--agent" => a.agent_backend = val("codex|claude")?.parse().map_err(anyhow::Error::msg)?,
+            "--agent" => a.overrides.agent_backend = Some(val("codex|claude|gemini|qwen")?.parse().map_err(anyhow::Error::msg)?),
             "--codex" => a.codex = Some(val("PATH")?.into()),
             "--agent-effort" => a.agent_effort = Some(val("E")?),
             "--claude" => a.claude = Some(val("PATH")?.into()),

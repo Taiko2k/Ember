@@ -1,4 +1,4 @@
-//! The agent's process: real (`codex app-server` JSON-RPC, or `claude -p` with stream-json) or fake (replays
+//! The agent's process: real (`codex app-server` or `gemini` / `qwen --acp` JSON-RPC, or `claude -p` with stream-json) or fake (replays
 //! `testdata/fake-agent.jsonl`). Both look the same to the caller: lines in, lines out.
 //! Nothing here blocks the frame thread: a reader thread and a writer thread own the pipes.
 
@@ -13,20 +13,51 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Backend {
+    #[default]
     Codex,
     Claude,
+    Gemini,
+    Qwen,
+}
+
+impl Backend {
+    pub const ALL: [Backend; 4] = [Backend::Codex, Backend::Claude, Backend::Gemini, Backend::Qwen];
+
+    /// The name in settings.toml and on the command line, and of its binary.
+    pub fn id(self) -> &'static str {
+        match self {
+            Backend::Codex => "codex",
+            Backend::Claude => "claude",
+            Backend::Gemini => "gemini",
+            Backend::Qwen => "qwen",
+        }
+    }
+
+    /// The name on the settings page.
+    pub fn label(self) -> &'static str {
+        match self {
+            Backend::Codex => "Codex",
+            Backend::Claude => "Claude",
+            Backend::Gemini => "Gemini",
+            Backend::Qwen => "Qwen",
+        }
+    }
+
+    pub fn find(self) -> Option<PathBuf> {
+        match self {
+            Backend::Claude => find_binary(),
+            b => find_in_path(b.id()),
+        }
+    }
 }
 
 impl std::str::FromStr for Backend {
     type Err = String;
     fn from_str(s: &str) -> Result<Self, String> {
-        match s {
-            "codex" => Ok(Backend::Codex),
-            "claude" => Ok(Backend::Claude),
-            o => Err(format!("unknown agent backend {o:?} (codex or claude)")),
-        }
+        Backend::ALL.into_iter().find(|b| b.id() == s).ok_or_else(|| format!("unknown agent backend {s:?} (codex, claude, gemini or qwen)"))
     }
 }
 
@@ -37,7 +68,7 @@ pub struct AgentCfg {
     pub effort: Option<String>,
     /// Replay this recorded stream (Claude Code format, whatever the backend) instead of running an agent (`--fake-agent [FILE]`).
     pub fake: Option<PathBuf>,
-    /// The `codex` or `claude` binary (default: PATH).
+    /// The agent's binary (default: PATH).
     pub binary: Option<PathBuf>,
     /// The Ember repo: the agent's working directory.
     pub cwd: PathBuf,
@@ -140,6 +171,16 @@ pub fn args(cfg: &AgentCfg, resume: Option<&str>) -> Vec<String> {
     a
 }
 
+/// The command line of an Agent Client Protocol agent: file edits are allowed (like the other
+/// backends), commands ask, whatever the user's own default mode is.
+fn acp_args(cfg: &AgentCfg, edits: &str) -> Vec<String> {
+    let mut a: Vec<String> = ["--acp", "--approval-mode", edits].map(String::from).to_vec();
+    if let Some(m) = &cfg.model {
+        a.extend(["--model".into(), m.clone()]);
+    }
+    a
+}
+
 pub fn spawn(cfg: &AgentCfg, resume: Option<&str>) -> Result<Proc> {
     let (in_tx, in_rx) = mpsc::channel::<String>();
     let (out_tx, out_rx) = mpsc::channel::<String>();
@@ -156,6 +197,8 @@ pub fn spawn(cfg: &AgentCfg, resume: Option<&str>) -> Result<Proc> {
     let (bin, argv) = match cfg.backend {
         Backend::Claude => (cfg.binary.clone().or_else(find_binary).context("no `claude` binary (not on PATH, nothing under ~/.config/Claude/claude-code)")?, args(cfg, resume)),
         Backend::Codex => (cfg.binary.clone().or_else(|| find_in_path("codex")).context("no `codex` binary on PATH")?, vec!["app-server".to_string()]),
+        Backend::Gemini => (cfg.binary.clone().or_else(|| find_in_path("gemini")).context("no `gemini` binary on PATH")?, acp_args(cfg, "auto_edit")),
+        Backend::Qwen => (cfg.binary.clone().or_else(|| find_in_path("qwen")).context("no `qwen` binary on PATH")?, acp_args(cfg, "auto-edit")),
     };
     let mut child = Command::new(&bin)
         .args(argv)

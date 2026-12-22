@@ -53,6 +53,28 @@ impl Default for Values {
     }
 }
 
+/// An agent the user can pick (also from the `Settings` signal).
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct AgentChoice {
+    pub id: String,
+    pub name: String,
+    pub installed: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct Agents {
+    pub agent_backend: String,
+    pub agents: Vec<AgentChoice>,
+}
+
+impl Agents {
+    /// Codex and Claude always, the others when they are installed (or chosen).
+    fn offered(&self) -> impl Iterator<Item = &AgentChoice> {
+        self.agents.iter().filter(|a| a.installed || a.id == self.agent_backend || matches!(a.id.as_str(), "codex" | "claude"))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {
     Agent,
@@ -131,6 +153,8 @@ pub struct Page {
     pub values: Values,
     switches: Vec<(Id, Field)>,
     skies: Vec<(Id, bool)>,
+    agents: Agents,
+    agent_buttons: Vec<(Id, String)>,
     over_game: bool,
     /// The App UI scale slider: the desktop's selectable scales, the current one's
     /// index, and the slider and its readout. The scale is applied when the slider is let go.
@@ -159,6 +183,8 @@ impl Page {
             values: Values::default(),
             switches: Vec::new(),
             skies: Vec::new(),
+            agents: Agents::default(),
+            agent_buttons: Vec::new(),
             over_game: false,
             ui_scales: Vec::new(),
             ui_index: 0,
@@ -205,6 +231,7 @@ impl Page {
         if changed {
             self.switches.clear();
             self.skies.clear();
+            self.agent_buttons.clear();
             self.ui_slider = None;
             self.ui_readout = None;
             self.rebuild = true;
@@ -218,6 +245,13 @@ impl Page {
         self.values = v;
         for (id, f) in &self.switches {
             self.ui.set_switch(*id, f.get(&v));
+        }
+    }
+
+    pub fn set_agents(&mut self, a: Agents) {
+        if self.agents != a {
+            self.agents = a;
+            self.rebuild = true;
         }
     }
 
@@ -258,7 +292,7 @@ impl Page {
     }
 
     fn interactive(&self, id: Id) -> bool {
-        self.switches.iter().any(|(i, _)| *i == id) || self.skies.iter().any(|(i, _)| *i == id)
+        self.switches.iter().any(|(i, _)| *i == id) || self.skies.iter().any(|(i, _)| *i == id) || self.agent_buttons.iter().any(|(i, _)| *i == id)
     }
 
     pub fn pointer(&mut self, hand: Hand, x: f32, y: f32, kind: PointerKind, out: &mut Output) {
@@ -336,6 +370,17 @@ impl Page {
                         });
                         self.feedback(out, hand, true);
                     }
+                    if let Some((_, agent)) = self.agent_buttons.iter().find(|(i, _)| *i == id)
+                        && *agent != self.agents.agent_backend
+                    {
+                        self.agents.agent_backend = agent.clone();
+                        self.rebuild = true;
+                        out.commands.push(Command {
+                            id: CommandId(0),
+                            kind: CommandKind::SetSetting { key: KEY.into(), value_json: serde_json::json!({ "agent_backend": agent }).to_string() },
+                        });
+                        self.feedback(out, hand, true);
+                    }
                 }
                 _ => {}
             }
@@ -363,7 +408,9 @@ impl Page {
             let text = ui.add(row, Div::new().col().w(0.0).grow(1.0).gap(2.0));
             ui.label(text, f.title(), "card_row");
             let help = ui.text_style("card_help");
-            ui.label_styled(text, f.help(), help, 0.0, true);
+            let missing = self.agents.offered().find(|a| *f == Field::Agent && a.id == self.agents.agent_backend && !a.installed);
+            let line = missing.map_or(f.help().to_string(), |a| format!("The `{}` program is not installed.", a.id));
+            ui.label_styled(text, &line, help, 0.0, true);
             let switch = ui.switch(row, f.get(&self.values));
             self.switches.push((switch, *f));
         }
@@ -404,10 +451,33 @@ impl Page {
         self.skies.push((frame, afterglow));
     }
 
+    /// Who answers: one row of buttons, the chosen one filled.
+    fn agent_choices(&mut self, card: Id) {
+        let ui = &mut self.ui;
+        let row = ui.add(card, Div::new().row().w_pct(1.0).gap(ui.dim("space.xs")));
+        for a in self.agents.offered() {
+            let button = Div::new().w(0.0).grow(1.0).h(40.0).center().radius(ui.dim("radius.md")).press(ui.fill("press_fill")).lift(LIFT);
+            let button = if a.id == self.agents.agent_backend {
+                button.fill(ui.fill("selected_fill")).border(2.0, ui.color("selected_border"))
+            } else {
+                button.border(1.0, ui.color("card_rule"))
+            };
+            let id = ui.add(row, button);
+            // Four names share the card's width: the help text's size.
+            let mut name = ui.text_style("card_help");
+            if a.installed {
+                name.color = ui.color("text");
+            }
+            ui.label_styled(id, &a.name, name, 0.0, false);
+            self.agent_buttons.push((id, a.id.clone()));
+        }
+    }
+
     fn build(&mut self) {
         self.ui.clear();
         self.switches.clear();
         self.skies.clear();
+        self.agent_buttons.clear();
         self.ui_slider = None;
         self.ui_readout = None;
         self.rebuild = false;
@@ -424,6 +494,7 @@ impl Page {
         self.switch_rows(feedback, &FEEDBACK);
         let agent = Self::card(&mut self.ui, first, "Agent", smoke);
         self.switch_rows(agent, &[Field::Agent]);
+        self.agent_choices(agent);
 
         let sky = Self::card(&mut self.ui, second, "Sky", smoke);
         if !self.values.afterglow_unavailable {
@@ -509,6 +580,14 @@ impl Page {
     }
 
     #[cfg(test)]
+    fn agent_center(&mut self, agent: &str) -> Option<(f32, f32)> {
+        self.ui.layout();
+        let id = self.agent_buttons.iter().find(|(_, a)| a == agent)?.0;
+        let r = self.ui.rect(id);
+        Some((r.x + r.w * 0.5, r.y + r.h * 0.5))
+    }
+
+    #[cfg(test)]
     fn sky_center(&mut self, afterglow: bool) -> Option<(f32, f32)> {
         self.ui.layout();
         let id = self.skies.iter().find(|(_, a)| *a == afterglow)?.0;
@@ -540,6 +619,7 @@ impl Panels {
             Event::BusSignal { name, body } if name == SIGNAL => match serde_json::from_str::<Values>(body) {
                 Ok(v) => {
                     self.page.set_values(v);
+                    self.page.set_agents(serde_json::from_str(body).unwrap_or_default());
                     HOVER_HAPTICS.store(v.hover_haptics, std::sync::atomic::Ordering::Relaxed);
                 }
                 Err(e) => ember_proto::guest::log_string(ember_proto::guest::LOG_WARN, format!("dashboard: bad Settings signal: {e}")),
@@ -661,6 +741,34 @@ mod tests {
         let cards = display.prims.iter().filter(|p| matches!(p, ember_ui::display::Primitive::Glass { .. })).count();
         assert_eq!(cards, 6);
         assert!(display.prims.iter().all(|p| !matches!(p, ember_ui::display::Primitive::Rect { rect, fill, .. } if rect.w > w * 0.5 && *fill != Fill::None)));
+    }
+
+    #[test]
+    fn agents_can_be_switched_and_missing_ones_are_hidden() {
+        let mut p = opened();
+        let mut out = Output::default();
+        let signal = |current: &str, all: bool| {
+            let agents: Vec<_> = [("codex", "Codex", true), ("claude", "Claude", all), ("gemini", "Gemini", all), ("qwen", "Qwen", true)]
+                .map(|(id, name, installed)| serde_json::json!({ "id": id, "name": name, "installed": installed })).into();
+            settings(&serde_json::json!({ "agent": true, "agent_backend": current, "agents": agents }).to_string())
+        };
+        p.event(&signal("codex", false), &mut out);
+        show(&mut p);
+        assert!(p.page.agent_center("claude").is_some() && p.page.agent_center("gemini").is_none());
+        for agent in ["codex", "claude", "qwen"] {
+            let xy = p.page.agent_center(agent).unwrap();
+            click(&mut p, PAGE, xy, &mut out);
+            show(&mut p);
+        }
+        assert_eq!(set_settings(&out), [r#"{"agent_backend":"claude"}"#, r#"{"agent_backend":"qwen"}"#]);
+        // The fullest card still fits beside the others.
+        for (current, all) in [("claude", false), ("codex", true)] {
+            p.event(&signal(current, all), &mut out);
+            show(&mut p);
+            p.page.ui.layout();
+            let ([w, h], frame) = (p.page.ui.panel_size(), MainFrame::default().size);
+            assert!(h / w <= frame.y / frame.x, "the board is {w} x {h} px, the window {frame} m");
+        }
     }
 
     #[test]

@@ -231,6 +231,7 @@ fn run_inner(
 
     // Persistent settings (settings.toml) with the command line's session overrides.
     let mut settings = crate::panels::settings::Store::load(crate::panels::settings::default_path(), args.overrides);
+    settings.given_agents = [(crate::agent::Backend::Codex, &args.codex), (crate::agent::Backend::Claude, &args.claude)].into_iter().filter(|(_, p)| p.is_some()).map(|(b, _)| b).collect();
     let mut env_cfg = EnvConfig::new(color_format, depth_format);
     env_cfg.prepare_afterglow = projection_layers;
     env_cfg.view_count = 2;
@@ -384,7 +385,9 @@ fn run_inner(
     let mut voice_reload = false;
     let mut host_pressed = [false; 2];
     let mut voice: Option<VoiceCtl> = make_voice(args, model_flow.size());
-    let mut agent: Option<Agent> = settings.effective().agent.then(|| make_agent(args));
+    let mut agent: Option<Agent> = settings.effective().agent.then(|| make_agent(args, settings.effective().agent_backend, true));
+    let mut agent_backend = settings.effective().agent_backend;
+    let start_backend = agent_backend;
     if agent.is_none() {
         log::info!("[agent] off (settings or --no-agent)");
     }
@@ -2144,10 +2147,13 @@ fn run_inner(
                                     mpanels.mark_all_dirty();
                                 }
                                 crate::panels::settings::apply_feedback(&new, &args.sound, &mut haptics);
-                                if new.agent != agent.is_some() {
+                                let switched = std::mem::replace(&mut agent_backend, new.agent_backend) != new.agent_backend;
+                                if new.agent != agent.is_some() || (new.agent && switched) {
                                     if new.agent {
-                                        agent = Some(make_agent(args));
-                                        log::info!("[agent] turned on in settings (starts on the first request)");
+                                        // Another agent starts its own conversation; the old process ends here.
+                                        agent = Some(make_agent(args, agent_backend, agent_backend == start_backend));
+                                        last_agent_rev = 0;
+                                        log::info!("[agent] {} selected in settings (starts on the first request)", agent_backend.label());
                                     } else {
                                         if let Some(o) = orb.as_mut() {
                                             o.end_grab();
@@ -3035,18 +3041,20 @@ fn describe_target(
 /// The agent module's view of an agent that is turned off (no bubbles, idle).
 const AGENT_OFF_JSON: &str = r#"{"state":"idle","busy":false,"pending_approval":false,"bubbles":[]}"#;
 
-/// The agent (its process starts on the first request).
-fn make_agent(args: &Args) -> Agent {
+/// The agent (its process starts on the first request). `--agent-model` is for the one selected
+/// at start (`at_start`): the others would not know the model.
+fn make_agent(args: &Args, backend: crate::agent::Backend, at_start: bool) -> Agent {
+    use crate::agent::Backend;
     let a = Agent::new(AgentCfg {
         fake: args.fake_agent.then(|| args.agent_script.clone()),
-        backend: args.agent_backend,
+        backend,
         effort: args.agent_effort.clone(),
-        binary: match args.agent_backend { crate::agent::Backend::Codex => args.codex.clone(), crate::agent::Backend::Claude => args.claude.clone() },
+        binary: match backend { Backend::Codex => args.codex.clone(), Backend::Claude => args.claude.clone(), Backend::Gemini | Backend::Qwen => None },
         cwd: args.agent_cwd.clone(),
         allowed_tools: args.agent_allow.clone(),
-        model: args.agent_model.clone(),
+        model: args.agent_model.clone().filter(|_| at_start),
     });
-    log::info!("[agent] {}", if args.fake_agent { format!("fake: replaying {}", args.agent_script.display()) } else { format!("{:?} headless on the first voice request", args.agent_backend) });
+    log::info!("[agent] {}", if args.fake_agent { format!("fake: replaying {}", args.agent_script.display()) } else { format!("{:?} headless on the first voice request", backend) });
     a
 }
 

@@ -8,6 +8,7 @@
 //!
 //! [components]
 //! agent = false         # the in-VR agent (orb, bubbles, its voice shortcut)
+//! agent_backend = "codex"  # who answers: codex (ChatGPT), claude, gemini or qwen
 //!
 //! [feedback]
 //! sounds = true         # UI sounds (hover, click, detent, keys)
@@ -26,7 +27,7 @@
 //! as version 1. A file written by a newer Ember is read (known keys only) but never
 //! overwritten. A broken file is kept as `settings.toml.broken` on the first save.
 //!
-//! Command-line flags (`--no-agent`, `--no-sounds` / `--sounds`,
+//! Command-line flags (`--no-agent`, `--agent`, `--no-sounds` / `--sounds`,
 //! `--no-key-sounds`, `--no-hover-haptics`) override the file for the session; changing a value
 //! in VR drops that key's override and saves the new value.
 //!
@@ -39,6 +40,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
+
+use crate::agent::Backend;
 
 pub const VERSION: u32 = 1;
 /// Host -> modules: the effective values (JSON).
@@ -55,6 +58,8 @@ pub struct Values {
     #[serde(default)]
     pub afterglow_unavailable: bool,
     pub agent: bool,
+    #[serde(default)]
+    pub agent_backend: Backend,
     pub sounds: bool,
     pub key_sounds: bool,
     pub hover_haptics: bool,
@@ -68,7 +73,7 @@ pub struct Values {
 
 impl Default for Values {
     fn default() -> Self {
-        Self { afterglow: default_afterglow(), afterglow_unavailable: false, agent: false, sounds: true, key_sounds: true, hover_haptics: true, block_game_input: true, screenshot_shortcut: true }
+        Self { afterglow: default_afterglow(), afterglow_unavailable: false, agent: false, agent_backend: Backend::Codex, sounds: true, key_sounds: true, hover_haptics: true, block_game_input: true, screenshot_shortcut: true }
     }
 }
 
@@ -86,6 +91,7 @@ fn default_afterglow() -> bool {
 pub struct Overrides {
     pub afterglow: Option<bool>,
     pub agent: Option<bool>,
+    pub agent_backend: Option<Backend>,
     pub sounds: Option<bool>,
     pub key_sounds: Option<bool>,
     pub hover_haptics: Option<bool>,
@@ -124,6 +130,8 @@ struct File {
 #[serde(default)]
 struct Components {
     agent: bool,
+    /// A [`Backend::id`]; unknown names count as unset.
+    agent_backend: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -137,7 +145,7 @@ struct Feedback {
 impl Default for Components {
     fn default() -> Self {
         let v = Values::default();
-        Self { agent: v.agent }
+        Self { agent: v.agent, agent_backend: v.agent_backend.id().into() }
     }
 }
 
@@ -155,6 +163,7 @@ fn parse(text: &str) -> Result<(Values, u32)> {
         afterglow: f.afterglow,
         afterglow_unavailable: false,
         agent: f.components.agent,
+        agent_backend: f.components.agent_backend.parse().unwrap_or_default(),
         sounds: f.feedback.sounds,
         key_sounds: f.feedback.key_sounds,
         hover_haptics: f.feedback.hover_haptics,
@@ -186,7 +195,7 @@ fn render(v: &Values, audio: &[Option<String>; 2], voice_size: Option<ember_voic
         ember_block_game_input: v.block_game_input,
         ember_screenshot_shortcut: v.screenshot_shortcut,
         voice_model_size: voice_size.map(|m| m.as_str().to_string()),
-        components: Components { agent: v.agent },
+        components: Components { agent: v.agent, agent_backend: v.agent_backend.id().into() },
         feedback: Feedback { sounds: v.sounds, key_sounds: v.key_sounds, hover_haptics: v.hover_haptics },
     };
     let body = toml::to_string(&f).unwrap_or_default();
@@ -239,6 +248,8 @@ pub struct Store {
     /// Chosen main speech model size (`None`: the backend's default).
     voice_size: Option<ember_voice::models::ModelSize>,
     overrides: Overrides,
+    /// Agents whose binary was given on the command line (they need not be on PATH).
+    pub given_agents: Vec<Backend>,
     afterglow_unavailable: bool,
     /// The file is from a newer Ember: never overwritten.
     read_only: bool,
@@ -251,7 +262,7 @@ pub struct Store {
 impl Store {
     /// Loads the file (missing: defaults). Problems are logged, never fatal.
     pub fn load(path: Option<PathBuf>, overrides: Overrides) -> Self {
-        let mut s = Store { path, saved: Values::default(), audio: [None, None], voice_size: None, overrides, afterglow_unavailable: false, read_only: false, broken: false, pending: false };
+        let mut s = Store { path, saved: Values::default(), audio: [None, None], voice_size: None, overrides, given_agents: Vec::new(), afterglow_unavailable: false, read_only: false, broken: false, pending: false };
         let Some(p) = s.path.clone() else {
             log::warn!("[settings] no config directory (HOME unset): settings are not saved");
             return s;
@@ -286,6 +297,7 @@ impl Store {
             afterglow: !self.afterglow_unavailable && o.afterglow.unwrap_or(s.afterglow),
             afterglow_unavailable: self.afterglow_unavailable,
             agent: o.agent.unwrap_or(s.agent),
+            agent_backend: o.agent_backend.unwrap_or(s.agent_backend),
             sounds: o.sounds.unwrap_or(s.sounds),
             key_sounds: o.key_sounds.unwrap_or(s.key_sounds),
             hover_haptics: o.hover_haptics.unwrap_or(s.hover_haptics),
@@ -302,19 +314,27 @@ impl Store {
     /// The `Settings` signal body.
     pub fn to_json(&self) -> String {
         #[derive(Serialize)]
+        struct Choice {
+            id: &'static str,
+            name: &'static str,
+            installed: bool,
+        }
+        #[derive(Serialize)]
         struct Signal {
+            agents: Vec<Choice>,
             #[serde(flatten)]
             values: Values,
             ui_sound_commands: bool,
         }
 
-        serde_json::to_string(&Signal { values: self.effective(), ui_sound_commands: true }).unwrap_or_default()
+        let agents = Backend::ALL.map(|b| Choice { id: b.id(), name: b.label(), installed: self.given_agents.contains(&b) || b.find().is_some() }).into();
+        serde_json::to_string(&Signal { agents, values: self.effective(), ui_sound_commands: true }).unwrap_or_default()
     }
 
     /// Applies a module's change (a JSON object with any of the keys) and saves.
     /// The values change even when saving fails (the error is returned for the log).
     pub fn set(&mut self, patch_json: &str) -> Result<Change> {
-        let patch: Overrides = serde_json::from_str(patch_json).context("settings change must be an object of booleans")?;
+        let patch: Overrides = serde_json::from_str(patch_json).context("not a valid settings change")?;
         if patch == Overrides::default() {
             bail!("settings change names no known key");
         }
@@ -322,15 +342,16 @@ impl Store {
             bail!("Afterglow is unavailable on this device");
         }
         let old = self.effective();
-        let set = |field: Option<bool>, saved: &mut bool, ovr: &mut Option<bool>| {
+        fn set<T>(field: Option<T>, saved: &mut T, ovr: &mut Option<T>) {
             if let Some(v) = field {
                 *saved = v;
                 *ovr = None;
             }
-        };
+        }
         let (s, o) = (&mut self.saved, &mut self.overrides);
         set(patch.afterglow, &mut s.afterglow, &mut o.afterglow);
         set(patch.agent, &mut s.agent, &mut o.agent);
+        set(patch.agent_backend, &mut s.agent_backend, &mut o.agent_backend);
         set(patch.sounds, &mut s.sounds, &mut o.sounds);
         set(patch.key_sounds, &mut s.key_sounds, &mut o.key_sounds);
         set(patch.hover_haptics, &mut s.hover_haptics, &mut o.hover_haptics);
@@ -554,6 +575,26 @@ mod tests {
         // Turning the agent on in VR drops its override.
         let c = s.set(r#"{"agent":true}"#).unwrap();
         assert!(!c.old.agent && c.new.agent && !c.new.sounds);
+    }
+
+    #[test]
+    fn the_agent_choice_is_saved_and_offered() {
+        let p = dir("backend").join("settings.toml");
+        let load = |o| Store::load(Some(p.clone()), o);
+        assert_eq!(load(Overrides::default()).effective().agent_backend, Backend::Codex);
+        // The command line wins until another agent is picked in VR.
+        let mut s = load(Overrides { agent_backend: Some(Backend::Qwen), ..Default::default() });
+        assert_eq!(s.effective().agent_backend, Backend::Qwen);
+        assert_eq!(s.set(r#"{"agent_backend":"claude"}"#).unwrap().new.agent_backend, Backend::Claude);
+        assert!(s.set(r#"{"agent_backend":"nobody"}"#).is_err());
+        assert_eq!(load(Overrides::default()).effective().agent_backend, Backend::Claude);
+        // A name from another version does not spoil the rest of the file.
+        let v = parse("version = 1\n[components]\nagent = true\nagent_backend = \"future\"\n").unwrap().0;
+        assert!(v.agent && v.agent_backend == Backend::Codex);
+        s.given_agents = vec![Backend::Gemini];
+        let j: serde_json::Value = serde_json::from_str(&s.to_json()).unwrap();
+        assert_eq!(j["agent_backend"], "claude");
+        assert_eq!((j["agents"][0]["name"].as_str(), j["agents"][2]["installed"].as_bool()), (Some("Codex"), Some(true)));
     }
 
     #[test]
