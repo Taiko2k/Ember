@@ -17,6 +17,7 @@ This project is a vibe-coded research concept. It has undergone little testing a
  - Playspace mover (tap and hold `B`)
  - Dictation support (hold `Y`)
  - Audio device patchbay with auto switching
+ - Speed dial your AI agent for help
 
 ## Requirements
 
