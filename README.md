@@ -1,10 +1,10 @@
 # ![Ember XR](data/branding/ember-xr-readme.png)
 
-Ember is a VR dashboard overlay.
+Ember is a VR dashboard overlay. (Think [WayVR](https://github.com/wayvr-org/wayvr) but its different.)
 
 It works on Linux (GNOME or KDE Plasma) with Monado (OpenXR) or SteamVR (OpenVR).
 
-Windows can be placed from your desktop into the VR environment and moved independently. This is achieved using a GNOME extension, or a small bridge program on KDE Plasma.
+Windows can be placed from your desktop into the VR environment and moved independently. This is achieved using a bridge extension to your desktop.
 
 This project is a vibe-coded research concept. It has undergone little testing and may blow up your computer. If you do decide to run this, tell me how it went :)
 
@@ -17,13 +17,15 @@ This project is a vibe-coded research concept. It has undergone little testing a
  - Playspace mover (tap and hold `B`)
  - Dictation support (hold `Y`)
  - Audio device patchbay with auto switching
+ - Speed dial your AI agent for help
 
 ## Requirements
 
-- GNOME Shell 49–51, or KDE Plasma 6.8 or newer on Wayland (new, and so far only tested without a headset)
-- [Monado](https://monado.freedesktop.org/) (for example through Envision)
+- GNOME Shell 49–51, or KDE Plasma 6.8 or newer
+- [Monado](https://monado.freedesktop.org/) (for example through Envision) or SteamVR
 - Rust with the WASM target: `rustup target add wasm32-unknown-unknown`
 - For voice (optional): ROCm on AMD, or otherwise `cmake`, `clang`, `glslc` and the Vulkan headers
+- A GPU with lots of VRAM (Suggested)
 
 ## Build
 
