@@ -160,13 +160,15 @@ mod tests {
                 for x in source["inputs"].as_object().unwrap().values() {
                     let output = x["output"].as_str().unwrap();
                     if output == "/actions/ember/in/toggle" {
-                        let input = match v["controller_type"].as_str().unwrap() {
-                            "knuckles" => "joystick",
-                            "vive_controller" => "application_menu",
-                            "oculus_touch" | "holographic_controller" | "generic" => "menu",
+                        let (hand, input) = match v["controller_type"].as_str().unwrap() {
+                            "knuckles" => ("right", "joystick"),
+                            "vive_controller" => ("left", "application_menu"),
+                            "oculus_touch" | "holographic_controller" | "generic" => {
+                                ("left", "menu")
+                            }
                             _ => panic!("unexpected controller"),
                         };
-                        assert_eq!(source["path"], format!("/user/hand/left/input/{input}"));
+                        assert_eq!(source["path"], format!("/user/hand/{hand}/input/{input}"));
                     }
                     outputs.push(output);
                 }

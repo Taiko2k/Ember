@@ -171,7 +171,7 @@ crates/ember-host/openvr/actions.json, bindings_*.json   (the vrmanifest is gene
 Original JSON written from Valve's SteamVR Input docs, in `crates/ember-host/openvr/`:
 - `actions.json`: action set `/actions/ember`; actions mirroring the OpenXR `Kind`s: `aim` (pose), `trigger` (vector1), `select` (boolean, A/X), `back` (boolean, B/Y), `abutton` (boolean), `grip` (vector1), `stick` (vector2), `toggle` (boolean), `haptic` (vibration); `default_bindings` for `knuckles`, `oculus_touch`, `vive_controller`, `holographic_controller`, `generic`; `localization` en_US.
 - `bindings_<controller>.json`: aim → `/user/hand/*/pose/tip`; the rest → same physical inputs as `input/actions.rs` `PROFILES`.
-- Toggle default binding (the system button belongs to the SteamVR dashboard): Index left thumbstick click; Touch left menu; Vive left application_menu; WMR left menu. Users can rebind in SteamVR's binding UI.
+- Toggle default binding (the system button belongs to the SteamVR dashboard): Index right thumbstick click; Touch left menu; Vive left application_menu; WMR left menu. Users can rebind in SteamVR's binding UI.
 - `ember.vrmanifest` generated at runtime (`binary_path_linux` must be absolute, from `std::env::current_exe()`): `app_key "org.ember.host"`, `launch_type "binary"`, `is_dashboard_overlay true`, `action_manifest_path` → the written `actions.json`, `strings.en_us.name "Ember"`.
 - Written with `include_str!` to `$XDG_DATA_HOME/ember/openvr/` at startup only when content differs (temp file in the same dir + rename).
 - Never call `AddApplicationManifest(.., false)`, `SetApplicationAutoLaunch` or other persistent SteamVR config changes by default.

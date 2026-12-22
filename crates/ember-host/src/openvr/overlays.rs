@@ -19,7 +19,7 @@ use std::{
 
 pub const BASE_PANELS: u32 = 100;
 // Leave four pointer overlays, two dashboard handles and two spare slots.
-const LIMIT: usize = ember_openvr_sys::k_unMaxOverlayCount as usize - 8;
+pub const LIMIT: usize = ember_openvr_sys::k_unMaxOverlayCount as usize - 8;
 const TTL: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -27,6 +27,8 @@ pub enum Key {
     Panel(u64, usize),
     Beam(usize),
     Ring(usize),
+    /// Slot outline, piece.
+    Border(usize, usize),
 }
 
 impl Key {
@@ -36,6 +38,7 @@ impl Key {
             Self::Panel(id, n) => format!("p{id:x}.{n}"),
             Self::Beam(h) => format!("beam{h}"),
             Self::Ring(h) => format!("ring{h}"),
+            Self::Border(s, n) => format!("border{s}.{n}"),
         };
         format!("org.ember.host.{id}")
     }
@@ -408,6 +411,7 @@ mod tests {
         let mut far = make()?;
         let mut transfers = super::super::transfer::Transfers::new(&vk)?;
         let _lasers = super::super::lasers::Lasers::new(&vk, &mut transfers)?;
+        let _borders = super::super::borders::Borders::new(&vk, &mut transfers)?;
         let mut pool = Pool::default();
         for round in 0..2 {
             let mut writes = vec![];

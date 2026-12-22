@@ -30,12 +30,12 @@ The system button stays with SteamVR. Rebind **Toggle Ember** in SteamVR Input
 if the default is unsuitable. A short press toggles Ember. Holding for 0.8 seconds
 takes a screenshot when the shortcut is enabled and Ember is visible.
 
-| Controller | Left-hand toggle |
+| Controller | Toggle |
 | --- | --- |
-| Index | Thumbstick click |
-| Touch | Menu |
-| Vive wand | Application menu |
-| Windows Mixed Reality | Menu |
+| Index | Right thumbstick click |
+| Touch | Left menu |
+| Vive wand | Left application menu |
+| Windows Mixed Reality | Left menu |
 
 Registration lasts for this session. Ember writes the application manifest,
 actions and default bindings under `$XDG_DATA_HOME/ember/openvr/` (default
@@ -46,9 +46,9 @@ for this to take effect. Ember leaves that setting alone.
 
 SteamVR supplies the background. Ember uses neutral glass lighting and skips its
 sky, floor, play-space movement and orb. Each panel has its own overlay.
-Lasers and rings draw over other panels. Projection-only window borders and
-button graphics are absent. Eye captures show Ember's local composition and
-exclude the game and SteamVR dashboard. See the [headset checklist](TESTING.md#steamvr-headset-checks).
+Lasers and rings draw over other panels. Slot outlines are small overlays,
+ordered by distance. Projection-only button graphics are absent. Eye captures
+show Ember's local composition and exclude the game and SteamVR dashboard. See the [headset checklist](TESTING.md#steamvr-headset-checks).
 
 ## Architecture
 

@@ -243,6 +243,7 @@ impl XrRuntime {
         views: &[xr::View; 2],
         ls: &[Layer],
         _pointers: &[super::Pointer; 2],
+        _borders: &[crate::gfx::scene::BorderDraw],
     ) -> Result<()> {
         layers::submit(&self.session, &self.space, f.time, views, ls)
     }

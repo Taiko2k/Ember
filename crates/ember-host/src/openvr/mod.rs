@@ -1,5 +1,6 @@
 //! SteamVR world overlays. All OpenVR calls, including shutdown, stay on the frame thread.
 mod api;
+mod borders;
 mod dashboard;
 mod games;
 mod input;
@@ -30,6 +31,7 @@ pub struct VrRuntime {
     dashboard: Option<dashboard::Dashboard>,
     pool: overlays::Pool,
     lasers: lasers::Lasers,
+    borders: borders::Borders,
     transfers: transfer::Transfers,
     games: Option<games::Watch>,
     input: input::Input,
@@ -57,6 +59,7 @@ impl VrRuntime {
         let vk = api.vulkan()?;
         let mut transfers = transfer::Transfers::new(&vk)?;
         let lasers = lasers::Lasers::new(&vk, &mut transfers)?;
+        let borders = borders::Borders::new(&vk, &mut transfers)?;
         let dashboard = dashboard::Dashboard::new(&api)
             .map_err(|e| log::warn!("SteamVR tab disabled: {e:#}"))
             .ok();
@@ -67,6 +70,7 @@ impl VrRuntime {
                 dashboard,
                 pool: Default::default(),
                 lasers,
+                borders,
                 transfers,
                 input,
                 focused: false,
@@ -225,6 +229,7 @@ impl VrRuntime {
         views: &[xr::View; 2],
         layers: &[Layer],
         pointers: &[crate::runtime::Pointer; 2],
+        borders: &[crate::gfx::scene::BorderDraw],
     ) -> Result<()> {
         if !f.should_render {
             return Ok(());
@@ -232,8 +237,9 @@ impl VrRuntime {
         let hidden = layers.is_empty();
         let mut items = overlays::panels(layers);
         if !hidden {
-            self.lasers
-                .append(&mut items, pointers, crate::xr::layers::eye_midpoint(views));
+            let eye = crate::xr::layers::eye_midpoint(views);
+            self.borders.insert(&mut items, borders, eye);
+            self.lasers.append(&mut items, pointers, eye);
         }
         let mut world = api::World {
             api: &self.api,

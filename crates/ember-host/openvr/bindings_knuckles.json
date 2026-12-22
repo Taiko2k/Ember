@@ -50,9 +50,6 @@
           "inputs": {
             "position": {
               "output": "/actions/ember/in/stick"
-            },
-            "click": {
-              "output": "/actions/ember/in/toggle"
             }
           }
         },
@@ -107,6 +104,9 @@
           "inputs": {
             "position": {
               "output": "/actions/ember/in/stick"
+            },
+            "click": {
+              "output": "/actions/ember/in/toggle"
             }
           }
         },

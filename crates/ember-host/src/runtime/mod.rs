@@ -148,8 +148,9 @@ impl Runtime {
         views: &[xr::View; 2],
         layers: &[Layer],
         pointers: &[Pointer; 2],
+        borders: &[crate::gfx::scene::BorderDraw],
     ) -> Result<()> {
-        dispatch!(self, submit, vkc, f, views, layers, pointers)
+        dispatch!(self, submit, vkc, f, views, layers, pointers, borders)
     }
     pub fn request_exit(&mut self) -> Result<()> {
         dispatch!(self, request_exit)

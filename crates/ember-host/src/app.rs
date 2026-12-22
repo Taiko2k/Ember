@@ -2570,14 +2570,14 @@ fn run_inner(
             if render {
                 let ls = build_layers(over_game, &env_color, x.caps().depth.then_some(&env_depth), &laser_color, &windows, shown_panels, &mpanels, visible, layers::eye_midpoint(&views));
                 last_layers = ls.len();
-                x.submit(&vkc, &frame, &views, &ls, &pointers)?;
+                x.submit(&vkc, &frame, &views, &ls, &pointers, &scene.borders)?;
                 let q = layers::quad_count(&ls);
                 if q > 0 && frame_no % 900 == 1 {
                     log::info!("layers: {} (quads {q})", ls.len());
                 }
             } else {
                 last_layers = 0;
-                x.submit(&vkc, &frame, &views, &[], &pointers)?;
+                x.submit(&vkc, &frame, &views, &[], &pointers, &[])?;
                 stats.w.hidden += 1;
             }
         } else {
