@@ -20,8 +20,8 @@ This project is a vibe-coded research concept. It has undergone little testing a
 
 ## Requirements
 
-- GNOME Shell 49–51, or KDE Plasma 6.8 or newer on Wayland (new, and so far only tested without a headset)
-- [Monado](https://monado.freedesktop.org/) (for example through Envision)
+- GNOME Shell 49–51, or KDE Plasma 6.8 or newer
+- [Monado](https://monado.freedesktop.org/) (for example through Envision) or SteamVR
 - Rust with the WASM target: `rustup target add wasm32-unknown-unknown`
 - For voice (optional): ROCm on AMD, or otherwise `cmake`, `clang`, `glslc` and the Vulkan headers
 
