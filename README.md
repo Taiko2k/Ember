@@ -63,7 +63,7 @@ Point at a window with either controller's laser.
 | Trigger or `A` / `X` | Click; hold to drag |
 | Thumbstick | Scroll |
 | Tap right `B`, or left `Y` on a window | Right click |
-| Hold right `B` | Dictate; release to type the text where you're pointing |
+| Hold right `B` | Dictate; release to type the text where you're pointing (or, if that's not a window, into the one you started on) |
 | `A` / `X` while dictating | Cancel the dictation |
 | Double-tap and hold left `Y`, away from windows | Move the playspace |
 

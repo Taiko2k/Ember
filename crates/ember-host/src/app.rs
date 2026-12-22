@@ -1696,7 +1696,8 @@ fn run_inner(
             (t, wid, label)
         };
         // Dictation types into whatever the right-hand laser points at when B is released, so
-        // its target follows the laser up to (and including) this frame's release.
+        // its target follows the laser up to (and including) this frame's release. Off any window
+        // it falls back to the window dictation started on (`VoiceCtl::aim`).
         if let Some(v) = voice.as_mut().filter(|v| v.dictating()) {
             let (t, wid, label) = capture_press(1);
             v.aim(t, wid, label);

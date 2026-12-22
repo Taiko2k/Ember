@@ -72,7 +72,8 @@ pub enum Mode {
 
 /// What the text is for. An agent request keeps what the laser pointed at when B was pressed;
 /// dictation follows the laser while recording ([`VoiceCtl::aim`]) and keeps the window aimed
-/// at on release while the text is transcribed.
+/// at on release while the text is transcribed. Released off any window, it goes back to the
+/// window it started on.
 #[derive(Debug, Clone)]
 pub struct Job {
     pub mode: Mode,
@@ -83,12 +84,15 @@ pub struct Job {
     pub snapshot: u64,
     /// Widget label: "Files — ~/Documents", "Agent", ...
     pub label: String,
+    /// The window (target, id, label) the laser was on at the B press.
+    start: Option<(Target, String, String)>,
     stopped: Option<Instant>,
 }
 
 impl Job {
     pub fn new(mode: Mode, target: Target, window_id: Option<String>, snapshot: u64, label: String) -> Self {
-        Self { mode, target, window_id, snapshot, label, stopped: None }
+        let start = window_id.clone().map(|id| (target, id, label.clone()));
+        Self { mode, target, window_id, snapshot, label, start, stopped: None }
     }
 }
 
@@ -244,9 +248,14 @@ impl VoiceCtl {
 
     /// Dictating: the text goes wherever the laser points when B is released, so the target
     /// follows the laser (called every frame while recording, and on the release frame).
-    /// No-op for agent requests.
+    /// Off any window (empty space or a module panel) it is the window dictation started on,
+    /// if there was one. No-op for agent requests.
     pub fn aim(&mut self, target: Target, window_id: Option<String>, label: String) {
         let Some(job) = self.cur.as_mut().filter(|j| j.mode == Mode::Dictate) else { return };
+        let (target, window_id, label) = match (&window_id, &job.start) {
+            (None, Some((t, id, l))) => (*t, Some(id.clone()), l.clone()),
+            _ => (target, window_id, label),
+        };
         if job.target == target && job.window_id == window_id && job.label == label {
             return;
         }
@@ -577,6 +586,32 @@ mod tests {
         assert_eq!(d.len(), 1);
         assert_eq!(d[0].job.window_id.as_deref(), Some("win:2"));
         assert_eq!(d[0].job.label, "Console");
+    }
+
+    #[test]
+    fn dictation_released_off_any_window_returns_to_the_starting_one() {
+        let start = Target::Window { x: 5.0, y: 6.0 };
+        let mut v = VoiceCtl::fake("hello there");
+        v.begin(Job::new(Mode::Dictate, start, Some("win:1".into()), 1, "Files".into()));
+        // another window still wins while the laser is on it
+        v.aim(Target::Window { x: 10.0, y: 20.0 }, Some("win:2".into()), "Console".into());
+        assert_eq!(v.cur.as_ref().unwrap().window_id.as_deref(), Some("win:2"));
+        for off in [Target::Panel { module: 1, panel: 1, x: 0.0, y: 0.0 }, Target::Nothing] {
+            v.aim(off, None, "elsewhere".into());
+            let j = v.cur.as_ref().unwrap();
+            assert_eq!((j.target, j.window_id.as_deref(), j.label.as_str()), (start, Some("win:1"), "Files"));
+            assert_eq!(v.label, "Files");
+        }
+    }
+
+    #[test]
+    fn dictation_started_and_released_off_any_window_has_no_target() {
+        let mut v = VoiceCtl::fake("hello there");
+        v.begin(job(Mode::Dictate));
+        v.aim(Target::Window { x: 10.0, y: 20.0 }, Some("win:2".into()), "Console".into());
+        v.aim(Target::Nothing, None, "Nothing under the laser".into());
+        let j = v.cur.as_ref().unwrap();
+        assert_eq!((j.target, j.window_id.as_deref()), (Target::Nothing, None));
     }
 
     #[test]
