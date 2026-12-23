@@ -278,7 +278,7 @@ impl Files {
         }
     }
 
-    fn apart(&self, a: u32, b: u32) -> f32 {
+    pub(super) fn apart(&self, a: u32, b: u32) -> f32 {
         let (Some(a), Some(b)) = (self.objects.get(&a), self.objects.get(&b)) else { return f32::INFINITY };
         b.body.distance(a.body.pos) - a.body.half.min_element()
     }
