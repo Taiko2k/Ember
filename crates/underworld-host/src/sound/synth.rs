@@ -103,7 +103,7 @@ fn one_pole(corner_hz: f32, rate: f32) -> f32 {
 /// Synthesise one variant of a cue (mono, `rate` Hz).
 pub fn synth(cue: Cue, variant: usize, rate: u32) -> Vec<f32> {
     if cue == Cue::Dismiss {
-        return dismiss::synth(dismiss::IN_USE, variant, rate);
+        return dismiss::synth(variant, rate);
     }
     let r = recipe(cue);
     let fs = rate as f32;

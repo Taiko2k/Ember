@@ -1,24 +1,10 @@
-//! The sound of an object that is dismissed: something hot goes out. Three takes of it, of which
-//! one is in use ([`IN_USE`]). Unlike the ticks in [`super::synth`] these are breaths of noise
-//! through a filter that falls while they fade.
+//! The sound of an object that is dismissed: an ember is quenched, with a quick hiss, a tail of
+//! steam and a few tiny crackles. Unlike the ticks in [`super::synth`] it is made of breaths of
+//! noise through a filter that falls while they fade.
 
 use std::f32::consts::{PI, TAU};
 
 use super::synth::{Noise, VARIANTS};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)] // All but the one in use.
-pub enum Take {
-    /// A soft "shh": one short breath.
-    Shh,
-    /// A quenched ember: a quick hiss, a tail of steam and a few tiny crackles.
-    Ember,
-    /// Water on a fire: a low, soft whoomp under a fuller "tsss".
-    Quench,
-}
-
-/// The one that is heard.
-pub const IN_USE: Take = Take::Ember;
 
 /// Per variant: how high it is, and how long it takes.
 const VARY: [(f32, f32); VARIANTS] = [(1.0, 1.0), (0.93, 1.07), (1.06, 0.94), (0.97, 0.98)];
@@ -39,48 +25,16 @@ struct Breath {
     flutter: f32,
 }
 
-struct Recipe {
-    len_s: f32,
-    breaths: &'static [Breath],
-    /// Crackles: how many, their level, and the first and last moment (s).
-    crackles: (usize, f32, [f32; 2]),
-    /// A low thump: level, from and to this frequency (Hz), time constant (s).
-    whoomp: (f32, [f32; 2], f32),
-    /// The root mean square of its loudest [`EAR_S`], before the volume settings.
-    loud: f32,
-}
-
-fn recipe(take: Take) -> Recipe {
-    match take {
-        Take::Shh => Recipe {
-            len_s: 0.40,
-            breaths: &[Breath { level: 1.0, attack: 0.055, tau: 0.095, centre: [3000.0, 1150.0], fall: 0.14, q: 0.9, flutter: 0.0 }],
-            crackles: (0, 0.0, [0.0; 2]),
-            whoomp: (0.0, [0.0; 2], 1.0),
-            loud: 0.034,
-        },
-        Take::Ember => Recipe {
-            len_s: 0.52,
-            breaths: &[
-                Breath { level: 1.0, attack: 0.010, tau: 0.040, centre: [3700.0, 2300.0], fall: 0.05, q: 0.9, flutter: 0.0 },
-                Breath { level: 0.42, attack: 0.06, tau: 0.15, centre: [2700.0, 1500.0], fall: 0.18, q: 0.8, flutter: 0.35 },
-            ],
-            crackles: (5, 1.4, [0.07, 0.36]),
-            whoomp: (0.0, [0.0; 2], 1.0),
-            loud: 0.032,
-        },
-        Take::Quench => Recipe {
-            len_s: 0.66,
-            breaths: &[
-                Breath { level: 1.0, attack: 0.045, tau: 0.20, centre: [3100.0, 1700.0], fall: 0.22, q: 0.6, flutter: 0.45 },
-                Breath { level: 0.9, attack: 0.022, tau: 0.075, centre: [420.0, 220.0], fall: 0.08, q: 0.7, flutter: 0.0 },
-            ],
-            crackles: (0, 0.0, [0.0; 2]),
-            whoomp: (1.2, [170.0, 80.0], 0.065),
-            loud: 0.040,
-        },
-    }
-}
+const LEN_S: f32 = 0.52;
+/// The hiss, and the steam after it.
+const BREATHS: [Breath; 2] = [
+    Breath { level: 1.0, attack: 0.010, tau: 0.040, centre: [3700.0, 2300.0], fall: 0.05, q: 0.9, flutter: 0.0 },
+    Breath { level: 0.42, attack: 0.06, tau: 0.15, centre: [2700.0, 1500.0], fall: 0.18, q: 0.8, flutter: 0.35 },
+];
+/// How many crackles, their level, and the first and last moment (s).
+const CRACKLES: (usize, f32, [f32; 2]) = (5, 1.4, [0.07, 0.36]);
+/// The root mean square of its loudest [`EAR_S`], before the volume settings.
+const LOUD: f32 = 0.032;
 
 /// A resonant filter with two poles whose frequency may change with every sample.
 #[derive(Default)]
@@ -115,16 +69,15 @@ fn loudest(s: &[f32], span: usize) -> f32 {
     (s.windows(span).step_by((span / 16).max(1)).map(sum).fold(0.0, f32::max) / span as f32).sqrt()
 }
 
-/// One variant of a take (mono, `rate` Hz).
-pub fn synth(take: Take, variant: usize, rate: u32) -> Vec<f32> {
-    let r = recipe(take);
+/// One variant (mono, `rate` Hz).
+pub fn synth(variant: usize, rate: u32) -> Vec<f32> {
     let fs = rate as f32;
     let (pitch, slow) = VARY[variant % VARIANTS];
-    let n = (r.len_s * slow * fs) as usize;
+    let n = (LEN_S * slow * fs) as usize;
     let mut out = vec![0.0f32; n];
-    let mut noise = Noise(0x5bd1_e995 ^ ((take as u32 + 1) * 6151 + variant as u32 * 86_028_157));
+    let mut noise = Noise(0x5bd1_e995 ^ (12_302 + variant as u32 * 86_028_157));
 
-    for b in r.breaths {
+    for b in &BREATHS {
         let (mut band, mut soft, mut sway) = (Filter::default(), Filter::default(), Filter::default());
         for (i, o) in out.iter_mut().enumerate() {
             let t = i as f32 / fs / slow;
@@ -139,15 +92,7 @@ pub fn synth(take: Take, variant: usize, rate: u32) -> Vec<f32> {
         }
     }
 
-    let (level, [from, to], tau) = r.whoomp;
-    let mut turn = 0.0f32;
-    for (i, o) in out.iter_mut().enumerate().filter(|_| level > 0.0) {
-        let t = i as f32 / fs / slow;
-        turn += pitch * (to + (from - to) * (-t / tau).exp()) / fs;
-        *o += level * 0.3 * (TAU * turn).sin() * ease(t / 0.03) * (-t / tau).exp();
-    }
-
-    let (count, level, [first, last]) = r.crackles;
+    let (count, level, [first, last]) = CRACKLES;
     for k in 0..count {
         // One in each part of the time, somewhere: never in a rhythm.
         let part = (k as f32 + 0.5 + 0.45 * noise.next()) / count as f32;
@@ -162,7 +107,7 @@ pub fn synth(take: Take, variant: usize, rate: u32) -> Vec<f32> {
 
     // The last quarter goes to nothing, whatever is left of it.
     let end = n / 4;
-    let gain = r.loud / loudest(&out, (EAR_S * fs) as usize).max(1e-9);
+    let gain = LOUD / loudest(&out, (EAR_S * fs) as usize).max(1e-9);
     for (i, o) in out.iter_mut().enumerate() {
         *o *= gain * ease((n - 1 - i) as f32 / end as f32);
     }
@@ -174,13 +119,10 @@ mod tests {
     use super::super::{Cue, synth as ticks};
     use super::*;
 
-    const TAKES: [(Take, &str); 3] = [(Take::Shh, "1-shh"), (Take::Ember, "2-ember"), (Take::Quench, "3-quench")];
     const FS: f32 = ticks::RATE as f32;
 
-    fn each(mut look: impl FnMut(&str, &[f32])) {
-        for (take, name) in TAKES {
-            (0..VARIANTS).for_each(|v| look(&format!("{name}, variant {v}"), &synth(take, v, ticks::RATE)));
-        }
+    fn each(mut look: impl FnMut(usize, &[f32])) {
+        (0..VARIANTS).for_each(|v| look(v, &synth(v, ticks::RATE)));
     }
 
     fn peak(s: &[f32]) -> f32 {
@@ -196,30 +138,30 @@ mod tests {
     }
 
     #[test]
-    fn every_take_is_short_and_has_clean_ends() {
-        each(|name, s| {
+    fn it_is_short_and_has_clean_ends() {
+        each(|v, s| {
             let len = s.len() as f32 / FS;
-            assert!((0.3..=0.72).contains(&len), "{name}: {len} s");
-            assert!(s.iter().all(|x| x.is_finite()), "{name}");
+            assert!((0.3..=0.72).contains(&len), "variant {v}: {len} s");
+            assert!(s.iter().all(|x| x.is_finite()), "variant {v}");
             // It swells rather than starts, and the end is not heard.
-            assert!(peak(&s[..24]) < 0.02 && s[0].abs() < 1e-4, "{name}: a click at the start");
-            assert!(peak(&s[s.len() - 240..]) < 1e-3, "{name}: a click at the end");
+            assert!(peak(&s[..24]) < 0.02 && s[0].abs() < 1e-4, "variant {v}: a click at the start");
+            assert!(peak(&s[s.len() - 240..]) < 1e-3, "variant {v}: a click at the end");
         });
     }
 
     #[test]
-    fn every_take_is_about_as_loud_as_a_click() {
+    fn it_is_about_as_loud_as_a_click() {
         let click = loud(&ticks::synth(Cue::Click, 0, ticks::RATE));
-        each(|name, s| {
-            assert!(peak(s) < 0.3, "{name}: peak {}", peak(s));
+        each(|v, s| {
+            assert!(peak(s) < 0.3, "variant {v}: peak {}", peak(s));
             let ratio = loud(s) / click;
-            assert!((0.7..=1.5).contains(&ratio), "{name}: {ratio} of a click");
+            assert!((0.7..=1.5).contains(&ratio), "variant {v}: {ratio} of a click");
         });
     }
 
     #[test]
-    fn no_take_is_sharp() {
-        each(|name, s| {
+    fn it_is_not_sharp() {
+        each(|v, s| {
             // The power at every 100 Hz, and the share of it that hurts close to the ear.
             let power = |hz: usize| {
                 let (c, mut a, mut b) = (2.0 * (TAU * hz as f32 / FS).cos(), 0.0f32, 0.0f32);
@@ -230,47 +172,14 @@ mod tests {
             };
             let sum = |from: usize, to: usize| (from..to).step_by(100).map(power).sum::<f32>();
             let share = sum(5000, 9000) / sum(100, 16000);
-            assert!(share < 0.12, "{name}: {share}");
+            assert!(share < 0.12, "variant {v}: {share}");
         });
     }
 
     #[test]
-    fn plays_and_takes_differ_and_the_cue_is_the_one_in_use() {
-        for (take, name) in TAKES {
-            assert_eq!(synth(take, 1, ticks::RATE), synth(take, 1, ticks::RATE), "{name}");
-            assert_ne!(synth(take, 0, ticks::RATE), synth(take, 1, ticks::RATE), "{name}");
-        }
-        assert_ne!(synth(Take::Shh, 0, ticks::RATE), synth(Take::Ember, 0, ticks::RATE));
-        assert_eq!(ticks::synth(Cue::Dismiss, 2, ticks::RATE), synth(IN_USE, 2, ticks::RATE));
-    }
-
-    /// To listen to the takes: three plays of each in a row, at full volume settings. With
-    /// `UNDERWORLD_SOUND_DIR` set to a folder outside the repository:
-    /// `cargo test -p underworld-host -- --ignored write_the_takes`.
-    #[test]
-    #[ignore]
-    fn write_the_takes() {
-        let dir = std::path::PathBuf::from(std::env::var_os("UNDERWORLD_SOUND_DIR").expect("UNDERWORLD_SOUND_DIR"));
-        for (take, name) in TAKES {
-            let mut all = vec![0.0f32; 4800];
-            for v in 0..3 {
-                all.extend(synth(take, v, ticks::RATE));
-                all.extend([0.0; 16800]);
-            }
-            let data = all.len() as u32 * 2;
-            let mut wav = Vec::new();
-            wav.extend(b"RIFF");
-            wav.extend((36 + data).to_le_bytes());
-            wav.extend(b"WAVEfmt ");
-            wav.extend(16u32.to_le_bytes());
-            // PCM, one channel.
-            wav.extend([1u16, 1].iter().flat_map(|x| x.to_le_bytes()));
-            wav.extend([ticks::RATE, ticks::RATE * 2].iter().flat_map(|x| x.to_le_bytes()));
-            wav.extend([2u16, 16].iter().flat_map(|x| x.to_le_bytes()));
-            wav.extend(b"data");
-            wav.extend(data.to_le_bytes());
-            wav.extend(all.iter().flat_map(|x| ((x * 32767.0) as i16).to_le_bytes()));
-            std::fs::write(dir.join(format!("{name}.wav")), wav).unwrap();
-        }
+    fn plays_differ() {
+        assert_eq!(synth(1, ticks::RATE), synth(1, ticks::RATE));
+        assert_ne!(synth(0, ticks::RATE), synth(1, ticks::RATE));
+        assert_eq!(ticks::synth(Cue::Dismiss, 2, ticks::RATE), synth(2, ticks::RATE));
     }
 }
