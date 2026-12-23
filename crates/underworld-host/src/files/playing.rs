@@ -188,7 +188,7 @@ impl Files {
         };
         (self.on_part[hand], self.over[hand]) = (Some((id, Part::Player(Button::Bar))), Some(id));
         // Off to the side it stays where it was.
-        let (distance, on) = o.body.beside(at, center, Vec2::INFINITY, self.eye).unwrap_or((center.distance(Vec3::ZERO), Vec2::NAN));
+        let (distance, on) = o.body.beside(at, center, Vec2::INFINITY, self.eye).unwrap_or((at.0.distance(o.body.pos), Vec2::NAN));
         if on.is_finite() && let Some(show) = &mut o.show {
             show.drag(strip::part_at(half.x * 2.0 / EM, on));
         }
