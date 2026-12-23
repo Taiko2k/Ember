@@ -6,7 +6,7 @@ It works on Linux (GNOME or KDE Plasma) with Monado (OpenXR) or SteamVR (OpenVR)
 
 Windows can be placed from your desktop into the VR environment and back again. This is achieved using a bridge extension to your desktop.
 
-This project is a vibe-coded research concept. It has undergone little testing and may blow up your computer. If you do decide to run this, tell me how it went :)
+Note: This is a vibe code project. It has undergone little testing and may blow up your computer. If you do decide to run this, tell me how it went :)
 
 ![The Underworld dashboard with the Files app open above the dock, over the Afterglow sky](data/branding/underworld-xr-files.webp)
 
