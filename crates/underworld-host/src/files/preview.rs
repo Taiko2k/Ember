@@ -33,7 +33,7 @@ pub(super) fn extension(p: &Path) -> String {
     p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default()
 }
 
-pub(super) fn human(bytes: u64) -> String {
+pub fn human(bytes: u64) -> String {
     let (mut v, mut unit) = (bytes as f64, "bytes");
     for next in ["kB", "MB", "GB", "TB"] {
         if v < 1000.0 {

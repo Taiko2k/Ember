@@ -101,7 +101,7 @@ pub struct ObjectDraw {
 }
 
 /// Sheets drawn at most in a frame.
-const MAX_SHEETS: usize = 96;
+const MAX_SHEETS: usize = 128;
 
 struct Pipelines {
     blend: vk::Pipeline,

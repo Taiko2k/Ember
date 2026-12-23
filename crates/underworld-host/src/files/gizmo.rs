@@ -23,6 +23,8 @@ pub enum Takes {
     /// Typed or spoken.
     Text,
     File,
+    /// One file, or an object with several.
+    Files,
     Folder,
 }
 
@@ -45,7 +47,7 @@ impl InputDesign {
         let named = !self.kinds.is_empty() || !self.extensions.is_empty();
         match self.takes {
             Takes::Folder => kind == Kind::Folder,
-            Takes::File if !named => kind != Kind::Folder,
+            Takes::File | Takes::Files if !named => kind != Kind::Folder,
             _ => self.kinds.contains(&kind) || file.extension().is_some_and(|e| self.extensions.contains(&e.to_string_lossy().to_lowercase())),
         }
     }
@@ -102,6 +104,67 @@ pub enum Value {
     Files(Vec<PathBuf>),
 }
 
+/// Something to set on the gizmo itself: a row of pills, of which one is lit. A press on one says
+/// [`Ask::Choose`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Setting {
+    pub id: String,
+    /// May be empty.
+    pub label: String,
+    pub choices: Vec<Choice>,
+    pub chosen: Option<String>,
+    /// These make no difference now.
+    pub dim: Vec<String>,
+    /// In one line; more of them go on in the next.
+    pub columns: usize,
+    /// In the same line as the setting before.
+    pub beside: bool,
+}
+
+/// The face of a gizmo with more to it than its inputs: a picture and what is known about what is
+/// connected, what will come of it, and its settings.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Board {
+    pub title: String,
+    pub facts: Vec<String>,
+    /// What activating it makes, or why it can't.
+    pub outcome: String,
+    pub problem: bool,
+    pub note: String,
+    pub settings: Vec<Setting>,
+    /// Activating it does something.
+    pub ready: bool,
+}
+
+impl Board {
+    /// The pills of all settings, one after the other.
+    pub fn pills(&self) -> impl Iterator<Item = (&Setting, &Choice)> {
+        self.settings.iter().flat_map(|s| s.choices.iter().map(move |c| (s, c)))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Doing {
+    Waiting,
+    /// Percent, if that is known.
+    Running(Option<u8>),
+    Failed,
+}
+
+/// One of several things that a gizmo works on. Its button says [`Ask::Action`] with [`STOP`] and
+/// the id: it isn't wanted any more.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Bar {
+    pub id: u64,
+    pub label: String,
+    /// What it is made into; or why it failed.
+    pub detail: String,
+    pub status: String,
+    pub doing: Doing,
+}
+
+pub const STOP: &str = "stop:";
+
 /// Underworld says.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ask {
@@ -126,9 +189,17 @@ pub enum Say {
     Set { object: u32, input: String, value: Value },
     /// An empty text ends it.
     Progress { object: u32, fraction: Option<f32>, text: String },
+    /// Its face from now on.
+    Board { object: u32, board: Box<Board> },
+    /// For its board, as PNG; without data there is none.
+    Picture { object: u32, png: Vec<u8>, size: (u32, u32) },
+    /// All it works on, for the stack above it. The first one is next to it.
+    Queue { object: u32, bars: Vec<Bar> },
     /// Temporary files, which become objects.
     Result { job: u64, files: Vec<PathBuf>, text: String },
-    /// `inputs`: these are not set.
+    /// The same, of a job that goes on.
+    Made { job: u64, files: Vec<PathBuf> },
+    /// `inputs`: these are not set. Without a text, it is said elsewhere.
     Failed { job: Option<u64>, object: u32, text: String, inputs: Vec<String> },
     Open { job: u64, folder: PathBuf },
     Make { job: u64, gizmo: String, tag: String },
@@ -229,12 +300,16 @@ pub struct Gizmo {
     pub gun: Option<Box<super::gun::Gun>>,
     /// What the control legend shows.
     pub legend: Arc<crate::legend::Sheet>,
+    pub board: Option<Board>,
+    /// Image id and size, px.
+    pub picture: Option<(String, (u32, u32))>,
+    pub bars: Vec<Bar>,
 }
 
 impl Gizmo {
     pub fn new(maker: usize, design: Design) -> Self {
         let inputs = design.inputs.iter().map(|d| Input { design: d.clone(), value: Value::None, choices: Vec::new(), chosen: None, from: None, moves: false, flash: 0.0 }).collect();
-        Self { maker, design, inputs, goal: Goal::Middle, needs: None, busy: None, jobs: Vec::new(), results: 0, last: Vec::new(), crop: None, gun: None, legend: Default::default() }
+        Self { maker, design, inputs, goal: Goal::Middle, needs: None, busy: None, jobs: Vec::new(), results: 0, last: Vec::new(), crop: None, gun: None, legend: Default::default(), board: None, picture: None, bars: Vec::new() }
     }
 
     /// What its design says about the buttons.
@@ -253,6 +328,11 @@ impl Gizmo {
     /// The inputs that show, by their place.
     pub fn shown(&self) -> Vec<usize> {
         self.needs.as_ref().map_or_else(|| (0..self.inputs.len()).collect(), |n| vec![n.input])
+    }
+
+    /// Something in the stack isn't done.
+    pub fn unfinished(&self) -> bool {
+        self.bars.iter().any(|b| b.doing != Doing::Failed)
     }
 
     pub fn input(&self, id: &str) -> Option<usize> {

@@ -4,7 +4,7 @@
 
 use glam::Vec3;
 
-use super::gizmo::{Goal, Input};
+use super::gizmo::{Goal, Input, Takes};
 use super::object::Node;
 use super::{Feel, Files, Glow, Kind, Object, Pose, Stuff, object};
 
@@ -199,7 +199,10 @@ impl Files {
 /// An object gives an input what that takes.
 pub(super) fn takes(input: &Input, from: &Object) -> bool {
     match &from.stuff {
-        Stuff::Files => matches!(&from.files[..], [one] if input.design.accepts(from.about.kind, one)),
+        Stuff::Files => match &from.files[..] {
+            [one] => input.design.accepts(from.about.kind, one),
+            all => input.design.takes == Takes::Files && !all.is_empty() && all.iter().all(|f| input.design.accepts(super::preview::at_first(std::slice::from_ref(f), None).kind, f)),
+        },
         Stuff::Text(_) => input.design.accepts_text(),
         Stuff::Folder(_) | Stuff::Gizmo(_) => false,
     }

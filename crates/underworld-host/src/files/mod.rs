@@ -37,6 +37,7 @@
 
 mod actions;
 pub mod browser;
+mod convert;
 mod crop;
 mod desk;
 mod drag;
@@ -85,7 +86,7 @@ use drag::{Load, NodeDrag, Quest};
 use gizmo::{Gizmo, Maker};
 use gizmos::Meet;
 use folder::{Folder, Picture};
-use look::{Dots, Face, Glow, Kind, Look, Mark, Page, Side, View};
+use look::{Dots, Face, Glow, Kind, Look, Mark, Page, Side, Stack, View};
 use menu::{Chosen, Item, Key, Menu, Outcome, Source};
 use name::{TextBox, Typed};
 pub use object::Node;
@@ -95,10 +96,12 @@ use temp::Temp;
 
 /// Next after the window controls' id.
 pub const MODULE: ModuleId = ModuleId(u32::MAX - 3);
-/// Panels of an object: its sheets, up to two beside it (menu, second panel), and the controls of
-/// a player.
+/// Panels of an object: its sheets, up to two beside it (menu, second panel), the stack above a
+/// gizmo, and the controls of a player.
 const SHEETS: u32 = 3;
-const PANELS: u32 = SHEETS + 3;
+const STACK: u32 = SHEETS + 2;
+const STRIP: u32 = STACK + 1;
+const PANELS: u32 = STRIP + 1;
 /// The reason beside a wire that is refused: no object has the number 0.
 const TAG: PanelId = PanelId(0);
 /// Each object is three layers for the runtime; with more objects the oldest one leaves.
@@ -198,6 +201,8 @@ enum Part {
     Save,
     /// Of a player.
     Player(look::player::Button),
+    /// The button of a bar in the stack above a gizmo.
+    Bar(u64),
     /// Between those.
     Blank,
 }
@@ -261,6 +266,7 @@ struct Object {
     /// What its panels show now.
     drawn: Option<View>,
     beside: [Option<Side>; 2],
+    stack: Option<Stack>,
     /// Its kind as the disk has it.
     asked_kind: Option<Kind>,
     /// An app was asked to move its files.
@@ -295,6 +301,14 @@ impl Object {
             return None;
         }
         Some(Face::new(g, now, glow, lit))
+    }
+
+    /// What a gizmo works on, and where the middle of that is for [`Body::place`].
+    fn stack_above(&self, lit: Option<u64>) -> Option<(Stack, Vec3)> {
+        let Stuff::Gizmo(g) = &self.stuff else { return None };
+        let stack = Stack::new(&g.bars, lit)?;
+        let at = stack.center(self.body.half).extend(0.0);
+        Some((stack, at))
     }
 
     fn text_box(&self) -> Option<&TextBox> {
@@ -334,6 +348,7 @@ impl Object {
             Stuff::Folder(files) if !files.is_empty() => Some("It is saved nowhere. The files stay where they are"),
             Stuff::Text(t) if !t.text().trim().is_empty() => Some("Its text is saved nowhere"),
             Stuff::Files if self.text_dirty() => Some("Your text changes have not been saved"),
+            Stuff::Gizmo(g) if g.unfinished() => Some("Unfinished work will be stopped"),
             _ => None,
         }
     }
@@ -544,6 +559,7 @@ impl Files {
         let cache = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).or_else(home).unwrap_or_else(std::env::temp_dir).join("underworld");
         let mut files = Self::with_cache(icons, desktop, cache);
         files.add_maker(Box::new(crop::Cropper::new(files.temp.clone(), crate::panels::dashboard_settings::folder().ok())));
+        files.add_maker(Box::new(convert::Converter::new(files.temp.clone(), convert::config())));
         files.add_maker(Box::new(gun::Maker));
         #[cfg(feature = "test-gizmo")]
         {
@@ -850,6 +866,7 @@ impl Files {
             busy: false,
             drawn: None,
             beside: [None, None],
+            stack: None,
             asked_kind: None,
             moving: None,
             show: None,
@@ -1175,8 +1192,9 @@ impl Files {
             if gone {
                 loader.want(*id, Vec::new());
                 let entries = o.folder.iter().flat_map(|f| f.pictures());
-                let cropped = if let Stuff::Gizmo(g) = &o.stuff { g.crop.as_ref() } else { None };
-                for id in o.small.iter().chain(&o.full).map(|p| &p.0).chain(entries).chain(cropped.into_iter().flat_map(|c| c.images())) {
+                let made = if let Stuff::Gizmo(g) = &o.stuff { Some(g) } else { None };
+                let (cropped, board) = (made.and_then(|g| g.crop.as_ref()), made.and_then(|g| g.picture.as_ref()));
+                for id in o.small.iter().chain(&o.full).chain(board).map(|p| &p.0).chain(entries).chain(cropped.into_iter().flat_map(|c| c.images())) {
                     icons.drop_cover(id);
                 }
             }
@@ -1238,6 +1256,12 @@ impl Files {
                 found.push(((*id, Part::Save), d));
             }
             found.extend(o.on_strip(at, limit, self.eye).map(|(part, d)| ((*id, part), d)));
+            if let Some((stack, center)) = o.stack_above(None)
+                && let Some((d, on)) = o.body.beside(at, center, stack.half_m(), self.eye).filter(|h| h.0 <= limit)
+                && let Some((bar, button)) = stack.at(on)
+            {
+                found.push(((*id, if button { Part::Bar(bar) } else { Part::Blank }), d));
+            }
             let Some((_, m)) = self.menu.as_ref().filter(|m| m.0 == *id) else { continue };
             for (k, (side, center, _)) in o.beside(Some(m)).into_iter().enumerate().filter_map(|(k, s)| Some((k, s?))) {
                 if let Some((d, on)) = o.body.beside(at, center, side.half_m(), self.eye).filter(|h| h.0 <= limit) {
@@ -1278,7 +1302,7 @@ impl Files {
                 let moved = match (&mut self.menu, part) {
                     (Some((_, m)), Part::Item(i)) if m.second.is_none() => m.hover_item(i),
                     (Some((_, m)), Part::Answer(i)) => m.hover_answer(i),
-                    (_, Part::Dots | Part::Button(_) | Part::FolderUp | Part::Save | Part::Player(_) | Part::Crop(_)) => true,
+                    (_, Part::Dots | Part::Button(_) | Part::FolderUp | Part::Save | Part::Player(_) | Part::Crop(_) | Part::Bar(_)) => true,
                     _ => false,
                 };
                 if moved {
@@ -1586,7 +1610,13 @@ impl Files {
                 items
             }
             Stuff::Folder(_) | Stuff::Text(_) => menu::for_transient(o.precious()),
-            Stuff::Gizmo(g) => menu::for_gizmo(&g.design.id, g.design.menu.iter().map(|m| [&m.id[..], &m.label, &m.icon])),
+            Stuff::Gizmo(g) => {
+                let mut items = menu::for_gizmo(&g.design.id, g.design.menu.iter().map(|m| [&m.id[..], &m.label, &m.icon]));
+                if let Some(warning) = o.precious() {
+                    items[0].panel = Some(menu::Panel::Confirm { title: "Dismiss this item?".into(), detail: Some(menu::Detail::Text(warning.into())) });
+                }
+                items
+            }
         };
         self.writing = None;
         self.menu = Some((id, Menu::new(items, (o.about.name.clone(), o.about.kind == Kind::Folder), self.now)));
@@ -1745,6 +1775,7 @@ impl Files {
             (Part::Crop(handle), _) => self.take_handle(hand, id, handle),
             (Part::Save, _) => self.save_text(hand, id),
             (Part::Player(b), _) => self.press_player(hand, id, b),
+            (Part::Bar(bar), _) => self.press_bar(hand, id, bar),
             (Part::FolderUp, _) => {
                 if let Some(parent) = self.objects[&id].parent_folder().map(Path::to_path_buf) {
                     self.browse_folder(id, parent);
@@ -2085,6 +2116,13 @@ impl Files {
         Some(o.body.place(o.face(self.now, &|_| Glow::Idle, None)?.button_center(i)?.extend(0.0), self.eye))
     }
 
+    /// The button of a bar above the `n`th object, a gizmo (`underworldctl aim`).
+    pub fn aim_bar(&self, n: usize, i: usize) -> Option<Vec3> {
+        let o = self.objects.values().filter(|o| o.body.real()).nth(n)?;
+        let (stack, center) = o.stack_above(None)?;
+        Some(o.body.place(center + stack.button(i)?.extend(0.0), self.eye))
+    }
+
     /// A node of the `n`th object, or its centre (`underworldctl aim`).
     pub fn aim_point(&self, n: usize, node: Option<Node>) -> Option<Vec3> {
         self.objects.values().filter(|o| o.body.real()).nth(n).map(|o| node.map_or(o.body.pos, |a| o.body.node(a, self.eye)))
@@ -2225,6 +2263,25 @@ impl Files {
                 });
                 o.beside[k] = Some(side);
             }
+            let panel = PanelId(id * PANELS + STACK);
+            let bar = self.on_part.iter().flatten().find_map(|p| if let (at, Part::Bar(b)) = p { (*at == id).then_some(*b) } else { None });
+            let Some((stack, center)) = o.stack_above(bar) else {
+                if o.stack.take().is_some() {
+                    out.panels.push(PanelUpdate::Remove { id: panel });
+                }
+                continue;
+            };
+            if alpha < 1.0 {
+                opacity.insert(panel, alpha);
+            }
+            let placement = Placement::Stage(proto_pose(o.body.pos + rot * center, rot));
+            out.panels.push(if o.stack.as_ref() == Some(&stack) {
+                PanelUpdate::Place { id: panel, placement }
+            } else {
+                let display = self.look.stack(&stack);
+                PanelUpdate::Set { id: panel, desc: PanelDesc { width_m: look::width_m(&display), placement, display, interactive: false, accepts: Vec::new() } }
+            });
+            o.stack = Some(stack);
         }
         let shown: Vec<PanelId> = retained.panels.keys().filter(|k| k.0 == MODULE).map(|k| k.1).collect();
         out.panels.extend(shown.into_iter().filter(|p| *p != TAG && !self.objects.contains_key(&(p.0 / PANELS))).map(|id| PanelUpdate::Remove { id }));
@@ -3783,5 +3840,83 @@ mod tests {
         let at = r.files.aim_button(0, 0).unwrap();
         r.laser(at);
         assert_eq!(r.hints(), ["Grip Press Grab", "Trigger Press Grind", "A Press Grind"]);
+    }
+    #[test]
+    fn a_video_converter_is_used_with_wires_and_lasers() {
+        if ["ffmpeg", "ffprobe"].iter().any(|p| std::process::Command::new(p).arg("-version").output().is_err()) {
+            return eprintln!("skipped: no ffmpeg");
+        }
+        let mut r = Rig::new();
+        r.run(&[], 1);
+        let dir = place("converter");
+        let clip = |name: &str, seconds: u32| {
+            let made = std::process::Command::new("ffmpeg").args(["-nostdin", "-v", "error", "-f", "lavfi", "-i", &format!("testsrc2=s=640x360:d={seconds}"), "-preset", "ultrafast"]).arg(dir.join(name)).status();
+            assert!(made.unwrap().success());
+            dir.join(name)
+        };
+        let (long, short) = (clip("long.mp4", 90), clip("short.mp4", 1));
+        r.files.add_maker(Box::new(convert::Converter::new(r.files.temp.clone(), dir.join("config/settings.json"))));
+        let id = r.taken(convert::VIDEO, Vec3::new(0.0, 1.2, -1.0));
+        fn of(f: &Files, id: u32) -> &Gizmo {
+            let Stuff::Gizmo(g) = &f.objects[&id].stuff else { panic!() };
+            g
+        }
+        fn board(f: &Files, id: u32) -> gizmo::Board {
+            of(f, id).board.clone().unwrap_or_default()
+        }
+        r.until(|f| board(f, id).pills().count() > 0);
+        let place = r.body(id).pos;
+
+        // Several in one object, by wire; then one by bringing the two together.
+        let both = r.real(vec![long.clone(), short.clone()], LEFT);
+        let note = r.real(vec![dir.join("a.txt")], LEFT + Vec3::Y * 0.5);
+        assert_eq!(r.files.fits(note, Node::Copy, id, Some(Node::Input(0))), wire::Fit::No("Video takes video files".into()));
+        let at = r.at_node(id, Node::Input(0));
+        r.pull(both, Node::Copy, at, true);
+        r.until(|f| board(f, id).ready);
+        assert_eq!((board(&r.files, id).title.as_str(), r.files.objects[&id].body.pos), ("2 videos", place));
+        let one = r.real(vec![short.clone()], LEFT);
+        let beside = place + Vec3::X * (r.body(id).half.x + 0.05);
+        r.files.objects.get_mut(&one).unwrap().body.pos = beside;
+        r.files.objects.get_mut(&one).unwrap().body.grip(1, HAND);
+        r.run(&[], 2);
+        r.files.grip_up(1);
+        r.until(|f| board(f, id).ready && board(f, id).title == "short.mp4" && of(f, id).picture.is_some());
+
+        // A pill, and the button.
+        let press = |r: &mut Rig, at: Vec3| {
+            r.files.point(0, front(at), 9.0);
+            assert!(r.files.press(0));
+            r.run(&[], 2);
+        };
+        let n = board(&r.files, id).pills().position(|(s, c)| s.id == "quality" && c.id == "high").unwrap();
+        let number = r.files.objects.keys().position(|k| *k == id).unwrap();
+        let (high, go) = (r.files.aim_button(number, n + 1).unwrap(), r.files.aim_button(number, 0).unwrap());
+        press(&mut r, high);
+        r.until(|f| board(f, id).settings[0].chosen.as_deref() == Some("custom"));
+        // The long one first, so that there is time to look.
+        r.files.set_input(id, 0, Value::Files(vec![long, short]), None);
+        press(&mut r, go);
+        r.until(|f| of(f, id).bars.len() == 2);
+        assert_eq!((r.body(id).pos, r.files.aim_button(number, 0)), (place, Some(go)), "it stays where it is");
+        r.files.sync(&mut Retained::default(), HEAD.unwrap(), r.now);
+        assert!(r.files.objects[&id].stack.is_some());
+
+        // It asks before it goes, and Cancel is preselected.
+        assert!(r.files.dismiss_with_back(0, id));
+        assert!(r.files.menu.as_ref().is_some_and(|m| m.1.second.is_some_and(|s| s.at == 0)) && r.body(id).real());
+        r.files.close_menu();
+
+        // The first is not wanted; the second comes out by itself, as a temporary file.
+        let before = r.files.objects.len();
+        let cancel = r.files.aim_bar(number, 0).unwrap();
+        press(&mut r, cancel);
+        r.until(|f| f.objects.len() == before + 1 && of(f, id).bars.is_empty() && of(f, id).jobs.is_empty());
+        let out = r.files.objects.values().last().unwrap();
+        assert!(out.files[0].ends_with("short.mp4") && r.files.temp.holds(&out.files[0]));
+        r.files.sync(&mut Retained::default(), HEAD.unwrap(), r.now);
+        assert!(r.files.objects[&id].stack.is_none());
+        assert!(r.files.dismiss_with_back(0, id) && !r.body(id).real(), "with nothing left it doesn't ask");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

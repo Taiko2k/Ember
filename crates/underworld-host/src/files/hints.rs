@@ -2,7 +2,7 @@
 //! in `files` that handles the same input, and is named there.
 
 use super::crop::{CONTROLS, Control, Handle};
-use super::gizmo::{At, Input, Takes};
+use super::gizmo::{At, Doing, Input, Takes};
 use super::gun::Latch;
 use super::look::player::Button as OnPlayer;
 use super::wire::{Fit, Over};
@@ -247,6 +247,11 @@ impl Files {
                         });
                     }
                 }
+                Stuff::Gizmo(g) if i > 0 && g.needs.is_none() && let Some(b) = &g.board => {
+                    if b.pills().nth(i - 1).is_some() {
+                        out.press("Choose");
+                    }
+                }
                 Stuff::Gizmo(_) => {
                     let label = o.face(self.now, &|_| Glow::Idle, None).and_then(|f| f.buttons.into_iter().nth(i));
                     if let Some((label, _)) = label {
@@ -264,6 +269,11 @@ impl Files {
             }),
             Part::Player(OnPlayer::Play) => out.press(if o.show.as_ref().is_some_and(|s| s.wanted()) { "Pause" } else { "Play" }),
             Part::Player(OnPlayer::Bar) => out.press("Seek"),
+            Part::Bar(bar) => {
+                if let Stuff::Gizmo(g) = &o.stuff && let Some(b) = g.bars.iter().find(|b| b.id == bar) {
+                    out.press(if b.doing == Doing::Failed { "Remove" } else { "Cancel" });
+                }
+            }
             Part::Blank => {}
         }
     }

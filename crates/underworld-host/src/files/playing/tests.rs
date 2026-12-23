@@ -80,7 +80,7 @@ fn a_click_opens_it_and_another_one_closes_it() {
     r.open(1);
     assert!(r.show(1).wanted(), "it plays by itself");
     assert!(r.files.objects[&1].body.half.x > compact.x);
-    let strip = PanelId(PANELS + SHEETS + 2);
+    let strip = PanelId(PANELS + STRIP);
     assert!(r.retained.panels.contains_key(&(super::super::MODULE, strip)));
     // Another one: only that one plays.
     r.open(2);

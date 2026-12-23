@@ -5,6 +5,7 @@
 //! glows all round: yellow with a clock is a temporary file, red with a question mark is only in
 //! memory.
 
+mod board;
 mod crop;
 mod folder;
 mod gizmo;
@@ -25,6 +26,7 @@ use glam::Vec2;
 
 use super::name::TextBox;
 use super::object::{Body, DOTS_RADIUS_EM, EM, NODE_DROP_EM, NODE_RADIUS_EM, NODE_SIDE_EM, State};
+pub use board::Stack;
 pub use crop::CropFace;
 pub use folder::Page;
 pub use gizmo::Face;

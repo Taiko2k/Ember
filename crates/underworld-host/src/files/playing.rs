@@ -12,7 +12,7 @@ use super::look::Look;
 use super::look::player::{self as strip, Button, Card};
 use super::object::EM;
 use super::player::Show;
-use super::{Feel, Files, Object, PANELS, Part, Pose, SHEETS, look, proto_pose};
+use super::{Feel, Files, Object, PANELS, Part, Pose, STRIP, look, proto_pose};
 use crate::film::Stores;
 use crate::panels::film::Screen;
 use crate::sound::player::Player;
@@ -75,7 +75,7 @@ impl Stage {
     /// The controls of an object as a panel, and its picture.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn draw(&mut self, id: u32, o: &mut Object, eye: Vec3, alpha: f32, lit: &[Option<(u32, Part)>; 2], look: &mut Look, out: &mut Output, opacity: &mut HashMap<PanelId, f32>) {
-        let panel = PanelId(id * PANELS + SHEETS + 2);
+        let panel = PanelId(id * PANELS + STRIP);
         let (Some(show), Some(card), Some((center, half))) = (&o.show, o.card(), o.strip_at()) else {
             if o.strip.take().is_some() {
                 out.panels.push(PanelUpdate::Remove { id: panel });
