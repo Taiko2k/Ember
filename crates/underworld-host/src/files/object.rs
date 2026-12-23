@@ -31,13 +31,13 @@ pub enum Node {
 }
 
 /// A hand this close to an object's surface can grip it, m.
-const GRIP_REACH: f32 = 0.12;
+pub const GRIP_REACH: f32 = 0.12;
 /// A laser can grip an object up to this far away, m.
 const LASER_REACH: f32 = 3.0;
 /// How close a hand or a laser has to be to the node, m.
 const NODE_REACH: f32 = 0.04;
 /// A hand this close to the sheet touches it, m.
-const TOUCH: f32 = 0.04;
+pub const TOUCH: f32 = 0.04;
 const NODE_HIT: f32 = 0.022;
 
 /// A held object moves this far for each flick of the thumbstick, m.

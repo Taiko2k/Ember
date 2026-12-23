@@ -31,6 +31,7 @@
 //! is never logged.
 
 mod actions;
+mod crop;
 mod desk;
 mod drag;
 #[cfg(any(test, feature = "test-gizmo"))]
@@ -178,6 +179,8 @@ enum Part {
     Answer(usize),
     /// On a gizmo itself.
     Button(usize),
+    /// The frame of the crop gizmo.
+    Crop(crop::Handle),
     FolderUp,
     Save,
     /// Between those.
@@ -336,7 +339,7 @@ impl Object {
         view.face = self.face(0.0, &|_| Glow::Idle, None);
         self.body.ports = view.face.as_ref().map(Face::ports);
         self.body.half = view.half_m();
-        self.body.gap = EM * if view.page.is_some() { FOLDER_GAP_EM } else if view.expanded { THIN_GAP_EM } else { GAP_EM };
+        self.body.gap = EM * if view.page.is_some() { FOLDER_GAP_EM } else if view.expanded || view.face.as_ref().is_some_and(|f| f.crop.is_some()) { THIN_GAP_EM } else { GAP_EM };
     }
 
     /// Files that have to stay while it is there.
@@ -461,6 +464,7 @@ pub struct Files {
     cache: PathBuf,
     temp: Temp,
     tidied: f64,
+    crops: crop::Hands,
     /// Who makes gizmos work, and how many things they were asked to do.
     makers: Vec<Box<dyn Maker>>,
     jobs: u64,
@@ -483,14 +487,14 @@ impl Files {
     pub fn new(icons: Icons, desktop: bool) -> Self {
         let home = || Some(PathBuf::from(std::env::var_os("HOME")?).join(".cache"));
         let cache = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).or_else(home).unwrap_or_else(std::env::temp_dir).join("underworld");
-        let files = Self::with_cache(icons, desktop, cache);
+        let mut files = Self::with_cache(icons, desktop, cache);
+        files.add_maker(Box::new(crop::Cropper::new(files.temp.clone(), crate::panels::dashboard_settings::folder().ok())));
         #[cfg(feature = "test-gizmo")]
-        let files = {
-            let mut files = files;
+        {
             let fake = Box::new(fake::Fake::new(files.temp.clone()).0);
             files.add_maker(fake);
-            files
-        };
+            files.bring_test_files();
+        }
         if desktop {
             target::tidy_later(files.cache.join("targets"));
         }
@@ -542,6 +546,7 @@ impl Files {
             cache,
             tidied: f64::NEG_INFINITY,
             makers: Vec::new(),
+            crops: Default::default(),
             jobs: 0,
             #[cfg(test)]
             pretend: false,
@@ -1086,7 +1091,8 @@ impl Files {
             if gone {
                 loader.want(*id, Vec::new());
                 let entries = o.folder.iter().flat_map(|f| f.pictures());
-                for id in o.small.iter().chain(&o.full).map(|p| &p.0).chain(entries) {
+                let cropped = if let Stuff::Gizmo(g) = &o.stuff { g.crop.as_ref() } else { None };
+                for id in o.small.iter().chain(&o.full).map(|p| &p.0).chain(entries).chain(cropped.into_iter().flat_map(|c| c.images())) {
                     icons.drop_cover(id);
                 }
             }
@@ -1133,6 +1139,9 @@ impl Files {
                     o.face(self.now, &|_| Glow::Idle, None).and_then(|f| f.button_at(on))
                 };
                 found.extend(button.map(|b| ((*id, Part::Button(b)), d)));
+                if let Some((handle, _)) = o.face(self.now, &|_| Glow::Idle, None).and_then(|f| f.crop?.handle_at(on, d)) {
+                    found.push(((*id, Part::Crop(handle)), d));
+                }
                 if o.page(None, &[]).is_some_and(|p| p.on_up(on)) {
                     found.push(((*id, Part::FolderUp), d));
                 }
@@ -1156,6 +1165,9 @@ impl Files {
     /// Finds what `hand` can take. `limit`: how far its laser goes without the objects. Returns
     /// where the laser meets one, if it does.
     pub fn point(&mut self, hand: usize, at: Pose, limit: f32) -> Option<Pointed> {
+        if let Some(pulled) = self.pull_crop(hand, at) {
+            return Some(pulled);
+        }
         let part = self.part(hand, at, limit);
         let bodies = Self::bodies(&self.objects);
         // Without a desktop to drag to, a node is only for show.
@@ -1164,7 +1176,7 @@ impl Files {
         self.grip[hand] = object::grip_target(bodies.clone(), hand, at, limit);
         let met = node.map(|((id, _), d)| (id, d)).or_else(|| object::laser_target(bodies.filter(|b| b.1.holder() != Some(hand)), at, limit));
         // The button is on the edge of its object's front sheet.
-        if let Some(((id, part), distance)) = part.filter(|(p, d)| met.is_none_or(|m| *d < m.1 && !(node.is_some() && matches!(p.1, Part::Button(_))) || p.0 == m.0 && (p.1 == Part::Dots || matches!(p.1, Part::Button(_) | Part::FolderUp) && node.is_none()))) {
+        if let Some(((id, part), distance)) = part.filter(|(p, d)| met.is_none_or(|m| *d < m.1 && !(node.is_some() && matches!(p.1, Part::Button(_) | Part::Crop(_))) || p.0 == m.0 && (p.1 == Part::Dots || matches!(p.1, Part::Button(_) | Part::FolderUp | Part::Crop(_)) && node.is_none()))) {
             self.on_node[hand] = None;
             self.grip[hand] = (!self.objects[&id].menu_proxy).then_some(id);
             self.on_part[hand] = Some((id, part));
@@ -1176,7 +1188,7 @@ impl Files {
                 let moved = match (&mut self.menu, part) {
                     (Some((_, m)), Part::Item(i)) if m.second.is_none() => m.hover_item(i),
                     (Some((_, m)), Part::Answer(i)) => m.hover_answer(i),
-                    (_, Part::Dots | Part::Button(_) | Part::FolderUp | Part::Save) => true,
+                    (_, Part::Dots | Part::Button(_) | Part::FolderUp | Part::Save | Part::Crop(_)) => true,
                     _ => false,
                 };
                 if moved {
@@ -1245,6 +1257,10 @@ impl Files {
     /// The grip button went down; true if it took an object.
     pub fn grip_down(&mut self, hand: usize, at: Option<Pose>) -> bool {
         let (Some(at), Some(id)) = (at, self.grip[hand]) else { return false };
+        if self.grip_handle(hand, at) {
+            self.gripping[hand] = true;
+            return true;
+        }
         let Some(o) = self.objects.get_mut(&id) else { return false };
         o.body.grip(hand, at);
         self.gripping[hand] = true;
@@ -1308,6 +1324,7 @@ impl Files {
 
     pub fn grip_up(&mut self, hand: usize) {
         self.gripping[hand] = false;
+        self.drop_handle(hand);
         let mut let_go = Vec::new();
         for (id, o) in self.objects.iter_mut().filter(|(_, o)| o.body.holder() == Some(hand)) {
             o.body.release(Some(self.eye));
@@ -1604,6 +1621,7 @@ impl Files {
             }
             (Part::Dots, _) => self.open_menu(hand, id),
             (Part::Button(i), _) => self.press_button(hand, id, i),
+            (Part::Crop(handle), _) => self.take_handle(hand, id, handle),
             (Part::Save, _) => self.save_text(hand, id),
             (Part::FolderUp, _) => {
                 if let Some(parent) = self.objects[&id].parent_folder().map(Path::to_path_buf) {
@@ -1654,6 +1672,9 @@ impl Files {
     /// One of Underworld's own items.
     fn carry_out(&mut self, id: u32, item: &str) {
         let now = self.now;
+        if item == menu::CROP {
+            return self.crop_item(id);
+        }
         let Some(o) = self.objects.get_mut(&id) else { return };
         let (job, text) = match item {
             menu::OPEN => (Job::Open, "Opening"),
@@ -1872,6 +1893,7 @@ impl Files {
     pub fn let_go(&mut self, now: f64) {
         for hand in 0..2 {
             self.gripping[hand] = false;
+            self.drop_handle(hand);
         }
         (self.solo, self.back, self.menu, self.writing) = (None, [None; 2], None, None);
         self.meets = [None, None];
@@ -1947,7 +1969,8 @@ impl Files {
         let pulse = ((0.5 + 0.5 * (now * std::f64::consts::TAU * 1.5).sin()) * 7.0).round() as u8 + 1;
         // Files of folders whose objects are in a hand.
         let held: Vec<(u32, PathBuf)> = self.objects.values().filter(|o| matches!(o.body.state, State::Held { .. } | State::Transient { .. })).filter_map(|o| o.source.clone()).collect();
-        for ((&id, o), glows) in self.objects.iter_mut().zip(glows) {
+        let handles: Vec<Vec<crop::Handle>> = self.objects.keys().map(|id| self.lit_handles(*id)).collect();
+        for (((&id, o), glows), handles) in self.objects.iter_mut().zip(glows).zip(handles) {
             let glow = |node| glows.iter().find(|g| g.0 == node).map_or(Glow::Idle, |g| g.1);
             let mut node_lit = [Node::Copy, Node::Move].map(glow);
             let mut drop_glow = None;
@@ -1963,7 +1986,7 @@ impl Files {
             let dots = if menu.is_some() { Dots::Open } else if self.on_part.contains(&Some((id, Part::Dots))) { Dots::Lit } else { Dots::Idle };
             let tile = self.on_tile.iter().flatten().find(|t| t.0 == id).map(|t| t.1);
             let out_of_it: Vec<&Path> = held.iter().filter(|h| h.0 == id).map(|h| h.1.as_path()).collect();
-            let lit = [0, 1].into_iter().any(|h| self.grip[h] == Some(id) && !matches!(self.on_part[h], Some((_, Part::Item(_) | Part::Answer(_)))));
+            let lit = [0, 1].into_iter().any(|h| self.grip[h] == Some(id) && !matches!(self.on_part[h], Some((_, Part::Item(_) | Part::Answer(_))) | Some((_, Part::Crop(crop::Handle { x: 1 | -1, .. } | crop::Handle { y: 1 | -1, .. })))));
             let mut page = o.page(tile, &out_of_it);
             if let Some(p) = &mut page {
                 p.drag = self.tile_drag.as_ref().filter(|d| d.folder == id).map(|d| d.at);
@@ -1980,6 +2003,9 @@ impl Files {
             }
             let button = self.on_part.iter().flatten().find_map(|p| if let (at, Part::Button(b)) = p { (*at == id).then_some(*b) } else { None });
             view.face = o.face(now, &glow, button);
+            if let Some(c) = view.face.as_mut().and_then(|f| f.crop.as_mut()) {
+                c.lit.clone_from(&handles);
+            }
             let fresh = (o.drawn.as_ref() != Some(&view)).then(|| self.look.sheets(&view));
             let over_keyboard = self.keyboard_rays.iter().flatten().any(|(ray, distance)| {
                 o.body.beside(*ray, Vec3::ZERO, o.body.half, eye).is_some_and(|(t, _)| t < *distance)
@@ -2454,12 +2480,12 @@ mod tests {
             r.files.stick(1, (0.1, -1.0));
             r.run(&[], 1);
         }
-        assert_eq!((at(&r), r.files.held_ahead(1)), (Some((4, None)), ahead));
+        assert_eq!((at(&r), r.files.held_ahead(1)), (Some((5, None)), ahead));
         assert!(!r.files.solo(1) && r.files.back[1].is_none());
         r.files.press_held(1);
-        assert_eq!(at(&r), Some((4, Some(0))), "Trash asks, with Cancel selected");
+        assert_eq!(at(&r), Some((5, Some(0))), "Trash asks, with Cancel selected");
         r.flick(1, 1.0, 0.0);
-        assert_eq!(at(&r), Some((4, Some(1))));
+        assert_eq!(at(&r), Some((5, Some(1))));
         r.flick(1, -1.0, 0.0);
         r.flick(1, -1.0, 0.0);
         assert_eq!((at(&r), r.files.objects[&1].body.real()), (None, true));
@@ -2471,7 +2497,7 @@ mod tests {
 
         // Put away: the object goes. It stands for no file, so nothing could have been touched.
         r.flick(1, 1.0, 0.0);
-        for _ in 0..3 {
+        for _ in 0..4 {
             r.flick(1, 0.0, -1.0);
         }
         r.files.press_held(1);
@@ -2489,7 +2515,7 @@ mod tests {
         assert!(r.files.press(0) && r.files.menu.is_some());
         r.run(&[], 1);
         assert!(!r.files.press(0), "pointing at nothing");
-        for (second, i) in [(false, 1), (false, 4)] {
+        for (second, i) in [(false, 1), (false, 5)] {
             let at = r.files.aim_menu(0, second, Some(i)).unwrap();
             r.point(at);
             assert_eq!(r.files.menu.as_ref().unwrap().1.place.at, i, "the one under the laser is selected");
@@ -2505,7 +2531,7 @@ mod tests {
         assert!(r.files.press(0) && r.files.menu.as_ref().unwrap().1.second.is_none());
         r.run(&[], 1);
         // The thumbstick works for the hand that points at it, too.
-        let row = r.files.aim_menu(0, false, Some(4)).unwrap();
+        let row = r.files.aim_menu(0, false, Some(5)).unwrap();
         r.point(row);
         r.run(&[], 1);
         r.flick(0, -1.0, 0.0);

@@ -37,7 +37,7 @@ fn first_free(folder: &Path, name: &OsStr, is_folder: bool, mut make: impl FnMut
     Err(io::ErrorKind::AlreadyExists.into())
 }
 
-fn why(e: &io::Error) -> String {
+pub fn why(e: &io::Error) -> String {
     match e.kind() {
         io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => "You may not write there",
         io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => "This drive is full",

@@ -665,7 +665,7 @@ def host_main():
     aim("dots:0")
     press("down", "up")
     check("the button with the dots opens it too", said(m, "menu", "opened"))
-    aim("menu:0,4")
+    aim("menu:0,5")
     press("down", "up")
     aim("answer:0,1")
     capture("7-confirm-laser")
