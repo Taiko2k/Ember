@@ -894,6 +894,10 @@ impl Files {
 
     /// The trigger went down: true if that was on a file of the page.
     pub(super) fn press_page(&mut self, hand: usize) -> bool {
+        // The trigger is for what the hand holds: a shot of the sort gun opens no folder.
+        if self.holding(hand) {
+            return false;
+        }
         let b = &mut self.browser;
         let Some(Spot { on: On::Item(i), px, at }) = b.spots[hand] else { return false };
         let Some(entry) = b.rows.get(i).map(|r| r.entry.clone()) else { return false };

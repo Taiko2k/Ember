@@ -59,6 +59,8 @@ impl Both {
 
     /// Shoots, and waits until this file is there.
     fn shoot(&mut self, file: &str) {
+        let now = self.r.now;
+        assert!(!self.r.files.start_drag(H, now), "the page doesn't take the trigger");
         self.r.files.press_held(H);
         let file = self.r.dir.join(file);
         self.until(|_| file.exists());
