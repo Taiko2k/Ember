@@ -379,7 +379,9 @@ impl Files {
             let fits = |node: Option<Node>| self.fits(from, wire, id, node) == Fit::Yes;
             from == id || fits(None) || o.body.ports().into_iter().any(|p| fits(Some(p.0)))
         });
-        brought || pulled || wired
+        // What a gun points at, whether it can shoot at that or not.
+        let aimed = held.into_iter().flatten().any(|h| self.gun_aims_at(h) == Some(id));
+        brought || pulled || wired || aimed
     }
 }
 

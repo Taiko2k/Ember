@@ -377,6 +377,14 @@ impl Files {
         Some(Beam { len, node: self.gun_node(id), lands, window: key.filter(|_| fits) })
     }
 
+    /// The object that a gun in a hand points at.
+    pub(super) fn gun_aims_at(&self, id: u32) -> Option<u32> {
+        match self.objects.get(&id)?.gun()?.aim.as_ref()?.spot {
+            Spot::Object(to) => Some(to),
+            _ => None,
+        }
+    }
+
     /// The folder that a shot would go to now, or why it can't.
     fn gun_target(&self, id: u32) -> Result<Target, &'static str> {
         let gun = self.objects.get(&id).and_then(|o| o.gun()).ok_or("")?;
