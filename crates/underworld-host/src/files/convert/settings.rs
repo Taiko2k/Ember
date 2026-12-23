@@ -4,8 +4,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use super::super::gizmo::Setting;
-use super::super::menu::Choice;
+use super::super::menu::{Choice, Picks, Setting};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Preset {
@@ -195,7 +194,25 @@ impl Settings {
         }
     }
 
-    /// One of the pills was pressed. False: nobody has such a thing.
+    /// The result of a video that isn't known yet.
+    pub fn aim(&self) -> String {
+        if self.limit().is_none() && self.format != Format::Audio && self.size != Size::Original {
+            return format!("{}, up to {}", self.format.name(), self.size.name());
+        }
+        self.short()
+    }
+
+    /// All of them in one line.
+    pub fn words(&self) -> String {
+        let preset = PRESETS.iter().find(|p| p.0 == self.preset).unwrap().2;
+        if self.limit().is_some() {
+            return preset.into();
+        }
+        let quality = QUALITIES.iter().find(|q| q.0 == self.quality).unwrap().2;
+        format!("{preset}  ·  {quality} {}", if self.format == Format::Gif { "smoothness" } else { "quality" })
+    }
+
+    /// A choice was made. False: nobody has such a thing.
     pub fn choose(&mut self, option: &str, choice: &str, can: &Can) -> bool {
         if option == "preset" {
             let Some(p) = PRESETS.iter().find(|p| p.1 == choice).map(|p| p.0).filter(|p| can.preset(*p)) else { return false };
@@ -236,47 +253,53 @@ impl Settings {
         self
     }
 
-    /// The pills. `side`: the shorter one of the source; sizes above it change nothing.
-    pub fn pills(&self, can: &Can, side: Option<u32>) -> Vec<Setting> {
+    /// The rows of its list. `source`: the size of what is connected; sizes above its shorter side
+    /// change nothing.
+    pub fn list(&self, can: &Can, source: Option<(u32, u32)>) -> Vec<Setting> {
         let choice = |id: &str, label: &str| Choice { id: id.into(), label: label.into() };
         let limited = self.limit().is_some();
         let (sound, moving) = (self.format == Format::Audio, self.format == Format::Gif);
-        let all = |ids: &[&str]| ids.iter().map(|i| (*i).to_owned()).collect::<Vec<_>>();
+        let side = source.map(|(w, h)| w.min(h));
         vec![
             Setting {
                 id: "preset".into(),
+                label: "Preset".into(),
                 choices: PRESETS.iter().filter(|p| can.preset(p.0)).map(|p| choice(p.1, p.2)).collect(),
-                chosen: PRESETS.iter().find(|p| p.0 == self.preset).map(|p| p.1.into()),
-                dim: if self.custom.is_none() && self.preset != Preset::Custom { all(&["custom"]) } else { Vec::new() },
-                columns: 4,
+                picks: Picks {
+                    chosen: PRESETS.iter().find(|p| p.0 == self.preset).map(|p| p.1.into()),
+                    dim: if self.custom.is_none() && self.preset != Preset::Custom { vec!["custom".into()] } else { Vec::new() },
+                    ..Picks::default()
+                },
+                apart: true,
                 ..Setting::default()
             },
             Setting {
                 id: "format".into(),
                 label: "Format".into(),
                 choices: FORMATS.iter().filter(|f| can.format(f.0)).map(|f| choice(f.1, f.2)).collect(),
-                chosen: FORMATS.iter().find(|f| f.0 == self.format).map(|f| f.1.into()),
-                columns: 7,
+                picks: Picks { chosen: FORMATS.iter().find(|f| f.0 == self.format).map(|f| f.1.into()), ..Picks::default() },
                 ..Setting::default()
             },
             Setting {
                 id: "size".into(),
                 label: "Size".into(),
                 choices: SIZES.iter().map(|s| choice(s.1, s.2)).collect(),
+                picks: Picks {
+                    chosen: SIZES.iter().find(|s| s.0 == self.size).map(|s| s.1.into()),
+                    dim: SIZES.iter().filter(|s| s.0.side().is_some_and(|n| side.is_some_and(|has| n >= has))).map(|s| s.1.into()).collect(),
+                    hints: source.map(|(w, h)| ("original".into(), format!("{w} × {h}"))).into_iter().collect(),
+                },
                 // Under a limit, what fits decides.
-                chosen: SIZES.iter().find(|s| s.0 == self.size && !limited && !sound).map(|s| s.1.into()),
-                dim: SIZES.iter().filter(|s| limited || sound || s.0.side().is_some_and(|n| side.is_some_and(|has| n >= has))).map(|s| s.1.into()).collect(),
-                columns: 4,
-                beside: false,
+                fixed: if limited { Some("Automatic".into()) } else if sound { Some("None".into()) } else { None },
+                apart: false,
             },
             Setting {
                 id: "quality".into(),
                 label: if moving { "Smoothness".into() } else { "Quality".into() },
                 choices: QUALITIES.iter().map(|q| choice(q.1, q.2)).collect(),
-                chosen: QUALITIES.iter().find(|q| q.0 == self.quality && !limited).map(|q| q.1.into()),
-                dim: if limited { all(&["low", "medium", "high"]) } else { Vec::new() },
-                columns: 3,
-                beside: true,
+                picks: Picks { chosen: QUALITIES.iter().find(|q| q.0 == self.quality).map(|q| q.1.into()), ..Picks::default() },
+                fixed: limited.then(|| "Automatic".into()),
+                apart: false,
             },
         ]
     }
@@ -328,8 +351,8 @@ pub mod tests {
         let few = can(&["libx265", "aac"]);
         let mut s = Settings::default().fitted(&few);
         assert_eq!((s.preset, s.format), (Preset::Modern, Format::Hevc), "without H.264 and AV1");
-        let pills = s.pills(&few, None);
-        assert_eq!((ids(&pills[0]), ids(&pills[1])), (vec!["modern", "audio", "custom"], vec!["hevc", "audio"]));
+        let list = s.list(&few, None);
+        assert_eq!((ids(&list[0]), ids(&list[1])), (vec!["modern", "audio", "custom"], vec!["hevc", "audio"]));
         assert!(!s.choose("preset", "share", &few) && !s.choose("format", "mp4", &few));
         let listed = Can::new(" V....D libx264   H.264\n A....D aac  AAC\n", " .S tonemap V->V x\n .S zscale V->V y\n");
         assert!(listed.format(Format::Mp4) && !listed.format(Format::Hevc) && listed.tone_map);
@@ -339,11 +362,29 @@ pub mod tests {
     #[test]
     fn sizes_that_change_nothing_are_dim() {
         let mut s = Settings::default();
-        assert_eq!(s.pills(&all(), Some(1080))[2].dim, ["1080"]);
-        assert!(s.pills(&all(), Some(2160))[2].dim.is_empty());
+        assert_eq!(s.list(&all(), Some((1920, 1080)))[2].picks.dim, ["1080"]);
+        let size = &s.list(&all(), Some((2160, 3840)))[2];
+        assert!(size.picks.dim.is_empty() && size.value() == "1080p");
+        assert_eq!(size.picks.hints, [("original".to_owned(), "2160 × 3840".to_owned())]);
         s.choose("preset", "under-10", &all());
-        let pills = s.pills(&all(), Some(2160));
-        assert_eq!((pills[2].dim.len(), pills[2].chosen.as_ref(), pills[3].chosen.as_ref()), (4, None, None));
+        assert_eq!(s.list(&all(), None).iter().map(Setting::value).collect::<Vec<_>>(), ["Under 10 MB", "MP4", "Automatic", "Automatic"]);
+        s.choose("preset", "audio", &all());
+        assert_eq!(s.list(&all(), None).iter().map(Setting::value).collect::<Vec<_>>(), ["Audio only", "Audio", "None", "Medium"]);
+    }
+
+    #[test]
+    fn settings_in_words() {
+        let mut s = Settings::default();
+        let mut of = |option, choice| {
+            assert!(s.choose(option, choice, &all()));
+            (s.aim(), s.words())
+        };
+        let said = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+        assert_eq!(of("preset", "share"), said("MP4, up to 1080p", "Share  ·  Medium quality"));
+        assert_eq!(of("preset", "under-10"), said("MP4, under 10 MB", "Under 10 MB"));
+        assert_eq!(of("preset", "gif"), said("GIF, up to 480p", "GIF  ·  Medium smoothness"));
+        assert_eq!(of("preset", "audio"), said("M4A, sound only", "Audio only  ·  Medium quality"));
+        assert_eq!(of("size", "original"), said("M4A, sound only", "Custom  ·  Medium quality"));
     }
 
     #[test]

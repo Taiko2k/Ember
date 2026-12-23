@@ -32,6 +32,13 @@ pub enum Node {
     Shot,
 }
 
+/// The buttons on the right edge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Round {
+    Dots,
+    Settings,
+}
+
 /// A hand this close to an object's surface can grip it, m.
 pub const GRIP_REACH: f32 = 0.12;
 /// A laser can grip an object up to this far away, m.
@@ -109,6 +116,9 @@ pub struct Body {
     pub gap: f32,
     /// The nodes of a gizmo, from the centre, m. Without them it has the two of a file.
     pub ports: Option<Vec<(Node, Vec2)>>,
+    /// The settings button of a gizmo, on the right edge like the three dots: its centre above the
+    /// lower edge, em.
+    pub settings: Option<f32>,
     /// It vanishes at this time.
     leaves: Option<f64>,
     /// On its way to the hand that has just taken it: this far off, in the hand's frame.
@@ -140,7 +150,7 @@ pub fn facing(pos: Vec3, head: Vec3) -> Quat {
 
 impl Body {
     pub fn new(pos: Vec3, rot: Quat, half: Vec2, state: State) -> Self {
-        Self { pos, rot, half, state, gap: GAP_EM * EM, ports: None, leaves: None, lag: Vec3::ZERO, turn: Quat::IDENTITY, trail: VecDeque::new() }
+        Self { pos, rot, half, state, gap: GAP_EM * EM, ports: None, settings: None, leaves: None, lag: Vec3::ZERO, turn: Quat::IDENTITY, trail: VecDeque::new() }
     }
 
     /// Can be gripped and its node dragged.
@@ -364,14 +374,14 @@ impl Body {
         self.place(at.extend(0.0), eye)
     }
 
-    /// The centre of the three-dot button, on the right as the viewer at `eye` sees it.
-    pub fn dots(&self, eye: Vec3) -> Vec3 {
-        self.place(self.dots_at(), eye)
-    }
-
-    /// The same for [`Self::place`].
+    /// The centre of the three-dot button, on the right as the viewer sees it, for [`Self::place`].
     pub fn dots_at(&self) -> Vec3 {
         Vec3::new(self.half.x, -self.half.y + (DOTS_UP_EM * EM).min(self.half.y), self.gap)
+    }
+
+    /// The centre of the settings button, if it has one, for [`Self::place`].
+    pub fn settings_at(&self) -> Option<Vec3> {
+        Some(Vec3::new(self.half.x, -self.half.y + self.settings? * EM, self.gap))
     }
 
     /// A point given from the centre, x right, y up and z towards the viewer at `eye`.
@@ -389,14 +399,23 @@ impl Body {
         ((on.abs() - half).max_element() <= 0.0).then_some((t, on))
     }
 
-    /// Distance to the three-dot button, if a press of a hand there would be on it.
-    pub fn on_dots(&self, at: Pose, limit: f32, eye: Vec3) -> Option<f32> {
-        let to = self.dots(eye) - at.0;
-        if to.length() <= DOTS_REACH {
-            return Some(to.length());
-        }
-        let t = to.dot(at.1 * Vec3::NEG_Z);
-        (t > 0.0 && t < limit && (at.1 * Vec3::NEG_Z * t).distance(to) <= DOTS_HIT * (1.0 + 0.5 * t)).then_some(t)
+    /// The button on the right edge that a press of a hand there would be on, how far away it is,
+    /// and whether that is on the button itself, not only close to it.
+    pub fn on_round(&self, at: Pose, limit: f32, eye: Vec3) -> Option<(Round, f32, bool)> {
+        let dir = at.1 * Vec3::NEG_Z;
+        let meets = |(round, center): (Round, Vec3)| {
+            let to = self.place(center, eye) - at.0;
+            if to.length() <= DOTS_REACH {
+                return Some((round, to.length(), to.length()));
+            }
+            let t = to.dot(dir);
+            let off = (dir * t).distance(to);
+            (t > 0.0 && t < limit && off <= DOTS_HIT * (1.0 + 0.5 * t)).then_some((round, t, off))
+        };
+        let all = [Some((Round::Dots, self.dots_at())), self.settings_at().map(|at| (Round::Settings, at))];
+        // The room around them overlaps: the closer one counts.
+        let found = all.into_iter().flatten().filter_map(meets).min_by(|a, b| a.2.total_cmp(&b.2));
+        found.map(|(round, d, off)| (round, d, off <= DOTS_RADIUS_EM * EM))
     }
 
     /// Distance from a point to the object's box (0 inside).

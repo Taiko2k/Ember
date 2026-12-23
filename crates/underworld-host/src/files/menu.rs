@@ -11,6 +11,7 @@ use crate::input::hints::{Button, Hints, Way};
 
 /// Rows shown at once, without Trash, which always is; and choices in a second panel.
 pub const ROWS: usize = 6;
+pub const CHOICES: usize = 8;
 
 pub const OPEN: &str = "underworld.open";
 pub const SHOW: &str = "underworld.show";
@@ -20,6 +21,8 @@ pub const PUT_AWAY: &str = "underworld.put-away";
 pub const TRASH: &str = "underworld.trash";
 /// Not an item: what is chosen or entered at an input.
 pub const INPUT: &str = "underworld.input";
+/// The last row of a list of settings: the ordinary menu.
+pub const MORE: &str = "underworld.more";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Source {
@@ -60,7 +63,43 @@ pub enum Panel {
     Confirm { title: String, detail: Option<Detail> },
     /// A text box that holds the file's name, with Cancel, and `confirm`, which is preselected.
     Text { title: String, confirm: String },
-    Choices { title: String, choices: Vec<Choice> },
+    Choices { title: String, choices: Vec<Choice>, picks: Picks },
+}
+
+/// How things stand with some choices, by their ids.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Picks {
+    pub chosen: Option<String>,
+    /// They can't be chosen now.
+    pub dim: Vec<String>,
+    /// Small text at the right of some.
+    pub hints: Vec<(String, String)>,
+}
+
+/// Something to set on a gizmo: a row in its list, with what can be chosen beside that.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Setting {
+    pub id: String,
+    pub label: String,
+    pub choices: Vec<Choice>,
+    pub picks: Picks,
+    /// It can't be set now, and this stands in place of what is chosen.
+    pub fixed: Option<String>,
+    /// A line below it sets it apart from the others.
+    pub apart: bool,
+}
+
+impl Setting {
+    /// What it is set to.
+    pub fn value(&self) -> &str {
+        let chosen = || self.choices.iter().find(|c| Some(&c.id) == self.picks.chosen.as_ref());
+        self.fixed.as_deref().or_else(|| Some(chosen()?.label.as_str())).unwrap_or_default()
+    }
+
+    fn item(&self) -> Item {
+        let panel = Panel::Choices { title: self.label.clone(), choices: self.choices.clone(), picks: self.picks.clone() };
+        Item { id: self.id.clone(), label: self.label.clone(), icon: String::new(), source: Source::Underworld, applies: Applies::default(), panel: self.fixed.is_none().then_some(panel) }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -149,6 +188,8 @@ pub enum Outcome {
     Nothing,
     Moved,
     Close,
+    /// That can't be had now.
+    Refused,
     Chosen(Chosen),
 }
 
@@ -161,13 +202,13 @@ pub struct Place {
 }
 
 impl Place {
-    /// Of `count`, the first `scrolled` ones scroll.
-    fn go(&mut self, to: usize, count: usize, scrolled: usize) -> bool {
+    /// Of `count`, the first `scrolled` ones scroll, and `rows` of them show.
+    fn go(&mut self, to: usize, count: usize, scrolled: usize, rows: usize) -> bool {
         let to = to.min(count.saturating_sub(1));
         let moved = to != self.at;
         self.at = to;
         if to < scrolled {
-            self.first = self.first.clamp((to + 1).saturating_sub(ROWS), to);
+            self.first = self.first.clamp((to + 1).saturating_sub(rows), to);
         }
         moved
     }
@@ -184,6 +225,11 @@ pub struct Menu {
     name: (String, bool),
     /// Only the second panel is there, for this input of a gizmo.
     pub alone: Option<usize>,
+    /// It is the list of a gizmo's settings: these, and then [`MORE`]. It stays when something
+    /// is chosen.
+    pub settings: Option<Vec<Setting>>,
+    /// It was opened with [`MORE`], and back leads there.
+    pub from_settings: bool,
     /// When it, and the second panel, opened, s.
     pub since: f64,
     pub second_since: f64,
@@ -192,7 +238,7 @@ pub struct Menu {
 
 impl Menu {
     pub fn new(items: Vec<Item>, name: (String, bool), now: f64) -> Self {
-        Self { items, place: Place::default(), second: None, text: None, name, alone: None, since: now, second_since: now, interacted: now }
+        Self { items, place: Place::default(), second: None, text: None, name, alone: None, settings: None, from_settings: false, since: now, second_since: now, interacted: now }
     }
 
     /// A list or a text box for an input of a gizmo.
@@ -203,20 +249,88 @@ impl Menu {
         m
     }
 
+    /// The settings of a gizmo. `at_more`: back from the ordinary menu.
+    pub fn of_settings(settings: Vec<Setting>, at_more: bool, now: f64) -> Self {
+        let mut m = Self::new(Vec::new(), Default::default(), now);
+        m.list(settings);
+        m.place.at = if at_more { m.items.len() - 1 } else { m.settable(0, true).unwrap_or(0) };
+        m
+    }
+
+    fn list(&mut self, settings: Vec<Setting>) {
+        let more = Item { id: MORE.into(), label: "More".into(), icon: "file:dots".into(), source: Source::Underworld, applies: Applies::default(), panel: None };
+        self.items = settings.iter().map(Setting::item).chain([more]).collect();
+        self.settings = Some(settings);
+    }
+
+    /// They are different now; what is selected stays selected.
+    pub fn renew(&mut self, settings: Vec<Setting>) {
+        if self.settings.as_ref().is_none_or(|s| *s == settings) {
+            return;
+        }
+        let at = self.items.get(self.place.at).map(|i| i.id.clone());
+        let answer = self.second.and_then(|p| match self.panel()? {
+            Panel::Choices { choices, .. } => choices.get(p.at).map(|c| c.id.clone()),
+            _ => None,
+        });
+        self.list(settings);
+        let found = self.items.iter().position(|i| Some(&i.id) == at.as_ref());
+        self.place.at = found.filter(|i| self.can_set(*i)).or_else(|| self.settable(0, true)).unwrap_or(0);
+        if found != Some(self.place.at) || self.answers() == 0 {
+            self.back();
+        } else if let Some(p) = self.second {
+            let same = if let Some(Panel::Choices { choices, .. }) = self.panel() { choices.iter().position(|c| Some(&c.id) == answer.as_ref()) } else { None };
+            self.hover_answer(same.unwrap_or(p.at));
+        }
+    }
+
+    /// A row of the settings that something can be done with.
+    fn can_set(&self, i: usize) -> bool {
+        self.settings.as_ref().is_none_or(|s| s.get(i).is_none_or(|s| s.fixed.is_none()))
+    }
+
+    /// The first such row from `i` on, down or up.
+    fn settable(&self, i: usize, down: bool) -> Option<usize> {
+        if down { (i..self.items.len()).find(|i| self.can_set(*i)) } else { (0..=i).rev().find(|i| self.can_set(*i)) }
+    }
+
+    /// The row next to the selected one.
+    fn next(&self, down: bool) -> usize {
+        let at = self.place.at;
+        let next = if down { Some(at + 1) } else { at.checked_sub(1) };
+        next.and_then(|n| self.settable(n, down)).unwrap_or(at)
+    }
+
+    /// The one that opens the ordinary menu.
+    fn is_more(&self, i: usize) -> bool {
+        self.settings.is_some() && i + 1 == self.items.len()
+    }
+
     pub fn panel(&self) -> Option<&Panel> {
         self.items.get(self.place.at)?.panel.as_ref()
     }
 
-    /// How many items scroll: Trash stays where it is.
+    /// How many items scroll: Trash stays where it is, and More.
     pub fn scrolled(&self) -> usize {
-        self.items.len() - usize::from(self.items.last().is_some_and(|i| i.id == TRASH))
+        self.items.len() - usize::from(self.items.last().is_some_and(|i| i.id == TRASH || i.id == MORE))
     }
 
     /// Buttons or choices in the open second panel.
     /// It has the whole thumbstick: see [`super::Files::stick`].
     pub fn hints(&self, out: &mut Hints) {
         out.add(Button::Stick, Way::UpDown, "Choose");
-        out.add(Button::Stick, Way::Left, "Back");
+        out.add(Button::Stick, Way::Left, match self.second {
+            None if self.settings.is_some() => "Close",
+            None if self.from_settings => "Settings",
+            _ => "Back",
+        });
+        if self.settings.is_some() {
+            out.add(Button::Stick, Way::Right, match self.second {
+                Some(_) => "Set",
+                None if self.is_more(self.place.at) => "Menu",
+                None => "Open",
+            });
+        }
         let asks = matches!(self.panel(), Some(Panel::Confirm { .. } | Panel::Text { .. }));
         if if self.second.is_some() { asks } else { self.answers() > 0 } {
             out.add(Button::Stick, Way::Right, "Next");
@@ -236,22 +350,24 @@ impl Menu {
         let moved = |m| if m { Outcome::Moved } else { Outcome::Nothing };
         let (count, scrolled, answers) = (self.items.len(), self.scrolled(), self.answers());
         let confirm = matches!(self.panel(), Some(Panel::Confirm { .. } | Panel::Text { .. }));
+        let setting = self.settings.is_some();
+        let (up, down, more) = (self.next(false), self.next(true), self.is_more(self.place.at));
         if let Some(p) = &mut self.second {
             return match key {
-                Key::Up => moved(p.go(p.at.saturating_sub(1), answers, answers)),
-                Key::Down => moved(p.go(p.at + 1, answers, answers)),
-                Key::Right if confirm => moved(p.go(1, answers, answers)),
-                Key::Right => Outcome::Nothing,
+                Key::Up => moved(p.go(p.at.saturating_sub(1), answers, answers, CHOICES)),
+                Key::Down => moved(p.go(p.at + 1, answers, answers, CHOICES)),
+                Key::Right if confirm => moved(p.go(1, answers, answers, CHOICES)),
+                Key::Right if !setting => Outcome::Nothing,
                 Key::Left => self.leave(),
-                Key::Select => {
+                Key::Right | Key::Select => {
                     let at = p.at;
                     self.answer(at)
                 }
             };
         }
         match key {
-            Key::Up => moved(self.place.go(self.place.at.saturating_sub(1), count, scrolled)),
-            Key::Down => moved(self.place.go(self.place.at + 1, count, scrolled)),
+            Key::Up => moved(self.place.go(up, count, scrolled, ROWS)),
+            Key::Down => moved(self.place.go(down, count, scrolled, ROWS)),
             Key::Left => Outcome::Close,
             Key::Right | Key::Select if answers > 0 => {
                 if let Some(Panel::Text { .. }) = self.panel() {
@@ -260,9 +376,16 @@ impl Menu {
                 // Cancel first where something could be lost.
                 self.second = Some(Place { at: usize::from(self.text.is_some()), first: 0 });
                 self.second_since = now;
+                if let Some(Panel::Choices { choices, picks, .. }) = self.panel()
+                    && let Some(at) = choices.iter().position(|c| Some(&c.id) == picks.chosen.as_ref())
+                {
+                    self.hover_answer(at);
+                }
                 Outcome::Moved
             }
-            Key::Right => Outcome::Nothing,
+            Key::Select if !self.can_set(self.place.at) => Outcome::Refused,
+            Key::Right if !more => Outcome::Nothing,
+            Key::Right => self.chosen(None),
             Key::Select => self.chosen(None),
         }
     }
@@ -273,7 +396,7 @@ impl Menu {
     }
 
     /// Out of the second panel.
-    fn back(&mut self) {
+    pub fn back(&mut self) {
         (self.second, self.text) = (None, None);
     }
 
@@ -292,8 +415,11 @@ impl Menu {
         match self.panel() {
             Some(Panel::Text { .. }) if at == 1 => self.chosen(self.text.as_ref().map(TextBox::text)),
             Some(Panel::Confirm { .. }) if at == 1 => self.chosen(None),
-            Some(Panel::Choices { choices, .. }) => {
+            Some(Panel::Choices { choices, picks, .. }) => {
                 let choice = choices.get(at).map(|c| c.id.clone());
+                if choice.as_ref().is_some_and(|c| picks.dim.contains(c)) {
+                    return Outcome::Refused;
+                }
                 self.chosen(choice)
             }
             _ => self.leave(),
@@ -310,23 +436,26 @@ impl Menu {
             self.back();
             return Outcome::Moved;
         }
+        if !self.can_set(at) {
+            return Outcome::Refused;
+        }
         self.hover_item(at);
         self.key(Key::Select, now)
     }
 
     /// The laser came to an item. It closes the second panel of another one.
     pub fn hover_item(&mut self, at: usize) -> bool {
-        if at == self.place.at {
+        if at == self.place.at || !self.can_set(at) {
             return false;
         }
         self.back();
         let (count, scrolled) = (self.items.len(), self.scrolled());
-        self.place.go(at, count, scrolled)
+        self.place.go(at, count, scrolled, ROWS)
     }
 
     pub fn hover_answer(&mut self, at: usize) -> bool {
         let answers = self.answers();
-        self.second.as_mut().is_some_and(|p| p.go(at, answers, answers))
+        self.second.as_mut().is_some_and(|p| p.go(at, answers, answers, CHOICES))
     }
 }
 
@@ -379,7 +508,7 @@ mod tests {
     #[test]
     fn an_added_item_comes_before_trash_and_reports_its_choice() {
         let choices = ["JPEG", "WebP"].map(|c| Choice { id: c.to_lowercase(), label: c.into() }).to_vec();
-        let convert = added("printer.convert", "Convert", Applies { extensions: vec!["png".into()], ..Default::default() }, Some(Panel::Choices { title: "Convert to".into(), choices }));
+        let convert = added("printer.convert", "Convert", Applies { extensions: vec!["png".into()], ..Default::default() }, Some(Panel::Choices { title: "Convert to".into(), choices, picks: Picks::default() }));
         let extra = [
             convert,
             // None of these may pass for one of Underworld's.

@@ -92,7 +92,7 @@ use look::{Dots, Face, Glow, Kind, Look, Mark, Page, Side, Stack, View};
 use menu::{Chosen, Item, Key, Menu, Outcome, Source};
 use name::{TextBox, Typed};
 pub use object::Node;
-use object::{Body, DOTS_RADIUS_EM, EM, GAP_EM, State};
+use object::{Body, DOTS_RADIUS_EM, EM, GAP_EM, Round, State};
 use preview::{About, Entry, Found, Listing, Loader, What};
 use temp::Temp;
 
@@ -192,6 +192,8 @@ struct Note {
 enum Part {
     /// The three-dot button.
     Dots,
+    /// The settings button of a gizmo.
+    Settings,
     Item(usize),
     /// In the second panel.
     Answer(usize),
@@ -291,6 +293,10 @@ impl Object {
         Some(page)
     }
 
+    fn has_settings(&self) -> bool {
+        matches!(&self.stuff, Stuff::Gizmo(g) if !g.settings().is_empty())
+    }
+
     fn parent_folder(&self) -> Option<&Path> {
         let [folder] = self.files.as_slice() else { return None };
         folder.parent().filter(|p| p.has_root())
@@ -382,6 +388,7 @@ impl Object {
             node_lit,
             node: self.body.real(),
             dots: self.body.real().then_some(dots),
+            settings: None,
             mark: matches!(self.stuff, Stuff::Folder(_) | Stuff::Text(_)).then_some(Mark::Transient),
             joins: false,
             drop_glow: None,
@@ -397,6 +404,7 @@ impl Object {
         let mut view = self.view(false, [Glow::Idle; 2], Dots::Idle, self.page(None, &[]));
         view.face = self.face(0.0, &|_| Glow::Idle, None);
         self.body.ports = view.face.as_ref().map(Face::ports);
+        self.body.settings = view.face.as_ref().and_then(Face::settings_up);
         self.body.half = view.half_m();
         self.body.gap = EM * if view.page.is_some() { FOLDER_GAP_EM } else if view.expanded || view.face.as_ref().is_some_and(|f| f.crop.is_some()) { THIN_GAP_EM } else { GAP_EM };
         if self.gun().is_some() {
@@ -442,7 +450,9 @@ impl Object {
             return [None, second];
         }
         let mut first = Side::items(m, kind);
-        let at = first.place(x, dots.y, -half.y);
+        // From the button that it belongs to.
+        let from = m.settings.as_ref().and_then(|_| self.body.settings_at()).unwrap_or(dots);
+        let at = first.place(x, from.y, -half.y);
         let second = Side::second(m, kind, &self.files, &if self.files.len() > 1 { self.about.label.clone() } else { self.about.name.clone() }).map(|mut side| {
             let bottom = at.y - first.half_m().y;
             let to = side.place(at.x + first.half_m().x, bottom + first.lit_height(), bottom);
@@ -1209,6 +1219,12 @@ impl Files {
         if self.solo.as_ref().is_some_and(|s| !self.objects.get(&s.object).is_some_and(|o| o.body.real())) {
             self.solo = None;
         }
+        if let Some((id, menu)) = self.menu.as_mut().filter(|m| m.1.settings.is_some())
+            && self.over.contains(&Some(*id))
+        {
+            // One may look at them for a while.
+            menu.interacted = now;
+        }
         if self.menu.as_ref().is_some_and(|(id, menu)| {
             !self.objects.get(id).is_some_and(|o| o.body.real()) || menu.alone.is_none() && now - menu.interacted >= MENU_IDLE
         }) {
@@ -1235,15 +1251,18 @@ impl Files {
         let free = self.objects.iter().filter(|(_, o)| o.body.real() && o.body.holder() != Some(hand));
         let mut found: Vec<((u32, Part), f32)> = Vec::new();
         for (id, o) in free {
-            if !o.menu_proxy {
-                found.extend(o.body.on_dots(at, limit, self.eye).map(|d| ((*id, Part::Dots), d)));
-            }
+            let round = o.body.on_round(at, limit, self.eye).filter(|_| !o.menu_proxy);
+            // Close to it is not enough where a gizmo has another button.
+            let mut round = round.map(|(r, d, exact)| ((*id, if r == Round::Dots { Part::Dots } else { Part::Settings }), d, exact));
             if !o.menu_proxy && let Some((d, on)) = o.body.beside(at, Vec3::ZERO, o.body.half, self.eye).filter(|h| h.0 <= limit) {
                 let button = if o.text_box().is_some() && o.can_edit() {
                     Some(0)
                 } else {
                     o.face(self.now, &|_| Glow::Idle, None).and_then(|f| f.button_at(on))
                 };
+                if button.is_some() && matches!(o.stuff, Stuff::Gizmo(_)) {
+                    round = round.filter(|r| r.2);
+                }
                 found.extend(button.map(|b| ((*id, Part::Button(b)), d)));
                 if let Some((handle, _)) = o.face(self.now, &|_| Glow::Idle, None).and_then(|f| f.crop?.handle_at(on, d)) {
                     found.push(((*id, Part::Crop(handle)), d));
@@ -1252,6 +1271,7 @@ impl Files {
                     found.push(((*id, Part::FolderUp), d));
                 }
             }
+            found.extend(round.map(|r| (r.0, r.1)));
             if !o.menu_proxy && o.show_save()
                 && let Some((d, _)) = o.body.beside(at, look::save_center(o.body.half), look::save_half(), self.eye).filter(|h| h.0 < limit)
             {
@@ -1292,7 +1312,7 @@ impl Files {
         self.grip[hand] = object::grip_target(bodies.clone(), hand, at, limit);
         let met = node.map(|((id, _), d)| (id, d)).or_else(|| object::laser_target(bodies.filter(|b| b.1.holder() != Some(hand)), at, limit));
         // The button is on the edge of its object's front sheet.
-        if let Some(((id, part), distance)) = part.filter(|(p, d)| met.is_none_or(|m| *d < m.1 && !(node.is_some() && matches!(p.1, Part::Button(_) | Part::Crop(_))) || p.0 == m.0 && (matches!(p.1, Part::Dots | Part::Player(_)) || matches!(p.1, Part::Button(_) | Part::FolderUp | Part::Crop(_)) && node.is_none()))) {
+        if let Some(((id, part), distance)) = part.filter(|(p, d)| met.is_none_or(|m| *d < m.1 && !(node.is_some() && matches!(p.1, Part::Button(_) | Part::Crop(_))) || p.0 == m.0 && (matches!(p.1, Part::Dots | Part::Settings | Part::Player(_)) || matches!(p.1, Part::Button(_) | Part::FolderUp | Part::Crop(_)) && node.is_none()))) {
             self.on_node[hand] = None;
             self.grip[hand] = (!self.objects[&id].menu_proxy).then_some(id);
             self.on_part[hand] = Some((id, part));
@@ -1304,7 +1324,7 @@ impl Files {
                 let moved = match (&mut self.menu, part) {
                     (Some((_, m)), Part::Item(i)) if m.second.is_none() => m.hover_item(i),
                     (Some((_, m)), Part::Answer(i)) => m.hover_answer(i),
-                    (_, Part::Dots | Part::Button(_) | Part::FolderUp | Part::Save | Part::Player(_) | Part::Crop(_) | Part::Bar(_)) => true,
+                    (_, Part::Dots | Part::Settings | Part::Button(_) | Part::FolderUp | Part::Save | Part::Player(_) | Part::Crop(_) | Part::Bar(_)) => true,
                     _ => false,
                 };
                 if moved {
@@ -1480,8 +1500,8 @@ impl Files {
 
     /// The thumbstick of a hand (x right, y forward). Holding an object, each flick forward or
     /// back moves it by a notch. Held back for longer, it starts a drag with this hand alone, and
-    /// then chooses the node (right, left) or cancels (forward). Right opens the menu, which then
-    /// has the stick. In an open folder that is held or pointed at, and has more files than it
+    /// then chooses the node (right, left) or cancels (forward). Right opens the menu, or the settings
+    /// of a gizmo that has some, and that then has the stick. In an open folder that is held or pointed at, and has more files than it
     /// shows, forward and back scroll. True: the stick is ours.
     pub fn stick(&mut self, hand: usize, stick: (f32, f32)) -> bool {
         let axis = |v: f32, was: i8| match v {
@@ -1539,7 +1559,12 @@ impl Files {
         }
         if let Some(id) = held.filter(|_| level && now.0 == 1 && was.0 != 1) {
             self.back[hand] = None;
-            self.open_menu(hand, id);
+            // The list has a row for the ordinary menu.
+            if self.objects[&id].has_settings() {
+                self.open_settings(hand, id, false);
+            } else {
+                self.open_menu(hand, id);
+            }
             return true;
         }
         if let Some(id) = held.filter(|id| level && now.0 == -1 && self.objects[id].show.is_some()) {
@@ -1624,6 +1649,22 @@ impl Files {
         self.menu = Some((id, Menu::new(items, (o.about.name.clone(), o.about.kind == Kind::Folder), self.now)));
         self.feel.push(Feel::Click(hand));
         log::info!("[files] menu of object {id} opened");
+    }
+
+    /// The list of a gizmo's settings, in place of its menu. `at_more`: back from that.
+    fn open_settings(&mut self, hand: usize, id: u32, at_more: bool) {
+        let now = self.now;
+        let Some(o) = self.objects.get_mut(&id).filter(|o| !o.busy) else { return };
+        let Stuff::Gizmo(g) = &o.stuff else { return };
+        let settings = g.settings().to_vec();
+        if settings.is_empty() {
+            return self.close_menu();
+        }
+        o.note = None;
+        self.writing = None;
+        self.menu = Some((id, Menu::of_settings(settings, at_more, now)));
+        self.feel.push(Feel::Click(hand));
+        log::info!("[files] settings of object {id} opened");
     }
 
     /// An app was asked to move a file of this object, something in it, or a folder it is in.
@@ -1768,11 +1809,12 @@ impl Files {
             menu.interacted = now;
         }
         match (part, &mut self.menu) {
-            (Part::Dots, Some((open, _))) if *open == id => {
+            (Part::Dots | Part::Settings, Some((open, m))) if *open == id && m.settings.is_some() == (part == Part::Settings) => {
                 self.close_menu();
                 self.feel.push(Feel::Click(hand));
             }
             (Part::Dots, _) => self.open_menu(hand, id),
+            (Part::Settings, _) => self.open_settings(hand, id, false),
             (Part::Button(i), _) => self.press_button(hand, id, i),
             (Part::Crop(handle), _) => self.take_handle(hand, id, handle),
             (Part::Save, _) => self.save_text(hand, id),
@@ -1802,7 +1844,21 @@ impl Files {
         match outcome {
             Outcome::Nothing => return,
             Outcome::Moved => {}
+            Outcome::Refused => return self.feel.push(Feel::Refuse(hand)),
+            Outcome::Close if self.menu.as_ref().is_some_and(|m| m.1.from_settings) => return self.open_settings(hand, id, true),
             Outcome::Close => self.close_menu(),
+            Outcome::Chosen(Chosen { item, source: Source::Underworld, .. }) if item == menu::MORE => {
+                self.open_menu(hand, id);
+                if let Some((_, m)) = &mut self.menu {
+                    m.from_settings = m.settings.is_none();
+                }
+                return;
+            }
+            Outcome::Chosen(Chosen { item, choice: Some(choice), .. }) if self.menu.as_ref().is_some_and(|m| m.1.settings.is_some()) => {
+                // The list stays.
+                self.menu.as_mut().unwrap().1.back();
+                self.set(id, item, choice);
+            }
             Outcome::Chosen(Chosen { item, choice: Some(name), source: Source::Underworld }) if item == menu::RENAME => self.rename(id, &name),
             Outcome::Chosen(Chosen { item, choice, source: Source::Underworld }) if item == menu::INPUT => {
                 let input = self.menu.as_ref().and_then(|m| m.1.alone);
@@ -2099,11 +2155,11 @@ impl Files {
         Some(o.body.place(o.page(None, &[])?.center(tile)?.extend(0.0), self.eye))
     }
 
-    /// The three-dot button of the `n`th object, or an item of its open menu, or an answer in the
+    /// The three-dot button of the `n`th object (`second`: its settings button), or an item of its open menu, or an answer in the
     /// second panel (`underworldctl aim`).
     pub fn aim_menu(&self, n: usize, second: bool, part: Option<usize>) -> Option<Vec3> {
         let (id, o) = self.objects.iter().filter(|(_, o)| o.body.real()).nth(n)?;
-        let Some(part) = part else { return Some(o.body.dots(self.eye)) };
+        let Some(part) = part else { return Some(o.body.place(if second { o.body.settings_at()? } else { o.body.dots_at() }, self.eye)) };
         let (_, m) = self.menu.as_ref().filter(|m| m.0 == *id)?;
         let (side, center, _) = o.beside(Some(m))[usize::from(second)].take()?;
         Some(o.body.place(center + side.center(part)?.extend(0.0), self.eye))
@@ -2191,7 +2247,8 @@ impl Files {
                 }
             }
             let menu = self.menu.as_ref().filter(|m| m.0 == id).map(|m| &m.1);
-            let dots = if menu.is_some() { Dots::Open } else if self.on_part.contains(&Some((id, Part::Dots))) { Dots::Lit } else { Dots::Idle };
+            let round = |part, open: bool| if open { Dots::Open } else if self.on_part.contains(&Some((id, part))) { Dots::Lit } else { Dots::Idle };
+            let dots = round(Part::Dots, menu.is_some_and(|m| m.settings.is_none()));
             let tile = self.on_tile.iter().flatten().find(|t| t.0 == id).map(|t| t.1);
             let out_of_it: Vec<&Path> = held.iter().filter(|h| h.0 == id).map(|h| h.1.as_path()).collect();
             let lit = [0, 1].into_iter().any(|h| self.grip[h] == Some(id) && !matches!(self.on_part[h], Some((_, Part::Item(_) | Part::Answer(_))) | Some((_, Part::Crop(crop::Handle { x: 1 | -1, .. } | crop::Handle { y: 1 | -1, .. })))));
@@ -2203,6 +2260,7 @@ impl Files {
             if !o.files.is_empty() && o.files.iter().all(|f| self.temp.holds(f)) {
                 view.mark = Some(Mark::Temporary);
             }
+            view.settings = o.body.settings.filter(|_| view.dots.is_some()).map(|up| (round(Part::Settings, menu.is_some_and(|m| m.settings.is_some())), up));
             view.joins = joining.contains(&id);
             view.drop_glow = drop_glow;
             view.save_lit = self.on_part.contains(&Some((id, Part::Save)));
@@ -2326,6 +2384,9 @@ pub fn family(panel: PanelId) -> u64 {
     // Windows' families are odd.
     u64::from(panel.0 / PANELS) * 2 + 2
 }
+
+#[cfg(test)]
+mod settings_tests;
 
 #[cfg(test)]
 mod tests {
@@ -2960,7 +3021,7 @@ mod tests {
     use gizmo::{Ask, Goal, Value};
 
     /// Hand 0 aims from the front, so that the laser meets only one of them.
-    fn front(to: Vec3) -> Pose {
+    pub(super) fn front(to: Vec3) -> Pose {
         (Vec3::new(to.x, to.y, 0.5), Quat::IDENTITY)
     }
 
@@ -3882,7 +3943,7 @@ mod tests {
         fn board(f: &Files, id: u32) -> gizmo::Board {
             of(f, id).board.clone().unwrap_or_default()
         }
-        r.until(|f| board(f, id).pills().count() > 0);
+        r.until(|f| !board(f, id).settings.is_empty());
         let place = r.body(id).pos;
 
         // Several in one object, by wire; then one by bringing the two together.
@@ -3901,21 +3962,33 @@ mod tests {
         r.files.grip_up(1);
         r.until(|f| board(f, id).ready && board(f, id).title == "short.mp4" && of(f, id).picture.is_some());
 
-        // A pill, and the button.
+        // A setting, and the button.
         let press = |r: &mut Rig, at: Vec3| {
             r.files.point(0, front(at), 9.0);
             assert!(r.files.press(0));
             r.run(&[], 2);
         };
-        let n = board(&r.files, id).pills().position(|(s, c)| s.id == "quality" && c.id == "high").unwrap();
         let number = r.files.objects.keys().position(|k| *k == id).unwrap();
-        let (high, go) = (r.files.aim_button(number, n + 1).unwrap(), r.files.aim_button(number, 0).unwrap());
-        press(&mut r, high);
-        r.until(|f| board(f, id).settings[0].chosen.as_deref() == Some("custom"));
+        for (second, part) in [(true, None), (false, Some(3)), (true, Some(2))] {
+            let at = r.files.aim_menu(number, second, part).unwrap();
+            press(&mut r, at);
+        }
+        r.until(|f| board(f, id).settings[0].picks.chosen.as_deref() == Some("custom"));
+        assert_eq!(board(&r.files, id).words, "Custom  ·  High quality");
+        let go = r.files.aim_button(number, 0).unwrap();
         // The long one first, so that there is time to look.
         r.files.set_input(id, 0, Value::Files(vec![long, short]), None);
         press(&mut r, go);
         r.until(|f| of(f, id).bars.len() == 2);
+        assert!(r.files.menu.as_ref().is_some_and(|m| m.1.settings.is_some()), "the list is still there");
+        // What is set while it works is for the next one.
+        for (second, part) in [(false, 1), (true, 1)] {
+            let at = r.files.aim_menu(number, second, Some(part)).unwrap();
+            press(&mut r, at);
+        }
+        r.until(|f| board(f, id).settings[1].value() != "MP4");
+        assert!(of(&r.files, id).bars.iter().all(|b| b.detail.starts_with("MP4, 1080p")), "{:?}", of(&r.files, id).bars);
+        assert_eq!(of(&r.files, id).run().as_deref(), Some("Add to queue"));
         assert_eq!((r.body(id).pos, r.files.aim_button(number, 0)), (place, Some(go)), "it stays where it is");
         r.files.sync(&mut Retained::default(), HEAD.unwrap(), r.now);
         assert!(r.files.objects[&id].stack.is_some());

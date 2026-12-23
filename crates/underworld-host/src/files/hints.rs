@@ -117,7 +117,7 @@ impl Files {
             _ => "Connect",
         });
         out.release(Button::Grip, join.or(page).unwrap_or("Let go"));
-        out.add(Button::Stick, Way::Right, "Menu");
+        out.add(Button::Stick, Way::Right, if o.has_settings() { "Settings" } else { "Menu" });
         if let Some(show) = &o.show {
             out.add(Button::Stick, Way::Left, if show.wanted() { "Pause" } else { "Play" });
         }
@@ -242,7 +242,8 @@ impl Files {
 
     fn part_hints(&self, id: u32, o: &Object, part: Part, out: &mut Hints) {
         match part {
-            Part::Dots => out.press(if self.menu.as_ref().is_some_and(|m| m.0 == id) { "Close menu" } else { "Menu" }),
+            Part::Dots => out.press(if self.menu.as_ref().is_some_and(|m| m.0 == id && m.1.settings.is_none()) { "Close menu" } else { "Menu" }),
+            Part::Settings => out.press(if self.menu.as_ref().is_some_and(|m| m.0 == id && m.1.settings.is_some()) { "Close settings" } else { "Settings" }),
             Part::Item(_) | Part::Answer(_) => out.press("Choose"),
             Part::Button(i) => match &o.stuff {
                 Stuff::Gizmo(g) if i > 0 && g.needs.is_none() && let Some(c) = &g.crop => {
@@ -255,11 +256,6 @@ impl Files {
                             Control::Turn(_) => "Turn picture",
                             Control::Run => "",
                         });
-                    }
-                }
-                Stuff::Gizmo(g) if i > 0 && g.needs.is_none() && let Some(b) = &g.board => {
-                    if b.pills().nth(i - 1).is_some() {
-                        out.press("Choose");
                     }
                 }
                 Stuff::Gizmo(_) => {

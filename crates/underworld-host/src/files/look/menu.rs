@@ -6,11 +6,11 @@ use std::path::PathBuf;
 use underworld_proto::display::{Border, DisplayList, Fill, Image, Primitive, Radii, Rect, Rgba};
 use glam::Vec2;
 
-use super::super::menu::{Detail, Menu, Panel, ROWS, TRASH};
+use super::super::menu::{CHOICES, Detail, Menu, Panel, Picks, ROWS, Setting, TRASH};
 use super::super::name::TextBox;
 use super::super::object::EM;
 use super::super::shown;
-use super::{AMBER, DARK, Kind, Look, PALE, PX, RADIUS, WHITE, vertical};
+use super::{AMBER, CYAN, DARK, Kind, Look, PALE, PX, RADIUS, WHITE, vertical};
 
 /// Left of each panel: the line to where it comes from, px.
 const STEM: f32 = 13.0;
@@ -25,6 +25,10 @@ const DETAIL: f32 = 29.0;
 const DETAIL_SIZE: f32 = 10.5;
 /// The text box from here, and the buttons below it and its message.
 const FIELD: (f32, f32) = (31.0, 86.0);
+/// Text on a lit row.
+const WARM: Rgba = Rgba::new(255, 224, 184, 255);
+/// What can't be set or chosen now.
+const FAINT: f32 = 0.45;
 const TRASH_RED: Rgba = Rgba::new(255, 122, 107, 255);
 
 #[derive(Clone, Debug, PartialEq)]
@@ -53,7 +57,9 @@ pub enum Content {
     /// Trash is apart from the others; its place.
     Items { rows: Rows, trash: Option<(Row, usize)> },
     Confirm { title: String, line: String, detail: Option<String>, lit: usize },
-    Choices { title: String, rows: Rows },
+    Choices { title: String, rows: Rows, picks: Picks, ids: Vec<String> },
+    /// The settings of a gizmo, all of them, and a row for its ordinary menu.
+    List { settings: Vec<Setting>, more: Row, lit: usize },
     Text { title: String, confirm: String, text: TextBox, lit: usize },
     Note { text: String, bad: bool },
     /// Beside the end of a wire: why it doesn't go there.
@@ -68,9 +74,9 @@ pub struct Side {
     pub stem: f32,
 }
 
-fn rows(all: Vec<Row>, first: usize, lit: usize) -> Rows {
-    let below = all.len() > first + ROWS;
-    Rows { shown: all.into_iter().skip(first).take(ROWS).collect(), first, below, lit }
+fn rows(all: Vec<Row>, first: usize, lit: usize, most: usize) -> Rows {
+    let below = all.len() > first + most;
+    Rows { shown: all.into_iter().skip(first).take(most).collect(), first, below, lit }
 }
 
 impl Side {
@@ -78,8 +84,12 @@ impl Side {
     pub fn items(m: &Menu, kind: Kind) -> Self {
         let row = |i: &super::super::menu::Item| Row { label: i.label.clone(), icon: Some(i.icon.clone()), danger: i.id == TRASH, more: i.panel.is_some() };
         let scrolled = m.scrolled();
+        if let (Some(settings), Some(more)) = (&m.settings, m.items.last()) {
+            // Gizmos have this colour themselves.
+            return Self { kind, content: Content::List { settings: settings.clone(), more: Row { more: true, ..row(more) }, lit: m.place.at }, stem: 0.0 };
+        }
         let trash = m.items.get(scrolled).map(|i| (row(i), scrolled));
-        Self { kind, content: Content::Items { rows: rows(m.items[..scrolled].iter().map(row).collect(), m.place.first, m.place.at), trash }, stem: 0.0 }
+        Self { kind, content: Content::Items { rows: rows(m.items[..scrolled].iter().map(row).collect(), m.place.first, m.place.at, ROWS), trash }, stem: 0.0 }
     }
 
     /// What is open beside it. `line`: the file's name.
@@ -94,9 +104,10 @@ impl Side {
                 Content::Confirm { title: title.clone(), line: shown::plain(line), detail, lit: place.at }
             }
             Panel::Text { title, confirm } => Content::Text { title: title.clone(), confirm: confirm.clone(), text: m.text.clone()?, lit: place.at },
-            Panel::Choices { title, choices } => {
+            Panel::Choices { title, choices, picks } => {
                 let all = choices.iter().map(|c| Row { label: c.label.clone(), icon: None, danger: false, more: false }).collect();
-                Content::Choices { title: title.clone(), rows: rows(all, place.first, place.at) }
+                let ids = choices.iter().map(|c| c.id.clone()).collect();
+                Content::Choices { title: title.clone(), rows: rows(all, place.first, place.at, CHOICES), picks: picks.clone(), ids }
             }
         };
         Some(Self { kind, content, stem: 0.0 })
@@ -116,12 +127,20 @@ impl Side {
             Content::Items { rows, trash } => (158.0, 2.0 * PAD + rows.shown.len() as f32 * ROW + if trash.is_some() { APART + ROW } else { 0.0 }),
             Content::Confirm { detail, .. } => (if detail.is_some() { 232.0 } else { 190.0 }, self.buttons_at() + BUTTON + 10.0),
             Content::Text { .. } => (250.0, FIELD.1 + BUTTON + 10.0),
-            Content::Choices { rows, .. } => (150.0, 30.0 + rows.shown.len() as f32 * ROW + PAD),
+            Content::List { settings, .. } => (186.0, 2.0 * PAD + self.list_row(settings.len()).1 + ROW),
+            Content::Choices { rows, picks, .. } => (if picks.hints.is_empty() { 150.0 } else { 176.0 }, 30.0 + rows.shown.len() as f32 * ROW + PAD),
             // About as wide as its text.
             Content::Refused(why) => (44.0 + 7.2 * why.chars().count() as f32, 30.0),
             Content::Note { text, .. } => (232.0, if text.contains(". ") { 48.0 } else { 34.0 }),
         };
         Vec2::new(w + STEM, h)
+    }
+
+    /// Of a list, how far a row is below the first, and whether a line is above it.
+    fn list_row(&self, i: usize) -> (bool, f32) {
+        let Content::List { settings, .. } = &self.content else { return (false, 0.0) };
+        let above = |i: usize| i > 0 && (i == settings.len() || settings[i - 1].apart);
+        (above(i), i as f32 * ROW + (0..=i).filter(|i| above(*i)).count() as f32 * APART)
     }
 
     fn buttons_at(&self) -> f32 {
@@ -151,6 +170,7 @@ impl Side {
     pub fn lit_height(&self) -> f32 {
         let lit = match &self.content {
             Content::Items { rows, trash } => trash.as_ref().map(|t| t.1).filter(|t| *t == rows.lit).or(Some(rows.lit)),
+            Content::List { lit, .. } => Some(*lit),
             _ => None,
         };
         lit.and_then(|l| self.part(l)).map_or(0.0, |r| (self.size().y - r.y - r.h * 0.5) / PX * EM)
@@ -167,6 +187,7 @@ impl Side {
                 }
                 (rows.first..rows.first + rows.shown.len()).contains(&i).then(|| row(PAD, i - rows.first))
             }
+            Content::List { settings, .. } => (i <= settings.len()).then(|| row(PAD + self.list_row(i).1, 0)),
             Content::Choices { rows, .. } => (rows.first..rows.first + rows.shown.len()).contains(&i).then(|| row(30.0, i - rows.first)),
             Content::Confirm { .. } | Content::Text { .. } => {
                 let top = self.buttons_at();
@@ -180,6 +201,7 @@ impl Side {
     fn parts(&self) -> impl Iterator<Item = (usize, Rect)> + '_ {
         let (first, count) = match &self.content {
             Content::Items { rows, .. } | Content::Choices { rows, .. } => (rows.first, rows.shown.len()),
+            Content::List { settings, .. } => (0, settings.len() + 1),
             Content::Confirm { .. } | Content::Text { .. } => (0, 2),
             Content::Note { .. } | Content::Refused(_) => (0, 0),
         };
@@ -211,7 +233,8 @@ impl Look {
         let mut list = DisplayList::new([size.x, size.y], 2.0);
         let out = &mut list.prims;
         let red = matches!(s.content, Content::Confirm { .. } | Content::Note { bad: true, .. });
-        let (tone, line) = if red { (TRASH_RED, TRASH_RED) } else { (s.kind.color(), AMBER) };
+        let of_gizmo = matches!(s.content, Content::List { .. });
+        let (tone, line) = if red { (TRASH_RED, TRASH_RED) } else { (if of_gizmo { CYAN } else { s.kind.color() }, AMBER) };
         let y = size.y - s.stem;
         if !matches!(s.content, Content::Refused(_)) {
             out.push(Primitive::Line { from: [0.0, y], to: [STEM + 2.0, y], width: 1.8, color: line });
@@ -233,9 +256,24 @@ impl Look {
                     self.row(row, r, rows.lit == *i, out);
                 }
             }
-            Content::Choices { title, rows } => {
-                self.text(title, 12.0, 700, WHITE, STEM + PAD + 6.0, 8.0, size.x - STEM - 2.0 * PAD - 8.0, out);
-                self.rows(s, rows, size, out);
+            Content::List { settings, more, lit } => {
+                for (i, set) in settings.iter().enumerate() {
+                    self.setting(set, s.part(i).unwrap(), *lit == i, out);
+                }
+                self.row(more, s.part(settings.len()).unwrap(), *lit == settings.len(), out);
+                for i in (0..=settings.len()).filter(|i| s.list_row(*i).0) {
+                    let r = s.part(i).unwrap();
+                    let y = r.y - APART * 0.5;
+                    out.push(Primitive::Line { from: [r.x + 4.0, y], to: [r.right() - 4.0, y], width: 1.0, color: WHITE.with_alpha(0.2) });
+                }
+            }
+            Content::Choices { title, rows, picks, ids } => {
+                self.text(title, 12.0, 700, WHITE, STEM + PAD + 7.0, 8.0, size.x - STEM - 2.0 * PAD - 8.0, out);
+                for (k, row) in rows.shown.iter().enumerate() {
+                    let i = rows.first + k;
+                    self.choice(row, &ids[i], picks, s.part(i).unwrap(), rows.lit == i, out);
+                }
+                self.heads(s, rows, size, out);
             }
             Content::Confirm { title, line, detail, lit } => {
                 let (x, room) = (STEM + 13.0, size.x - STEM - 24.0);
@@ -318,7 +356,11 @@ impl Look {
             let i = rows.first + k;
             self.row(row, s.part(i).unwrap(), rows.lit == i, out);
         }
-        // Arrow heads where there is more.
+        self.heads(s, rows, size, out);
+    }
+
+    /// Arrow heads where there is more.
+    fn heads(&mut self, s: &Side, rows: &Rows, size: Vec2, out: &mut Vec<Primitive>) {
         let x = STEM + (size.x - STEM) * 0.5;
         let mut head = |y: f32, up: f32| {
             for side in [-5.0, 5.0] {
@@ -333,12 +375,51 @@ impl Look {
         }
     }
 
+    /// Its name, what it is set to, and that something opens from it.
+    fn setting(&mut self, set: &Setting, r: Rect, lit: bool, out: &mut Vec<Primitive>) {
+        let r = Rect::new(r.x + 1.0, r.y + 1.0, r.w - 1.0, r.h - 2.0);
+        if lit {
+            out.push(rounded(r, 7.0, Fill::Solid(AMBER.with_alpha(0.24)), Some(Border { width: 1.4, color: AMBER })));
+        }
+        let ink = |c: Rgba| if set.fixed.is_some() { c.with_alpha(FAINT) } else if lit { WARM } else { c };
+        let (x, end) = (r.x + 9.0, r.right() - 24.0);
+        let used = self.text(&set.label, 12.5, 500, ink(PALE), x, r.y + 5.0, 90.0, out);
+        let room = end - x - used - 10.0;
+        let value = self.width(set.value(), 12.5, 700).min(room);
+        self.text(set.value(), 12.5, 700, ink(WHITE), end - value, r.y + 5.0, room + 0.5, out);
+        if set.fixed.is_none() {
+            out.push(Primitive::Image(Image { id: "file:more".into(), rect: Rect::new(r.right() - 19.5, r.y + (r.h - 13.0) * 0.5, 13.0, 13.0), tint: Some(ink(PALE)) }));
+        }
+    }
+
+    /// With a tick if it is the one, and a hint at the right.
+    fn choice(&mut self, row: &Row, id: &String, picks: &Picks, r: Rect, lit: bool, out: &mut Vec<Primitive>) {
+        let (chosen, dim) = (picks.chosen.as_ref() == Some(id), picks.dim.contains(id));
+        let r = Rect::new(r.x + 1.0, r.y + 1.0, r.w - 1.0, r.h - 2.0);
+        let ink = |c: Rgba, a: f32| if lit { WARM } else { c }.with_alpha(if dim { FAINT } else { a });
+        if lit {
+            let faint = if dim { 0.4 } else { 1.0 };
+            out.push(rounded(r, 7.0, Fill::Solid(AMBER.with_alpha(0.24 * faint)), Some(Border { width: 1.4, color: AMBER.with_alpha(faint) })));
+        }
+        if chosen {
+            out.push(Primitive::Image(Image { id: "file:check".into(), rect: Rect::new(r.x + 6.5, r.y + (r.h - 13.0) * 0.5, 13.0, 13.0), tint: Some(CYAN.with_alpha(if dim { FAINT } else { 1.0 })) }));
+        }
+        // All of them make room for the tick, if one can have it.
+        let (x, end) = (r.x + if picks.chosen.is_some() { 26.0 } else { 7.0 }, r.right() - 8.0);
+        let used = self.text(&row.label, 12.5, if chosen { 700 } else { 600 }, ink(WHITE, 1.0), x, r.y + 5.0, end - x, out);
+        if let Some((_, hint)) = picks.hints.iter().find(|h| h.0 == *id) {
+            let room = end - x - used - 8.0;
+            let wide = self.width(hint, 10.5, 500).min(room);
+            self.text(hint, 10.5, 500, ink(PALE, 0.9), end - wide, r.y + 6.2, room + 0.5, out);
+        }
+    }
+
     fn row(&mut self, row: &Row, r: Rect, lit: bool, out: &mut Vec<Primitive>) {
         let r = Rect::new(r.x, r.y + 1.0, r.w, r.h - 2.0);
         let color = match (row.danger, lit) {
             (true, true) => DARK,
             (true, false) => TRASH_RED,
-            (false, true) => Rgba::new(255, 224, 184, 255),
+            (false, true) => WARM,
             (false, false) => WHITE,
         };
         if lit {
@@ -367,7 +448,7 @@ mod tests {
 
     fn menu(extra: usize) -> Menu {
         let choices = (0..9).map(|i| Choice { id: i.to_string(), label: format!("Choice {i}") }).collect();
-        let panel = Some(Panel::Choices { title: "Convert to".into(), choices });
+        let panel = Some(Panel::Choices { title: "Convert to".into(), choices, picks: Picks::default() });
         let added: Vec<Item> = (0..extra)
             .map(|i| Item { id: format!("x.{i}"), label: format!("An item with a long name {i}"), icon: "file:code".into(), source: Source::Added("x".into()), applies: Applies::default(), panel: panel.clone() })
             .collect();
@@ -431,7 +512,32 @@ mod tests {
         assert_eq!(s.parts().map(|p| p.0).collect::<Vec<_>>(), [4, 5, 6, 7, 8, 9, 14]);
         assert!(s.lit_height() > ROW / PX * EM);
         m.second = Some(Default::default());
-        assert_eq!(check(Side::second(&m, Kind::Image, &at, "a").unwrap()).parts().count(), ROWS);
+        assert_eq!(check(Side::second(&m, Kind::Image, &at, "a").unwrap()).parts().count(), CHOICES);
+    }
+
+    fn settings() -> Vec<Setting> {
+        let choices: Vec<Choice> = (0..8).map(|i| Choice { id: i.to_string(), label: format!("Choice {i}") }).collect();
+        let picks = Picks { chosen: Some("3".into()), dim: vec!["7".into()], hints: vec![("0".into(), "2560 × 1440".into())] };
+        let one = |id: &str, label: &str| Setting { id: id.into(), label: label.into(), choices: choices.clone(), picks: picks.clone(), ..Setting::default() };
+        vec![Setting { apart: true, ..one("a", "Preset") }, one("b", "Format"), Setting { fixed: Some("Automatic".into()), ..one("c", "Size") }, one("d", "A long name for a setting")]
+    }
+
+    #[test]
+    fn a_list_of_settings_has_all_its_rows_and_choices_in_view() {
+        let mut m = Menu::of_settings(settings(), false, 0.0);
+        let s = check(Side::items(&m, Kind::Code));
+        assert_eq!((s.parts().count(), s.size().y), (5, 14.0 + 5.0 * 28.0 + 2.0 * 9.0));
+        let rows: Vec<Rect> = s.parts().map(|p| p.1).collect();
+        assert!(rows.windows(2).all(|r| r[0].bottom() <= r[1].y), "none covers another");
+        assert_eq!((rows[1].y - rows[0].bottom(), rows[2].y - rows[1].bottom(), rows[4].y - rows[3].bottom()), (9.0, 0.0, 9.0));
+        // The first panel stands on the lower edge of its gizmo, and the line meets the row.
+        assert!((s.lit_height() * PX / EM - (s.size().y - 21.0)).abs() < 1e-3);
+        m.key(super::super::super::menu::Key::Select, 0.0);
+        let second = check(Side::second(&m, Kind::Code, &[], "").unwrap());
+        assert_eq!((second.parts().count(), second.size()), (8, Vec2::new(176.0 + STEM, 30.0 + 8.0 * 28.0 + 7.0)));
+        let list = Look::new().side(&second);
+        let ticks = list.prims.iter().filter(|p| matches!(p, Primitive::Image(i) if i.id == "file:check")).count();
+        assert_eq!(ticks, 1);
     }
 
     #[test]
