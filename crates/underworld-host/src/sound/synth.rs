@@ -7,7 +7,7 @@
 //! Each cue has a few variants (slightly different pitch and noise) that the mixer rotates
 //! through, so repeated ticks and key presses do not sound mechanical.
 
-use super::{CUES, Cue};
+use super::{CUES, Cue, dismiss};
 
 /// The playback rate the stream asks for; PipeWire converts if the device differs.
 pub const RATE: u32 = 48_000;
@@ -77,14 +77,15 @@ fn recipe(cue: Cue) -> Recipe {
             noise: (1.0, 0.006, 7000.0, 1400.0),
             peak: 0.34,
         },
+        Cue::Dismiss => unreachable!("made in super::dismiss"),
     }
 }
 
 /// Small deterministic noise source (xorshift32), so the sounds are the same every run.
-struct Noise(u32);
+pub(super) struct Noise(pub(super) u32);
 
 impl Noise {
-    fn next(&mut self) -> f32 {
+    pub(super) fn next(&mut self) -> f32 {
         let mut x = self.0;
         x ^= x << 13;
         x ^= x >> 17;
@@ -101,6 +102,9 @@ fn one_pole(corner_hz: f32, rate: f32) -> f32 {
 
 /// Synthesise one variant of a cue (mono, `rate` Hz).
 pub fn synth(cue: Cue, variant: usize, rate: u32) -> Vec<f32> {
+    if cue == Cue::Dismiss {
+        return dismiss::synth(variant, rate);
+    }
     let r = recipe(cue);
     let fs = rate as f32;
     let pitch = PITCH[variant % VARIANTS];
@@ -261,7 +265,7 @@ mod tests {
 
     #[test]
     fn sounds_are_short_soft_and_clean() {
-        for cue in CUES.into_iter().filter(|c| *c != Cue::Shutter) {
+        for cue in CUES.into_iter().filter(|c| !matches!(c, Cue::Shutter | Cue::Dismiss)) {
             for v in 0..VARIANTS {
                 let s = synth(cue, v, RATE);
                 let ms = s.len() as f32 * 1000.0 / RATE as f32;

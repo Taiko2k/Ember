@@ -18,6 +18,8 @@ pub enum Kind {
     Hover,
     /// A click on an Underworld control.
     Click,
+    /// An object is dismissed: feels like a click and has its own sound.
+    Dismiss,
     /// The agent needs the user (approval bubble appears).
     Attention,
     /// Something isn't possible: two short ones.
@@ -94,6 +96,7 @@ impl Haptics {
         match kind {
             Kind::Hover => self.sound.play(hand, Cue::Hover),
             Kind::Click => self.sound.play(hand, Cue::Click),
+            Kind::Dismiss => self.sound.play(hand, Cue::Dismiss),
             Kind::Attention | Kind::Refused => {}
         }
         if !self.cfg.enabled || (kind == Kind::Hover && !self.cfg.hover_enabled) {
@@ -101,7 +104,7 @@ impl Haptics {
         }
         let p = match kind {
             Kind::Hover => self.cfg.hover,
-            Kind::Click => self.cfg.click,
+            Kind::Click | Kind::Dismiss => self.cfg.click,
             Kind::Attention => self.cfg.attention,
             Kind::Refused => {
                 self.second.push((Instant::now() + PAIR, hand));

@@ -228,6 +228,8 @@ struct Object {
     source: Option<(u32, PathBuf)>,
     /// A file represented only by its menu while it remains inside a folder.
     menu_proxy: bool,
+    /// The hand that threw it or sent it to the trash, for when it goes.
+    sent_by: Option<usize>,
     editor: Option<TextBox>,
     text_origin: Option<text::disk::Origin>,
     saved_text: String,
@@ -416,6 +418,9 @@ pub enum Feel {
     Click(usize),
     /// It doesn't go there.
     Refuse(usize),
+    /// The user got rid of an object, which begins to vanish: its sound. `pulse`: the hand feels
+    /// it, as it did it just now.
+    Dismiss { hand: Option<usize>, pulse: bool },
 }
 
 pub struct Files {
@@ -796,6 +801,7 @@ impl Files {
             scroller: 0,
             source,
             menu_proxy: false,
+            sent_by: None,
             editor: None,
             text_origin: None,
             saved_text: String::new(),
@@ -1104,7 +1110,9 @@ impl Files {
         }
         self.eye = head.unwrap_or(self.eye);
         for o in self.objects.values_mut() {
-            o.body.step(now, dt, hands, head, floor);
+            if o.body.step(now, dt, hands, head, floor) {
+                self.feel.push(Feel::Dismiss { hand: o.sent_by, pulse: false });
+            }
         }
         let menu_owner = self.menu.as_ref().map(|m| m.0);
         for (&id, o) in &mut self.objects {
@@ -1322,8 +1330,7 @@ impl Files {
             if self.menu.as_ref().is_some_and(|m| m.0 == id) {
                 self.close_menu();
             }
-            self.carry_out(id, menu::PUT_AWAY);
-            self.feel.push(Feel::Click(hand));
+            self.carry_out(hand, id, menu::PUT_AWAY);
         }
         true
     }
@@ -1353,6 +1360,7 @@ impl Files {
         let mut let_go = Vec::new();
         for (id, o) in self.objects.iter_mut().filter(|(_, o)| o.body.holder() == Some(hand)) {
             o.body.release(Some(self.eye));
+            o.sent_by = Some(hand);
             if o.precious().is_some() || matches!(o.stuff, Stuff::Gizmo(_)) {
                 // It is nowhere else, and doesn't fly away.
                 o.body.stay();
@@ -1692,7 +1700,13 @@ impl Files {
             Outcome::Chosen(chosen) => {
                 self.close_menu();
                 match &chosen.source {
-                    Source::Underworld => self.carry_out(id, &chosen.item),
+                    Source::Underworld => {
+                        self.carry_out(hand, id, &chosen.item);
+                        if chosen.item == menu::PUT_AWAY {
+                            // That has a feel of its own.
+                            return;
+                        }
+                    }
                     Source::Added(_) if self.gizmo(id).is_some() => self.gizmo_item(id, &chosen.item),
                     // Theirs to do: this is where it would be handed on.
                     Source::Added(_) => log::info!("[files] an added item was chosen for object {id}"),
@@ -1703,7 +1717,7 @@ impl Files {
     }
 
     /// One of Underworld's own items.
-    fn carry_out(&mut self, id: u32, item: &str) {
+    fn carry_out(&mut self, hand: usize, id: u32, item: &str) {
         let now = self.now;
         let Some(o) = self.objects.get_mut(&id) else { return };
         let (job, text) = match item {
@@ -1712,11 +1726,15 @@ impl Files {
             menu::TRASH => (Job::Trash, "Moving to trash"),
             menu::PUT_AWAY => {
                 o.body.vanish(now);
+                self.feel.push(Feel::Dismiss { hand: Some(hand), pulse: true });
                 return log::info!("[files] object {id} put away");
             }
             _ => return,
         };
         o.busy = job == Job::Trash;
+        if o.busy {
+            o.sent_by = Some(hand);
+        }
         o.tell(text, false, now, if o.busy { f64::INFINITY } else { NOTE_S });
         self.temp.used(&o.files);
         self.actions.start(id, job, o.files.clone());
@@ -1727,6 +1745,7 @@ impl Files {
     fn finish_actions(&mut self, now: f64) {
         for done in self.actions.done().collect::<Vec<_>>() {
             log::info!("[files] {:?} for object {} {}", done.job, done.object, if done.problem.is_none() { "done" } else { "failed" });
+            let hand = self.objects.get(&done.object).and_then(|o| o.sent_by);
             if let Some(o) = self.objects.get_mut(&done.object) {
                 match done.job {
                     Job::Trash => (o.busy, o.note) = (false, None),
@@ -1750,7 +1769,7 @@ impl Files {
                 continue;
             }
             // Others may stand for the same file, or show it in their folder.
-            let (mut fewer, mut lists) = (Vec::new(), Vec::new());
+            let (mut fewer, mut lists, mut went) = (Vec::new(), Vec::new(), false);
             for (id, o) in &mut self.objects {
                 if let Stuff::Folder(files) = &mut o.stuff {
                     files.retain(|f| !gone(&f.path));
@@ -1762,12 +1781,16 @@ impl Files {
                 let before = o.files.len();
                 o.files.retain(|f| !gone(f));
                 if o.files.is_empty() {
+                    went |= o.body.real();
                     o.body.vanish(now);
                 } else if o.files.len() < before {
                     fewer.push(*id);
                 } else if o.folder.iter().flat_map(|f| &f.files).any(|f| gone(&f.entry.path)) {
                     self.loader.ask(*id, &o.files[0], What::List);
                 }
+            }
+            if went {
+                self.feel.push(Feel::Dismiss { hand, pulse: false });
             }
             fewer.into_iter().for_each(|id| self.look_up(id));
             lists.into_iter().for_each(|id| self.relist(id));
@@ -3321,6 +3344,142 @@ mod tests {
         r.files.menu_key(0, id, Key::Select);
         r.run(&[], 60);
         assert_eq!((r.files.objects.len(), asks.try_iter().last()), (1, Some(Ask::Gone { object: id })));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // ---- the sound of a dismissal
+
+    impl Rig {
+        /// The dismissals among what the hands have felt since the last time.
+        fn dismissals(&mut self) -> Vec<(Option<usize>, bool)> {
+            self.files.take_feel().into_iter().filter_map(|f| if let Feel::Dismiss { hand, pulse } = f { Some((hand, pulse)) } else { None }).collect()
+        }
+
+        fn vanishing(&self, id: u32) -> bool {
+            matches!(self.body(id).state, State::Vanishing { .. })
+        }
+    }
+
+    #[test]
+    fn a_dismissed_object_is_heard_once_instead_of_a_click() {
+        let mut r = Rig::with_object();
+        r.files.take_feel();
+        // Held, with the button.
+        r.files.objects.get_mut(&1).unwrap().body.grip(1, HAND);
+        assert!(r.files.dismiss(1) && r.vanishing(1));
+        assert_eq!(r.files.take_feel(), [Feel::Dismiss { hand: Some(1), pulse: true }]);
+        r.files.dismiss_object(1, 1);
+        r.run(&[], 60);
+        assert_eq!(r.files.take_feel(), [], "it is gone already");
+
+        // Let go of behind the shoulder.
+        let id = r.real(file(), HEAD.unwrap() + Vec3::Z * 0.3);
+        r.files.objects.get_mut(&id).unwrap().body.grip(0, HAND);
+        r.files.release_behind_shoulder(0, Some((HEAD.unwrap(), Quat::IDENTITY)));
+        assert_eq!((r.vanishing(id), r.files.take_feel()), (true, vec![Feel::Dismiss { hand: Some(0), pulse: true }]));
+
+        // From the menu.
+        let id = r.real(file(), LEFT);
+        r.files.open_menu(0, id);
+        for _ in 0..3 {
+            r.files.menu_key(0, id, Key::Down);
+        }
+        r.files.take_feel();
+        r.files.menu_key(0, id, Key::Select);
+        assert_eq!((r.vanishing(id), r.files.take_feel()), (true, vec![Feel::Dismiss { hand: Some(0), pulse: true }]));
+    }
+
+    #[test]
+    fn what_asks_first_is_heard_once_it_is_confirmed() {
+        let mut r = Rig::new();
+        r.run(&[], 1);
+        let text = r.taken(gizmos::TEXT, Vec3::new(0.0, 1.2, -1.0));
+        r.files.typed(&Typed::Text("x".into()));
+        r.files.take_feel();
+        assert!(r.files.dismiss_object(1, text));
+        assert!(r.body(text).real() && r.dismissals().is_empty(), "it only asks");
+        r.files.menu_key(1, text, Key::Right);
+        r.files.menu_key(1, text, Key::Select);
+        assert!(r.vanishing(text));
+        assert_eq!(r.dismissals(), [(Some(1), true)]);
+    }
+
+    #[test]
+    fn a_throw_is_heard_when_it_is_out_of_reach() {
+        let mut r = Rig::with_object();
+        r.files.take_feel();
+        r.files.objects.get_mut(&1).unwrap().body.grip(1, HAND);
+        r.files.grip_up(1);
+        r.run(&[], 60);
+        assert_eq!((r.states(), r.dismissals()), (vec![State::Resting], vec![]), "only placed");
+
+        // The hand sweeps forward at 5 m/s.
+        r.files.objects.get_mut(&1).unwrap().body.grip(1, HAND);
+        for i in 0..10 {
+            r.now += 1.0 / 90.0;
+            let at = (HAND.0 + Vec3::NEG_Z * 5.0 * i as f32 / 90.0, HAND.1);
+            r.files.frame(r.now, 1.0 / 90.0, [None, Some(at)], HEAD, None);
+        }
+        r.files.grip_up(1);
+        assert!(matches!(r.body(1).state, State::Flying { .. }) && r.dismissals().is_empty(), "still in the air");
+        for _ in 0..300 {
+            r.run(&[], 1);
+            if r.vanishing(1) {
+                break;
+            }
+        }
+        assert_eq!(r.dismissals(), [(Some(1), false)], "with the fade, by the hand that threw it");
+        r.run(&[], 60);
+        assert!(r.files.objects.is_empty() && r.dismissals().is_empty());
+    }
+
+    #[test]
+    fn trash_is_heard_once_for_all_that_go_and_not_if_it_fails() {
+        let (mut r, dir) = (Rig::new(), place("trash-sound"));
+        std::fs::create_dir_all(dir.join(".data")).unwrap();
+        r.files.actions = Actions::with_data_home(&dir.join(".data"));
+        r.run(&[], 1);
+        let (a, twin) = (r.real(vec![dir.join("a.txt")], LEFT), r.real(vec![dir.join("a.txt")], FAR));
+        r.files.carry_out(0, a, menu::TRASH);
+        assert!(r.dismissals().is_empty(), "it is not gone yet");
+        r.until(|f| [a, twin].iter().all(|id| !f.objects.contains_key(id)));
+        assert_eq!(r.dismissals(), [(Some(0), false)]);
+
+        let missing = r.real(vec![dir.join("missing")], LEFT);
+        r.files.carry_out(0, missing, menu::TRASH);
+        r.until(|f| f.objects[&missing].note.as_ref().is_some_and(|n| n.bad));
+        assert!(r.dismissals().is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn what_leaves_by_itself_makes_no_sound_of_dismissal() {
+        // An ordinary drop between two windows.
+        let mut r = Rig::new();
+        r.files.left_windows(1, Vec3::ZERO);
+        r.run(&[Event::Offered(file()), Event::Left], 5);
+        r.files.released(r.now, true, Some(HAND));
+        r.run(&[], 60);
+        assert!(r.files.objects.is_empty() && r.dismissals().is_empty());
+
+        // The oldest of many.
+        for _ in 0..MAX_OBJECTS + 1 {
+            r.real(file(), LEFT);
+        }
+        r.run(&[], 60);
+        assert_eq!((r.files.objects.len(), r.dismissals()), (MAX_OBJECTS, vec![]));
+
+        // Dropped into a folder that remembers it, and moved into a real one.
+        let (mut r, dir) = (Rig::new(), place("quiet"));
+        r.run(&[], 1);
+        let folder = r.taken(gizmos::FOLDER, FAR);
+        let (a, b, to) = (r.real(vec![dir.join("a.txt")], LEFT), r.real(vec![dir.join("b.png")], LEFT), r.real(vec![dir.join("to")], FAR));
+        r.files.meets[0] = r.files.meet(a, folder);
+        r.files.let_go_of(0, a);
+        assert!(r.vanishing(a));
+        r.files.move_drop(b, to, r.now);
+        r.until(|f| !f.objects.contains_key(&a) && !f.objects.contains_key(&b));
+        assert!(dir.join("to/b.png").exists() && r.dismissals().is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
