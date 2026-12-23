@@ -176,6 +176,16 @@ impl Loader {
         self.jobs.1.notify_one();
     }
 
+    /// The small pictures of these files, before all else, in place of others that this object still
+    /// waits for.
+    pub fn only(&self, object: u32, files: impl DoubleEndedIterator<Item = PathBuf>) {
+        if let Some(q) = self.jobs.0.lock().unwrap().as_mut() {
+            q.retain(|j| j.0 != object);
+            files.rev().for_each(|path| q.push_front((object, path, What::Small)));
+        }
+        self.jobs.1.notify_one();
+    }
+
     /// The pictures a folder wants now, in this order, in place of those it wanted before.
     pub fn want(&self, object: u32, entries: Vec<(usize, PathBuf)>) {
         if let Some(q) = self.jobs.0.lock().unwrap().as_mut() {

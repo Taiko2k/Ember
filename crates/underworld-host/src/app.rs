@@ -49,6 +49,7 @@ use crate::input::gestures::{Action, Recogniser};
 use crate::input::monado::PlaySpace;
 use crate::input::pointer::{ClickHold, Hit, HoldCfg, OneEuro};
 use crate::haptics::{Haptics, Kind as Haptic};
+use crate::files::gun::Behind;
 use crate::files::name::Route;
 use crate::input::voice::{Delivery, Job, Mode, Target, VoiceCtl};
 use crate::panels::notice::{HOST_MODULE as NOTICE_MODULE, PANEL as NOTICE_PANEL, PROGRESS_PANEL, Notices};
@@ -264,6 +265,7 @@ fn run_inner(
     }
     log::info!("[shaders] compiled in {:.0} ms (overrides: {:?})", shader_set.compile_time.as_secs_f32() * 1e3, shader_set.overridden);
     let mut lasers = LaserLayer::new(&vkc, &shader_set, color_format, depth_format)?;
+    let mut meshes = crate::gfx::mesh::MeshLayer::new(&vkc, &shader_set, &lasers, color_format, depth_format, &crate::files::gun::meshes())?;
     let mut downsampler = Downsampler::new(&vkc, &shader_set, color_format)?;
     let mut compositor = EyeCompositor::new(&vkc, &shader_set, eye_extent)?;
     let mut shaders_label = format!("ok ({} overrides)", shader_set.overridden.len());
@@ -372,6 +374,7 @@ fn run_inner(
     download_progress.set_theme(&theme_text);
     // Files dragged into VR. Only with the bridge, which keeps their drag window in place.
     let mut files = crate::files::Files::new(icons.clone(), conn.is_some() && !args.direct);
+    files.flat_guns = !projection_layers || std::env::var_os("UNDERWORLD_FLAT_GUN").is_some();
     if let (Some(l), Some(pad)) = (&link, files.pad()) {
         let _ = l.state().pad.set(pad);
     }
@@ -744,7 +747,7 @@ fn run_inner(
                 match c {
                     Change::Shaders(Ok(set)) => {
                         let t = Instant::now();
-                        let r = lasers.rebuild(&set).and(downsampler.rebuild(&set)).and(compositor.rebuild(&set));
+                        let r = lasers.rebuild(&set).and(meshes.rebuild(&set)).and(downsampler.rebuild(&set)).and(compositor.rebuild(&set));
                         match r {
                             Ok(()) => {
                                 shaders_label = format!("reloaded ({} overrides)", set.overridden.len());
@@ -1266,6 +1269,44 @@ fn run_inner(
             {
                 keyboard_rays[h] = Some(((origin, to_quat(aim.orientation)), t));
             }
+            // The gun's laser is the only one of its hand, and nothing behind hears of a shot.
+            if let Some((from, way)) = files.gun_ray(h) {
+                let ground = if !over_game && way.y < 0.0 && from.y >= floor_y { (from.y - floor_y) / -way.y } else { f32::INFINITY };
+                let mut len = LASER_NO_HIT_M.min(ground);
+                let mut behind = Behind::Nothing;
+                if let Some((i, t, ..)) = placement::hit(shown_panels, from, way).filter(|hit| hit.1 < len) {
+                    (len, behind) = (t, Behind::Window(&shown_panels[i].key));
+                }
+                if let Some((_, t, ..)) = mpanels.hit(from, way).filter(|hit| visible && hit.1 < len) {
+                    (len, behind) = (t, Behind::Panel);
+                }
+                if let Some(b) = files.aim_gun(h, behind, len).filter(|_| visible) {
+                    let color = wire_color(b.node);
+                    pointers[h].beam = Some((from, way, b.len, color));
+                    let rot = Quat::from_rotation_arc(Vec3::NEG_Z, way);
+                    scene.beams.push((Mat4::from_scale_rotation_translation(Vec3::new(1.0, 1.0, b.len * 0.5), rot, from + way * (b.len * 0.5)), color.extend(if b.lands { 0.6 } else { 0.0 })));
+                    if b.lands {
+                        // A dot at its end, across the laser.
+                        let r = RING_RADIUS_MM / 1000.0;
+                        let (at, turn, color) = (from + way * (b.len - 0.008), Quat::from_rotation_arc(Vec3::Z, -way), color.extend(RING_RADIUS_MM));
+                        scene.rings.push((Mat4::from_scale_rotation_translation(Vec3::new(r, r, 1.0), turn, at), color));
+                        pointers[h].ring = Some((at, turn, color));
+                    }
+                    if let Some(key) = b.window {
+                        borders.show(&key, BorderStyle::Target, 1.0);
+                    }
+                }
+                // While a shot looks into a window, the pointer of its drag is where the laser was. It
+                // moves a little, as apps only look at a drag that does.
+                if let Some((from, way)) = files.shot_ray(h)
+                    && let Some((i, _, px, p)) = placement::hit(shown_panels, from, way)
+                {
+                    let px = (px.0 + f64::from(frame_no as u32 % 4 / 2), px.1);
+                    (raw[h], rays[h]) = (Some((Hit { px, world: p }, i)), Some((from, way)));
+                }
+                underworld_hit[h] = true;
+                continue;
+            }
             // A hand that holds a file object points at nothing else.
             if let Some(ahead) = files.held_ahead(h).filter(|_| !files.solo(h)) {
                 if ahead > 0.3 {
@@ -1408,6 +1449,22 @@ fn run_inner(
                 scene.beams.push((Mat4::from_scale_rotation_translation(Vec3::new(1.0, 1.0, a.distance(b) * 0.5 + 0.004), rot, (a + b) * 0.5), color.extend(if w.faint { 0.25 } else { 1.0 })));
             }
         }
+        if visible {
+            for (from, to, node) in files.bolts() {
+                let Some(d) = (to - from).try_normalize() else { continue };
+                let rot = Quat::from_rotation_arc(Vec3::NEG_Z, d);
+                let bright = wire_color(node) * 2.0 + Vec3::splat(0.4);
+                // Thicker than a laser.
+                for side in [Vec3::ZERO, Vec3::X, Vec3::NEG_X, Vec3::Y, Vec3::NEG_Y] {
+                    let middle = (from + to) * 0.5 + rot * side * 0.003;
+                    scene.beams.push((Mat4::from_scale_rotation_translation(Vec3::new(1.0, 1.0, from.distance(to) * 0.5), rot, middle), bright.extend(1.0)));
+                }
+                // Where only pointers are shown, it takes the place of a wire.
+                if let Some(p) = pointers.iter_mut().find(|p| p.wire.is_none()) {
+                    p.wire = Some((from, d, from.distance(to), bright));
+                }
+            }
+        }
         // ---- context (GetContext): what each laser and the gaze point at
         let window_target = |px: (f64, f64)| match context::window_at(&layout_json, px) {
             Some((id, title, popup)) => PointTarget::Window { id, title, x: px.0, y: px.1, popup },
@@ -1486,6 +1543,20 @@ fn run_inner(
             unpressed = true;
             hold.cancel(now, "drag from a file object");
             (pressed_by, active_hand, caught, last_motion, solo_drag) = (Some(h), h, true, None, Some(h));
+            peek = Peek::default();
+        }
+        // A shot into a window looks which folder is there, with a drag of its own.
+        if let Some(h) = files.shot_due()
+            && visible
+            && focused
+            && pressed_by.is_none()
+            && right_down_by.is_none()
+            && !voice.as_ref().is_some_and(|v| v.active())
+            && files.start_shot(h)
+        {
+            unpressed = true;
+            hold.cancel(now, "drag of the sort gun");
+            (pressed_by, active_hand, caught, last_motion) = (Some(h), h, true, None);
             peek = Peek::default();
         }
         for ev in std::mem::take(&mut input_events) {
@@ -1720,6 +1791,10 @@ fn run_inner(
             swallow_select[hand] = true;
             false
         });
+        // Only now, as the events of a hand that shoots are swallowed.
+        if let Some(hand) = pressed_by.filter(|_| files.shot_lands(!caught)) {
+            input_events.push(InputEvent::Select { hand, pressed: false });
+        }
         // Hover haptics: a new Underworld control (dock object) or the orb under a laser.
         for h in 0..2 {
             let obj = mhit[h].and_then(|(k, xy, _, _)| retained.object_at(k.0, k.1, xy.0, xy.1).map(|o| (k, o.object.id.clone())));
@@ -2857,14 +2932,16 @@ fn run_inner(
                 }
                 let eyes = [to_vec3(views[0].pose.position), to_vec3(views[1].pose.position)];
                 let objects = if visible { mpanels.objects(layers::eye_midpoint(&views)) } else { Vec::new() };
+                let models = if visible { files.gun_models() } else { Vec::new() };
                 lasers.prepare_objects(cmd, &objects);
                 pass(&laser_color, &laser_depth, false, &|| {
                     lasers.record_occluders(cmd, eye_extent, &scene);
                     if let (true, true, Some(o)) = (visible, anchor.is_some() && agent.is_some(), orb.as_ref()) {
                         o.draw(cmd, eye_extent, &vps, eyes);
                     }
+                    meshes.record_solid(cmd, eye_extent, &models);
                     lasers.record_frames(cmd, &scene);
-                    if let Err(e) = lasers.record_objects(cmd, eye_extent, &objects) {
+                    if let Err(e) = lasers.record_objects(cmd, eye_extent, &objects, (&meshes, &models)) {
                         log::error!("[files] drawing the objects: {e:#}");
                     }
                     lasers.record_pointers(cmd, &scene);
@@ -2915,6 +2992,7 @@ fn run_inner(
                         }
                         lasers.update_uniforms(&u);
                         let objects = if visible { mpanels.objects(pos) } else { Vec::new() };
+                        let models = if visible { files.gun_models() } else { Vec::new() };
                         lasers.prepare_objects(cmd, &objects);
                         rig.record_passes(
                             &device,
@@ -2932,8 +3010,9 @@ fn run_inner(
                                 if let (true, true, Some(o)) = (visible, anchor.is_some() && agent.is_some(), orb.as_ref()) {
                                     o.draw(cmd, ext, &[vp, vp], [pos, pos]);
                                 }
+                                meshes.record_solid(cmd, ext, &models);
                                 lasers.record_frames(cmd, &scene);
-                                if let Err(e) = lasers.record_objects(cmd, ext, &objects) {
+                                if let Err(e) = lasers.record_objects(cmd, ext, &objects, (&meshes, &models)) {
                                     log::error!("[files] drawing the objects: {e:#}");
                                 }
                                 lasers.record_pointers(cmd, &scene);
@@ -3195,6 +3274,7 @@ fn run_inner(
         }
         drop(orb.take());
         drop(env);
+        drop(meshes);
         drop(lasers);
         drop(downsampler);
         drop(ui);
@@ -3610,7 +3690,7 @@ fn wire_color(node: crate::files::Node) -> Vec3 {
     match node {
         crate::files::Node::Copy => LASER_AMBER_HIT.truncate(),
         crate::files::Node::Move => WIRE_RED,
-        crate::files::Node::Input(_) | crate::files::Node::Output => WIRE_CYAN,
+        crate::files::Node::Input(_) | crate::files::Node::Output | crate::files::Node::Shot => WIRE_CYAN,
     }
 }
 

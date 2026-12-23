@@ -554,6 +554,7 @@ impl ModulePanels {
                     view: s.chain.views[i],
                     model: Mat4::from_scale_rotation_translation(Vec3::new(size.0 / 2.0, size.1 / 2.0, 1.0), s.rot, s.pos),
                     uv: [used.0 as f32 / s.chain.extent.width as f32, used.1 as f32 / s.chain.extent.height as f32],
+                    panel: key.1,
                 };
                 Some((near[&crate::files::family(key.1)], draw))
             })

@@ -28,6 +28,7 @@ pub enum After {
     Result { object: u32, gizmo: u32 },
     /// The last results of a gizmo were copied to where it points now.
     Copies { gizmo: u32 },
+    Gun(super::gun::Work),
 }
 
 pub enum Did {
@@ -38,6 +39,7 @@ pub enum Did {
     Wrote(Result<(PathBuf, Vec<String>), String>),
     /// From where to where; and why not all of them.
     Placed(Vec<(PathBuf, PathBuf)>, Option<String>),
+    Gun(super::gun::Done),
 }
 
 pub struct Desk {

@@ -39,6 +39,7 @@ mod folder;
 mod follow;
 pub mod gizmo;
 mod gizmos;
+pub mod gun;
 pub mod look;
 mod make;
 mod menu;
@@ -255,6 +256,10 @@ impl Object {
 
     fn face(&self, now: f64, glow: &dyn Fn(Node) -> Glow, lit: Option<usize>) -> Option<Face> {
         let Stuff::Gizmo(g) = &self.stuff else { return None };
+        // A gun has another one.
+        if g.gun.is_some() {
+            return None;
+        }
         Some(Face::new(g, now, glow, lit))
     }
 
@@ -337,6 +342,9 @@ impl Object {
         self.body.ports = view.face.as_ref().map(Face::ports);
         self.body.half = view.half_m();
         self.body.gap = EM * if view.page.is_some() { FOLDER_GAP_EM } else if view.expanded { THIN_GAP_EM } else { GAP_EM };
+        if self.gun().is_some() {
+            gun::shape_body(&mut self.body);
+        }
     }
 
     /// Files that have to stay while it is there.
@@ -476,6 +484,8 @@ pub struct Files {
     look: Look,
     icons: Icons,
     feel: Vec<Feel>,
+    /// The runtime shows no models, only panels: the gun is a picture.
+    pub flat_guns: bool,
 }
 
 impl Files {
@@ -484,13 +494,15 @@ impl Files {
         let home = || Some(PathBuf::from(std::env::var_os("HOME")?).join(".cache"));
         let cache = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).or_else(home).unwrap_or_else(std::env::temp_dir).join("underworld");
         let files = Self::with_cache(icons, desktop, cache);
+        let mut files = files;
         #[cfg(feature = "test-gizmo")]
-        let files = {
+        let mut files = {
             let mut files = files;
             let fake = Box::new(fake::Fake::new(files.temp.clone()).0);
             files.add_maker(fake);
             files
         };
+        files.add_maker(Box::new(gun::Maker));
         if desktop {
             target::tidy_later(files.cache.join("targets"));
         }
@@ -552,6 +564,7 @@ impl Files {
             look: Look::new(),
             icons,
             feel: Vec::new(),
+            flat_guns: false,
         }
     }
 
@@ -897,6 +910,7 @@ impl Files {
                     self.came_into(&done);
                     self.result_placed(object, gizmo, problem);
                 }
+                (After::Gun(work), did) => self.gun_worked(work, did),
                 (After::Copies { gizmo }, Did::Placed(done, problem)) => {
                     self.came_into(&done);
                     if let Some(why) = problem {
@@ -1019,13 +1033,18 @@ impl Files {
         self.listen();
         self.prepare();
         self.follow_quests();
+        self.run_guns();
         if self.enabled() && now - self.tidied > TIDY_S {
             self.tidied = now;
             self.temp.tidy(self.objects.values().flat_map(|o| o.kept()).collect());
         }
-        for (id, path, what, found) in self.loader.ready() {
+        for (id, path, what, found) in self.loader.ready().collect::<Vec<_>>() {
             // The object may be gone by now.
             let Some(o) = self.objects.get_mut(&id) else { continue };
+            if o.gun().is_some() {
+                self.gun_picture(id, &path, found);
+                continue;
+            }
             match (what, found) {
                 (_, Found::List(l)) if o.files.first() == Some(&path) => {
                     let mut new = Folder::new(l);
@@ -1091,6 +1110,7 @@ impl Files {
                 }
             }
             if gone && let Stuff::Gizmo(g) = &o.stuff {
+                g.gun.iter().for_each(|g| g.forget(icons));
                 makers[g.maker].ask(gizmo::Ask::Gone { object: *id });
             }
             !gone
@@ -1244,9 +1264,16 @@ impl Files {
 
     /// The grip button went down; true if it took an object.
     pub fn grip_down(&mut self, hand: usize, at: Option<Pose>) -> bool {
+        if self.grip_again(hand) {
+            return true;
+        }
         let (Some(at), Some(id)) = (at, self.grip[hand]) else { return false };
         let Some(o) = self.objects.get_mut(&id) else { return false };
         o.body.grip(hand, at);
+        if let Some(gun) = o.gun_mut() {
+            gun.latch.taken();
+            gun::hold(&mut o.body, hand, at);
+        }
         self.gripping[hand] = true;
         self.feel.push(Feel::Click(hand));
         log::info!("[files] object {id} gripped");
@@ -1295,7 +1322,7 @@ impl Files {
         let forward = look * Vec3::NEG_Z;
         let Some(id) = self.objects.iter().find_map(|(id, o)| {
             let offset = o.body.pos - head;
-            (o.body.holder() == Some(hand) && offset.length() < 0.95 && offset.y > -0.6
+            (o.body.holder() == Some(hand) && !o.gun().is_some_and(|g| g.latch.stays()) && offset.length() < 0.95 && offset.y > -0.6
                 && offset.dot(forward) < -0.12).then_some(*id)
         }) else { return };
         self.dismiss_object(hand, id);
@@ -1310,6 +1337,9 @@ impl Files {
         self.gripping[hand] = false;
         let mut let_go = Vec::new();
         for (id, o) in self.objects.iter_mut().filter(|(_, o)| o.body.holder() == Some(hand)) {
+            if o.gun_mut().is_some_and(|g| g.latch.released()) {
+                continue;
+            }
             o.body.release(Some(self.eye));
             if o.precious().is_some() || matches!(o.stuff, Stuff::Gizmo(_)) {
                 // It is nowhere else, and doesn't fly away.
@@ -1379,6 +1409,10 @@ impl Files {
                 _ => return true,
             };
             self.menu_key(hand, id, key);
+            return true;
+        }
+        if self.gun_in(hand).is_some() {
+            self.gun_stick(hand, was.0, if level { now.0 } else { 0 });
             return true;
         }
         if let Some(id) = held.filter(|_| level && now.0 == 1 && was.0 != 1) {
@@ -1881,6 +1915,7 @@ impl Files {
             o.body.state = State::Resting;
         }
         self.released(now, true, None);
+        self.guns_down();
     }
 
     /// Centre of a file in view of the `n`th object, if it is an open folder (`underworldctl aim`).
@@ -1944,6 +1979,8 @@ impl Files {
                 drops.push((Some(item), *folder, Action::Copy));
             }
         }
+        drops.extend(self.gun_drops().into_iter().map(|(folder, moved)| (None, folder, if moved { Action::Move } else { Action::Copy })));
+        let mut guns = self.gun_faces();
         let pulse = ((0.5 + 0.5 * (now * std::f64::consts::TAU * 1.5).sin()) * 7.0).round() as u8 + 1;
         // Files of folders whose objects are in a hand.
         let held: Vec<(u32, PathBuf)> = self.objects.values().filter(|o| matches!(o.body.state, State::Held { .. } | State::Transient { .. })).filter_map(|o| o.source.clone()).collect();
@@ -1988,6 +2025,12 @@ impl Files {
                 * if over_keyboard { 0.38 } else { 1.0 };
             let rot = o.body.shown_rot(eye);
             let mut lists: [Option<DisplayList>; SHEETS as usize] = fresh.map_or([const { None }; SHEETS as usize], |l| l.map(Some));
+            let mut stands = None;
+            if let Some(mut face) = guns.remove(&id) {
+                face.dots = dots;
+                let gun = gun::sheets(o, face, &mut self.look, eye, now);
+                (lists, stands) = (gun.0, Some(gun.1));
+            }
             for k in 0..SHEETS {
                 let panel = PanelId(id * PANELS + k);
                 if o.menu_proxy {
@@ -1996,6 +2039,7 @@ impl Files {
                     opacity.insert(panel, alpha);
                 }
                 let placement = Placement::Stage(proto_pose(o.body.pos + rot * Vec3::Z * (k as f32 - 1.0) * o.body.gap, rot));
+                let placement = stands.map_or(placement, |s| Placement::Stage(proto_pose(s[k as usize].0, s[k as usize].1)));
                 out.panels.push(match lists[k as usize].take() {
                     Some(display) => PanelUpdate::Set { id: panel, desc: PanelDesc { width_m: look::width_m(&display), placement, display, interactive: false, accepts: Vec::new() } },
                     None => PanelUpdate::Place { id: panel, placement },
@@ -2070,17 +2114,17 @@ pub fn family(panel: PanelId) -> u64 {
 mod tests {
     use super::*;
 
-    const HAND: Pose = (Vec3::new(0.2, 1.2, -0.3), Quat::IDENTITY);
+    pub(super) const HAND: Pose = (Vec3::new(0.2, 1.2, -0.3), Quat::IDENTITY);
     const HEAD: Option<Vec3> = Some(Vec3::new(0.0, 1.6, 0.0));
 
-    struct Rig {
-        files: Files,
+    pub(super) struct Rig {
+        pub(super) files: Files,
         tx: mpsc::Sender<Event>,
-        now: f64,
+        pub(super) now: f64,
     }
 
     impl Rig {
-        fn new() -> Self {
+        pub(super) fn new() -> Self {
             static RIGS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
             let n = RIGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let cache = std::env::temp_dir().join(format!("underworld-files-test-{}-{n}", std::process::id()));
@@ -2091,7 +2135,7 @@ mod tests {
             Self { files, tx, now: 1.0 }
         }
 
-        fn run(&mut self, events: &[Event], frames: usize) {
+        pub(super) fn run(&mut self, events: &[Event], frames: usize) {
             events.iter().for_each(|e| self.tx.send(e.clone()).unwrap());
             for _ in 0..frames {
                 self.now += 1.0 / 90.0;
@@ -2352,7 +2396,7 @@ mod tests {
 
     impl Rig {
         #[track_caller]
-        fn until(&mut self, ready: impl Fn(&Files) -> bool) {
+        pub(super) fn until(&mut self, ready: impl Fn(&Files) -> bool) {
             for _ in 0..1000 {
                 self.run(&[], 1);
                 if ready(&self.files) {
@@ -2704,23 +2748,23 @@ mod tests {
     }
 
     impl Rig {
-        fn body(&self, id: u32) -> &Body {
+        pub(super) fn body(&self, id: u32) -> &Body {
             &self.files.objects[&id].body
         }
 
-        fn at_node(&self, id: u32, node: Node) -> Vec3 {
+        pub(super) fn at_node(&self, id: u32, node: Node) -> Vec3 {
             self.body(id).node(node, self.files.eye)
         }
 
         /// One from the drawer, standing here.
-        fn taken(&mut self, gizmo: &str, at: Vec3) -> u32 {
+        pub(super) fn taken(&mut self, gizmo: &str, at: Vec3) -> u32 {
             let id = self.files.next;
             self.files.take(gizmo, 0, at, None).unwrap();
             self.run(&[], 2);
             id
         }
 
-        fn real(&mut self, files: Vec<PathBuf>, at: Vec3) -> u32 {
+        pub(super) fn real(&mut self, files: Vec<PathBuf>, at: Vec3) -> u32 {
             let id = self.files.add(files.clone(), at, HEAD, State::Resting, self.now, None);
             if files[0].is_dir() {
                 self.until(|f| f.objects[&id].about.kind == Kind::Folder);
@@ -2729,7 +2773,7 @@ mod tests {
         }
 
         /// Pulls a wire from a node to a point, and lets go of it there.
-        fn pull(&mut self, id: u32, node: Node, to: Vec3, on_window: bool) {
+        pub(super) fn pull(&mut self, id: u32, node: Node, to: Vec3, on_window: bool) {
             let from = self.at_node(id, node);
             self.files.point(0, front(from), 9.0);
             assert_eq!(self.files.on_node[0], Some((id, node)));
@@ -2764,7 +2808,7 @@ mod tests {
         }
     }
 
-    fn place(name: &str) -> PathBuf {
+    pub(super) fn place(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("underworld-{name}-test-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("to")).unwrap();
         for f in ["a.txt", "b.png"] {
@@ -2773,7 +2817,7 @@ mod tests {
         dir
     }
 
-    fn names(dir: &Path) -> Vec<String> {
+    pub(super) fn names(dir: &Path) -> Vec<String> {
         let mut n: Vec<String> = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect();
         n.sort();
         n

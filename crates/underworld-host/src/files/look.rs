@@ -7,6 +7,7 @@
 
 mod folder;
 mod gizmo;
+mod gun;
 mod menu;
 
 use std::collections::HashMap;
@@ -22,6 +23,7 @@ use super::name::TextBox;
 use super::object::{Body, DOTS_RADIUS_EM, EM, NODE_DROP_EM, NODE_RADIUS_EM, NODE_SIDE_EM, State};
 pub use folder::Page;
 pub use gizmo::Face;
+pub use gun::GunFace;
 pub use menu::Side;
 
 /// Panel px per em.
@@ -145,6 +147,7 @@ pub fn icon_svg(id: &str) -> Option<String> {
         "trash" => "M4 6.500h16M9 6.500V4h6v2.500M6.500 6.500l1 13.500h9l1-13.500M10.200 10.500v5.500M13.800 10.500v5.500",
         "more" => "M9 5l7 7-7 7",
         "gizmos" => "M12 3l8 4.500v9L12 21l-8-4.500v-9zM4 7.500l8 4.500 8-4.500M12 12v9",
+        "gun" => "M3 7.500h17.500v4.500H12.500l-1 3H9.500L8 20H4l1.800-8H3zM16 7.500V5",
         "into" => "M3 12h13M11 6.500L16.500 12 11 17.500M20.500 4.500v15",
         "out" => "M12 3v13M6.500 11L12 16.500 17.500 11M4.500 20.500h15",
         "clock" => "M20.500 12a8.500 8.500 0 11-17 0 8.500 8.500 0 0117 0zM12 7v5.500l3.500 2",

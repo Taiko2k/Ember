@@ -112,6 +112,40 @@ pub fn give(folder: &Path, files: &[PathBuf]) -> (Vec<(PathBuf, PathBuf)>, Optio
     (done, problem)
 }
 
+/// Moves one file, also to another drive: there it is copied whole, and only then the original goes.
+pub fn send(folder: &Path, file: &Path) -> Result<PathBuf, String> {
+    match rename(file, folder) {
+        Err(e) if e.kind() == io::ErrorKind::CrossesDevices => across(file, folder).map_err(|e| if e.kind() == io::ErrorKind::Other { e.to_string() } else { why(&e) }),
+        r => r.map_err(|e| why(&e)),
+    }
+}
+
+/// The original is only removed when the copy is safe on its drive, and is all of it.
+fn across(from: &Path, folder: &Path) -> io::Result<PathBuf> {
+    let state = || from.symlink_metadata().map(|m| (m.len(), m.modified().ok(), m.is_file()));
+    let before = state()?;
+    let to = copy(from, folder)?;
+    let safe = || -> io::Result<()> {
+        if before.2 {
+            let new = OpenOptions::new().write(true).open(&to)?;
+            if let Some(t) = before.1 {
+                // Not every drive knows it.
+                let _ = new.set_modified(t);
+            }
+            new.sync_all()?;
+            // The name of the new file, too.
+            fs::File::open(folder)?.sync_all()?;
+        }
+        if state()? != before || before.2 && to.metadata()?.len() != before.0 {
+            return Err(io::Error::other("The file was being changed. It is still where it was"));
+        }
+        fs::remove_file(from)
+    };
+    // It must not be in both places. The copy is ours.
+    safe().inspect_err(|_| drop(fs::remove_file(&to)))?;
+    Ok(to)
+}
+
 fn rename(from: &Path, folder: &Path) -> io::Result<PathBuf> {
     let c = |p: &Path| CString::new(p.as_os_str().as_bytes()).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput));
     let old = c(from)?;
@@ -158,6 +192,39 @@ fn copy(from: &Path, folder: &Path) -> io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_move_to_another_drive_copies_first() {
+        let dir = std::env::temp_dir().join(format!("underworld-across-test-{}", std::process::id()));
+        let to = dir.join("to");
+        fs::create_dir_all(&to).unwrap();
+        let file = dir.join("a.txt");
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(9000);
+        fs::write(&file, "new").unwrap();
+        fs::File::options().write(true).open(&file).unwrap().set_modified(old).unwrap();
+        fs::write(to.join("a.txt"), "kept").unwrap();
+        assert_eq!(across(&file, &to).unwrap(), to.join("a 2.txt"));
+        assert!(!file.exists());
+        assert_eq!((fs::read_to_string(to.join("a.txt")).unwrap(), fs::read_to_string(to.join("a 2.txt")).unwrap()), ("kept".into(), "new".into()));
+        assert_eq!(to.join("a 2.txt").metadata().unwrap().modified().unwrap(), old);
+        assert_eq!(send(&to, &file), Err(GONE.into()));
+        // What can't be written leaves the original.
+        fs::write(&file, "new").unwrap();
+        assert!(across(&file, &dir.join("nowhere")).is_err() && file.exists());
+        // For real, where there is another drive.
+        let shm = Path::new("/dev/shm");
+        if let Ok(other) = shm.metadata().map(|m| std::os::unix::fs::MetadataExt::dev(&m))
+            && other != std::os::unix::fs::MetadataExt::dev(&dir.metadata().unwrap())
+        {
+            let far = shm.join(dir.file_name().unwrap());
+            fs::create_dir(&far).unwrap();
+            let r = send(&far, &file);
+            let there = fs::read_to_string(far.join("a.txt"));
+            fs::remove_dir_all(&far).unwrap();
+            assert_eq!((r, there.unwrap(), file.exists()), (Ok(far.join("a.txt")), "new".into(), false));
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn nothing_is_overwritten() {

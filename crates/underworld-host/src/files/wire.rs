@@ -62,7 +62,8 @@ impl Files {
     pub(super) fn wire_source(&self, hand: usize) -> Option<(u32, Node)> {
         // Also while one drag takes over from the other.
         let solo = self.solo.as_ref().filter(|s| s.hand == hand).map(|s| (s.object, s.node));
-        solo.or_else(|| self.node.as_ref().filter(|n| n.hand == hand).map(|n| (n.out.unwrap_or(n.object), n.node)))
+        // The gun's drag into a window has none.
+        solo.or_else(|| self.node.as_ref().filter(|n| n.hand == hand && n.node != Node::Shot).map(|n| (n.out.unwrap_or(n.object), n.node)))
     }
 
     /// Any wire that is out.
@@ -104,11 +105,11 @@ impl Files {
                 _ => no("Results go into a folder"),
             },
             (Node::Input(_), _) => match a.input(wire) {
-                Some(i) if node != Some(Node::Move) && takes(i, b) => Fit::Yes,
+                Some(i) if (node != Some(Node::Move) || i.design.moves) && takes(i, b) => Fit::Yes,
                 Some(i) => Fit::No(i.design.wants()),
                 None => no("That doesn't go there"),
             },
-            (Node::Move, Stuff::Gizmo(_)) if node != Some(Node::Output) => no("Use the copy node"),
+            (Node::Move, Stuff::Gizmo(g)) if node != Some(Node::Output) && !g.shown().iter().any(|i| g.inputs[*i].design.moves && node.is_none_or(|n| n == Node::Input(*i))) => no("Use the copy node"),
             (_, Stuff::Gizmo(g)) => match node {
                 Some(Node::Input(i)) if takes(&g.inputs[i], a) => Fit::Yes,
                 Some(Node::Input(_)) if matches!(a.stuff, Stuff::Folder(_)) => no("It has no place on the disk yet"),
