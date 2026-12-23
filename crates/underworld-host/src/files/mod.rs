@@ -2386,6 +2386,8 @@ pub fn family(panel: PanelId) -> u64 {
 }
 
 #[cfg(test)]
+mod pictures;
+#[cfg(test)]
 mod settings_tests;
 
 #[cfg(test)]

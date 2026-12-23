@@ -2,6 +2,9 @@
 //! will come of it, and one large button. What can be set is in a list beside it ([`super::menu`]).
 //! And the stack above it: a bar for each thing it works on. The stack is a panel of its own and
 //! grows upwards, so that the gizmo stays where it is, and only the bars are drawn again as they fill.
+//!
+//! Colours blend in linear light here: a thin white is far brighter than in a drawing program, and a
+//! shade weaker.
 
 use underworld_proto::display::{Border, DisplayList, Fill, Image, Primitive, Radii, Rect, Rgba};
 use glam::Vec2;
@@ -117,7 +120,7 @@ impl Look {
         let moved = |r: Rect| Rect::new(origin.x + r.x, origin.y + r.y, r.w, r.h);
         let (x, y) = (origin.x, origin.y);
         let sheet = moved(Rect::new(0.0, 0.0, SIZE.x, SIZE.y));
-        let rim = CYAN.with_alpha(0.45);
+        let rim = CYAN.with_alpha(0.2);
         out.push(plate(sheet, vertical(&[(0.0, Rgba::new(30, 36, 46, 255)), (1.0, Rgba::new(14, 17, 24, 255))]), 1.0, rim));
 
         let frame = moved(Rect::new(0.0, 0.0, SIZE.x, PICTURE));
@@ -126,7 +129,7 @@ impl Look {
         let middle = x + SIZE.x * 0.5;
         if b.empty {
             out.push(rounded(frame, 0.0, DARK.with_alpha(0.55), None));
-            out.push(Primitive::Image(Image { id: "file:video-large".into(), rect: Rect::new(middle - 29.0, y + 33.5, 58.0, 58.0), tint: Some(CYAN.with_alpha(0.65)) }));
+            out.push(Primitive::Image(Image { id: "file:video-large".into(), rect: Rect::new(middle - 29.0, y + 33.5, 58.0, 58.0), tint: Some(CYAN.with_alpha(0.4)) }));
         } else {
             out.push(rounded(frame, 0.0, DARK.with_alpha(0.7), None));
             if let Some((id, (w, h))) = picture {
@@ -138,14 +141,14 @@ impl Look {
                 out.push(Primitive::Image(Image { id: id.clone(), rect: Rect::new(middle - long * 0.5, y + (PICTURE - long) * 0.5, long, long), tint: None }));
             }
             let shade = moved(Rect::new(0.0, SHADE, SIZE.x, PICTURE - SHADE));
-            out.push(Primitive::Rect { rect: shade, radii: Radii::default(), fill: vertical(&[(0.0, DARK.with_alpha(0.0)), (0.55, DARK.with_alpha(0.62)), (1.0, DARK.with_alpha(0.9))]), border: None, shadow: None });
+            out.push(Primitive::Rect { rect: shade, radii: Radii::default(), fill: vertical(&[(0.0, DARK.with_alpha(0.0)), (0.55, DARK.with_alpha(0.88)), (1.0, DARK.with_alpha(0.99))]), border: None, shadow: None });
             if picture.is_some() {
-                out.push(disc(middle, y + 70.5, 17.0, DARK.with_alpha(0.62), None, None));
-                out.push(Primitive::Image(Image { id: "icon:play".into(), rect: Rect::new(middle - 8.0, y + 61.5, 18.0, 18.0), tint: Some(WHITE) }));
+                out.push(disc(middle, y + 70.5, 17.0, DARK.with_alpha(0.86), None, None));
+                out.push(Primitive::Image(Image { id: "file:play".into(), rect: Rect::new(middle - 8.0, y + 61.5, 18.0, 18.0), tint: Some(WHITE) }));
             }
         }
         out.push(Primitive::PopClip);
-        out.push(Primitive::Line { from: [x + 1.0, y + PICTURE], to: [x + SIZE.x - 1.0, y + PICTURE], width: 1.0, color: CYAN.with_alpha(0.28) });
+        out.push(Primitive::Line { from: [x + 1.0, y + PICTURE], to: [x + SIZE.x - 1.0, y + PICTURE], width: 1.0, color: CYAN.with_alpha(0.1) });
         // The picture is over it.
         out.push(plate(sheet, Fill::None, 1.0, rim));
 
@@ -185,9 +188,9 @@ impl Look {
         let r = moved(RUN);
         let (fill, edge, ink) = match (lit, b.ready) {
             (true, true) => (AMBER, AMBER, DARK),
-            (true, false) => (AMBER.with_alpha(0.2), AMBER, WHITE),
+            (true, false) => (AMBER.with_alpha(0.1), AMBER, WHITE),
             (false, true) => (CYAN, CYAN, DARK),
-            (false, false) => (WHITE.with_alpha(0.05), WHITE.with_alpha(0.25), PALE.with_alpha(0.6)),
+            (false, false) => (WHITE.with_alpha(0.012), WHITE.with_alpha(0.08), PALE.with_alpha(0.33)),
         };
         out.push(rounded(r, 10.0, fill, Some((1.0, edge))));
         let used = self.width(run, 15.5, 700).min(r.w - 16.0);
@@ -205,17 +208,17 @@ impl Look {
             let (tone, ink) = match b.doing {
                 Doing::Running(_) => (CYAN, 1.0),
                 Doing::Failed => (RED, 1.0),
-                Doing::Waiting => (PALE, 0.72),
+                Doing::Waiting => (PALE, 0.5),
             };
             out.push(rounded(r, 10.0, Rgba::new(18, 22, 30, 255), None));
             if let Doing::Running(Some(percent)) = b.doing {
                 out.push(Primitive::PushClip { rect: r, radii: Radii::all(10.0) });
                 let done = Rect::new(r.x, r.y, r.w * f32::from(percent.min(100)) / 100.0, r.h);
-                out.push(rounded(done, 0.0, CYAN.with_alpha(0.26), None));
+                out.push(rounded(done, 0.0, CYAN.with_alpha(0.1), None));
                 out.push(rounded(Rect::new(done.x, done.bottom() - 3.0, done.w, 3.0), 0.0, CYAN, None));
                 out.push(Primitive::PopClip);
             }
-            out.push(rounded(r, 10.0, Rgba::TRANSPARENT, Some((1.2, tone.with_alpha(if ink < 1.0 { 0.3 } else { 0.75 })))));
+            out.push(rounded(r, 10.0, Rgba::TRANSPARENT, Some((1.2, tone.with_alpha(if ink < 1.0 { 0.1 } else { 0.55 })))));
             let end = size.x - 46.0;
             let used = self.width(&b.status, 11.5, 600);
             let (x, y) = (r.x + 12.0, r.y - 1.0);
@@ -224,7 +227,7 @@ impl Look {
             self.on_line(&b.label, 12.5, 700, WHITE.with_alpha(ink), x, y + 16.0, room, out);
             self.on_line(&b.detail, 10.5, 500, if b.doing == Doing::Failed { RED } else { PALE.with_alpha(ink) }, x, y + 29.5, room, out);
             let (x, y, lit) = (size.x - 21.0, r.y + r.h * 0.5, s.lit == Some(b.id));
-            out.push(rounded(Rect::new(x - 12.0, y - 12.0, 24.0, 24.0), 12.0, if lit { AMBER } else { WHITE.with_alpha(0.1) }, Some((1.2, if lit { AMBER } else { WHITE.with_alpha(0.4) }))));
+            out.push(rounded(Rect::new(x - 12.0, y - 12.0, 24.0, 24.0), 12.0, if lit { AMBER } else { WHITE.with_alpha(0.03) }, Some((1.2, if lit { AMBER } else { WHITE.with_alpha(0.18) }))));
             for side in [-4.3, 4.3] {
                 out.push(Primitive::Line { from: [x - 4.3, y - side], to: [x + 4.3, y + side], width: 1.8, color: if lit { DARK } else { WHITE } });
             }

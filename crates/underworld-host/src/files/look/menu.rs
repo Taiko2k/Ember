@@ -28,7 +28,7 @@ const FIELD: (f32, f32) = (31.0, 86.0);
 /// Text on a lit row.
 const WARM: Rgba = Rgba::new(255, 224, 184, 255);
 /// What can't be set or chosen now.
-const FAINT: f32 = 0.45;
+const FAINT: f32 = 0.24;
 const TRASH_RED: Rgba = Rgba::new(255, 122, 107, 255);
 
 #[derive(Clone, Debug, PartialEq)]
@@ -264,7 +264,7 @@ impl Look {
                 for i in (0..=settings.len()).filter(|i| s.list_row(*i).0) {
                     let r = s.part(i).unwrap();
                     let y = r.y - APART * 0.5;
-                    out.push(Primitive::Line { from: [r.x + 4.0, y], to: [r.right() - 4.0, y], width: 1.0, color: WHITE.with_alpha(0.2) });
+                    out.push(Primitive::Line { from: [r.x + 4.0, y], to: [r.right() - 4.0, y], width: 1.0, color: WHITE.with_alpha(0.08) });
                 }
             }
             Content::Choices { title, rows, picks, ids } => {
@@ -410,7 +410,7 @@ impl Look {
         if let Some((_, hint)) = picks.hints.iter().find(|h| h.0 == *id) {
             let room = end - x - used - 8.0;
             let wide = self.width(hint, 10.5, 500).min(room);
-            self.text(hint, 10.5, 500, ink(PALE, 0.9), end - wide, r.y + 6.2, room + 0.5, out);
+            self.text(hint, 10.5, 500, ink(PALE, 0.8), end - wide, r.y + 6.2, room + 0.5, out);
         }
     }
 

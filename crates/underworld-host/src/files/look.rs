@@ -163,6 +163,7 @@ pub fn icon_svg(id: &str) -> Option<String> {
         "away" => "M6 6l12 12M18 6L6 18",
         "trash" => "M4 6.500h16M9 6.500V4h6v2.500M6.500 6.500l1 13.500h9l1-13.500M10.200 10.500v5.500M13.800 10.500v5.500",
         "more" => "M9 5l7 7-7 7",
+        "play" => "M8 5.500v13l10.500-6.500z",
         "dots" => "M12 5h.01M12 12h.01M12 19h.01",
         "sliders" => "M4 8h8M17 8h3M4 16h3M12 16h8M14.500 5.500v5M9.500 13.500v5",
         "check" => "M5 12.500l4.500 4.500L19 7.500",
@@ -178,8 +179,9 @@ pub fn icon_svg(id: &str) -> Option<String> {
     };
     // Those of the nodes and the menu are shown small.
     let width = if id == "file:dots" { 3.4 } else if id == "file:check" { 2.6 } else if id == "file:sliders" { 2.1 } else if id == "file:video-large" { 1.2 } else if matches!(id, "file:copy" | "file:move" | "file:folder-small" | "file:open" | "file:away" | "file:trash" | "file:more" | "file:rename" | "file:no" | "file:into" | "file:gizmos" | "file:manager" | "file:legend" | "file:out" | "file:clock") { 2.0 } else { 1.3 };
+    let fill = if id == "file:play" { "#fff" } else { "none" };
     Some(format!(
-        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='{path}' fill='none' stroke='#fff' stroke-width='{width}' stroke-linecap='round' stroke-linejoin='round'/></svg>"
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='{path}' fill='{fill}' stroke='#fff' stroke-width='{width}' stroke-linecap='round' stroke-linejoin='round'/></svg>"
     ))
 }
 
@@ -206,7 +208,7 @@ impl Dots {
     /// Fill, edge and what is on it.
     fn colors(self) -> (Rgba, Rgba, Rgba) {
         match self {
-            Dots::Idle => (DARK.with_alpha(0.86), Rgba::new(230, 238, 250, 190), WHITE),
+            Dots::Idle => (DARK.with_alpha(0.98), Rgba::new(230, 238, 250, 190), WHITE),
             Dots::Lit => (Rgba::new(58, 46, 32, 255), AMBER, AMBER),
             Dots::Open => (AMBER, AMBER, DARK),
         }
@@ -387,7 +389,7 @@ impl Look {
         if let Some((color, gain)) = preview && !framed_picture && v.page.is_some() {
             front.prims.push(plate(clear, Fill::None, 2.2, color.with_alpha(gain)));
         }
-        let edge = if let Some((color, gain)) = preview { color.with_alpha(gain) } else if v.joins { CYAN } else if v.lit { AMBER } else if let Some(mark) = v.mark { mark.color() } else { Rgba::new(230, 238, 250, 120) };
+        let edge = if let Some((color, gain)) = preview { color.with_alpha(gain) } else if v.joins { CYAN } else if v.lit { AMBER } else if let Some(mark) = v.mark { mark.color() } else { Rgba::new(230, 238, 250, if v.face.as_ref().is_some_and(|f| f.board.is_some()) { 45 } else { 120 }) };
         let edge_width = if preview.is_some() { 2.2 } else if v.lit || v.joins || v.mark.is_some() { 1.8 } else { 1.0 };
         if framed_picture {
             // The border and image share a surface so the edges stay aligned up close.
