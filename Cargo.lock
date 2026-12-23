@@ -2886,6 +2886,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "underworld-models"
+version = "0.0.1"
+dependencies = [
+ "ab_glyph",
+ "png",
+]
+
+[[package]]
 name = "underworld-openvr-sys"
 version = "0.0.1"
 
