@@ -42,8 +42,13 @@ const THROW_MIN: f32 = 0.5;
 /// The hand's speed is measured over this time before the release, s.
 const THROW_WINDOW: f64 = 0.09;
 const THROW_MAX: f32 = 8.0;
-/// Air drag, 1/s: a thrown object glides speed / DRAG metres.
-const DRAG: f32 = 1.2;
+/// A hand this fast or faster makes a full throw, m/s; between [`THROW_MIN`] and this the drag and
+/// the speed go from the first to the second value.
+const THROW_FULL: f32 = 2.2;
+/// Air drag, 1/s: a thrown object glides speed / drag metres.
+const DRAG: [f32; 2] = [3.0, 0.6];
+/// It leaves with the hand's speed times this.
+const GAIN: [f32; 2] = [0.8, 1.3];
 const STOP: f32 = 0.03;
 /// Thrown further than this from the head, it is gone, m.
 pub const REACH: f32 = 2.5;
@@ -63,8 +68,8 @@ pub enum State {
     /// Stays where it is.
     Resting,
     /// Thrown.
-    /// `limit`: this far from the head it is gone.
-    Flying { vel: Vec3, spin: Vec3, limit: f32 },
+    /// `drag`: 1/s. `limit`: this far from the head it is gone.
+    Flying { vel: Vec3, spin: Vec3, drag: f32, limit: f32 },
     Vanishing { since: f64 },
 }
 
@@ -79,6 +84,15 @@ pub struct Body {
     pub state: State,
     /// The held object's last positions and turns, for a throw.
     trail: VecDeque<(f64, Vec3, Quat)>,
+}
+
+/// The gain and the drag of a throw with the hand at `speed`: a gentle one soon stops, a flick
+/// flies away.
+fn throw_profile(speed: f32) -> (f32, f32) {
+    let t = ((speed - THROW_MIN) / (THROW_FULL - THROW_MIN)).clamp(0.0, 1.0);
+    let t = t * t * (3.0 - 2.0 * t);
+    let at = |[gentle, full]: [f32; 2]| gentle + (full - gentle) * t;
+    (at(GAIN), at(DRAG))
 }
 
 /// An object standing upright at `pos` that faces `head`.
@@ -148,7 +162,10 @@ impl Body {
     pub fn release(&mut self, head: Option<Vec3>) {
         let limit = head.map_or(REACH, |h| REACH.max(h.distance(self.pos) + 1.0));
         let throw = self.speed().filter(|(v, _)| v.length() >= THROW_MIN);
-        self.state = throw.map_or(State::Resting, |(v, spin)| State::Flying { vel: v.clamp_length_max(THROW_MAX), spin, limit });
+        self.state = throw.map_or(State::Resting, |(v, spin)| {
+            let (gain, drag) = throw_profile(v.length());
+            State::Flying { vel: (v * gain).clamp_length_max(THROW_MAX), spin, drag, limit }
+        });
         self.trail.clear();
     }
 
@@ -208,10 +225,10 @@ impl Body {
                     }
                 }
             }
-            State::Flying { vel, spin, limit } => {
-                let left = (-DRAG * dt).exp();
+            State::Flying { vel, spin, drag, limit } => {
+                let left = (-drag * dt).exp();
                 // The exact way under this drag, so that it does not depend on the frame rate.
-                self.pos += vel * ((1.0 - left) / DRAG);
+                self.pos += vel * ((1.0 - left) / drag);
                 self.rot = (Quat::from_scaled_axis(spin * dt) * self.rot).normalize();
                 let (mut vel, spin) = (vel * left, spin * left * left);
                 if let Some(low) = floor.map(|f| f + self.half.y)
@@ -220,7 +237,7 @@ impl Body {
                     self.pos.y = low;
                     vel.y = vel.y.max(0.0);
                 }
-                self.state = if vel.length() < STOP { State::Resting } else { State::Flying { vel, spin, limit } };
+                self.state = if vel.length() < STOP { State::Resting } else { State::Flying { vel, spin, drag, limit } };
                 if head.is_some_and(|h| h.distance(self.pos) > limit) {
                     self.vanish(now);
                 }
@@ -358,9 +375,24 @@ mod tests {
         let end = throw(Vec3::new(1.0, 0.0, 0.0), 90.0, 5.0);
         assert_eq!(end.state, State::Resting, "it comes to rest within reach");
         let way = end.pos.distance(start.pos);
-        assert!((0.7..0.9).contains(&way), "{way}");
+        assert!((0.3..0.5).contains(&way), "{way}");
         let slow_frames = throw(Vec3::new(1.0, 0.0, 0.0), 45.0, 5.0).pos.x - throw(Vec3::new(1.0, 0.0, 0.0), 45.0, 0.0).pos.x;
         assert!((way - slow_frames).abs() < 0.03, "{way} at 90 Hz, {slow_frames} at 45 Hz");
+    }
+
+    #[test]
+    fn a_gentle_throw_soon_stops_and_a_flick_is_gone() {
+        let way = |speed: f32, seconds| {
+            let v = Vec3::new(0.0, 0.0, -speed);
+            throw(v, 90.0, seconds).pos.distance(throw(v, 90.0, 0.0).pos)
+        };
+        assert!(way(0.7, 5.0) < 0.25);
+        assert!(way(0.7, 1.0) > 0.9 * way(0.7, 5.0), "nearly there after a second");
+        assert_eq!(throw(Vec3::new(0.0, 0.0, -1.3), 90.0, 6.0).state, State::Resting);
+        assert!(matches!(throw(Vec3::new(0.0, 0.0, -2.0), 90.0, 1.2).state, State::Vanishing { .. }));
+        // Faster always goes further.
+        let glide = |speed: f32| throw_profile(speed).0 * speed / throw_profile(speed).1;
+        assert!((5..80).all(|i| glide(i as f32 / 10.0 + 0.1) > glide(i as f32 / 10.0)));
     }
 
     #[test]
@@ -435,7 +467,7 @@ mod tests {
     #[test]
     fn the_floor_stops_it() {
         let mut b = resting(0.0, -0.5);
-        b.state = State::Flying { vel: Vec3::new(0.0, -4.0, 0.0), spin: Vec3::ZERO, limit: REACH };
+        b.state = State::Flying { vel: Vec3::new(0.0, -4.0, 0.0), spin: Vec3::ZERO, drag: 1.2, limit: REACH };
         for i in 0..200 {
             b.step(i as f64 / 90.0, DT, [None; 2], Some(Vec3::ZERO), Some(-1.0));
         }

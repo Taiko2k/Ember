@@ -199,7 +199,7 @@ KWin at the same time, under a minute. In the headset:
 - [ ] Release in the air instead: the object is solid and stays by your hand.
 - [ ] Grip it with your hand on it, off its centre: it turns around the point you hold. With two objects close together you get the one that lit up.
 - [ ] Point at a distant one and grip: it follows the laser at its distance. Each thumbstick flick moves it 75 cm; pulled all the way back it is in your hand.
-- [ ] Let go while swinging your arm: it flies on and drops, and vanishes when it is far away. Let go gently: it stays. Is the throwing speed natural?
+- [ ] Let go while swinging your arm: it flies on and drops, and vanishes when it is far away. Let go gently: it stays, or glides a hand's width or two and stops. A quick flick sends it straight off until it vanishes. Is the throwing speed natural?
 - [ ] Hold it in one hand and pull the trigger of the other on its ring: a wire follows to the window, and releasing there copies the file.
 - [ ] The trigger or `A`/`X` while holding a picture shows it large; holding a folder opens it. Take a file out with the other hand: into the air, and into a window.
 - [ ] Move the desk's mouse a little, then drag from a ring to a window: it still copies.
