@@ -1,0 +1,50 @@
+id = "comfy-printer"
+name = "ComfyUI photo printer"
+protocol = 1
+run = ["python3", "main.py"]
+needs = ["python3"]
+network = ["127.0.0.1"]            # or the address set by hand, see README.md
+
+[[gizmo]]
+id = "printer"
+label = "Photo printer"
+icon = "printer.svg"
+speak = true
+output = true
+run = "Print"
+
+[[gizmo.input]]
+id = "model"
+label = "Model"
+type = "choice"
+extensions = ["safetensors", "ckpt"]
+
+[[gizmo.input]]
+id = "prompt"
+label = "Prompt"
+type = "text"
+extensions = ["txt", "md"]
+
+[[gizmo.input]]                    # asked for with `needs` while there is no ComfyUI
+id = "environment"
+label = "ComfyUI environment"
+type = "folder"
+
+[[gizmo.menu]]                     # in the printer's own menu
+id = "open-folder"
+label = "Open folder"
+icon = "open-folder.svg"
+
+[[menu]]
+id = "regenerate"
+label = "Regenerate"
+icon = "regenerate.svg"
+extensions = ["png"]
+ask = true
+
+[[menu]]
+id = "create-printer"
+label = "Create printer"
+icon = "create-printer.svg"
+extensions = ["png"]
+ask = true

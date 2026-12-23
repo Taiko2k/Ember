@@ -11,13 +11,15 @@ use std::fs::{File, Metadata, OpenOptions};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
-/// Time between two looks, s.
-const EVERY: f64 = 0.2;
+/// Time between two looks.
+const EVERY: Duration = Duration::from_millis(200);
 /// The handle is kept this long: a rename takes no time, but the app may ask something first.
-const HANDLE_MAX: f64 = 600.0;
+const HANDLE_MAX: Duration = Duration::from_secs(600);
 /// And after a drag that ended without a drop, as far as we were told.
-const CANCELLED: f64 = 2.0;
+const CANCELLED: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Fate {
@@ -33,12 +35,25 @@ struct Trail {
     from: PathBuf,
 }
 
-/// The files of one move, until all of them are somewhere else.
+/// The files of one move, until all of them are somewhere else. A disk may take its time, or never
+/// answer: all that touches it is on a thread, and every call here returns at once.
 pub struct Move {
+    tell: mpsc::Sender<(bool, Instant)>,
+    news: mpsc::Receiver<News>,
+    ready: bool,
+    over: bool,
+}
+
+enum News {
+    /// The handles are there: the app may hear of the files.
+    Ready,
+    Gone(Outcome),
+}
+
+struct Watch {
     trails: Vec<Trail>,
-    next: f64,
     /// How the drag ended, and when.
-    ended: Option<(bool, f64)>,
+    ended: Option<(bool, Instant)>,
 }
 
 /// What became of one file: its new path, or `None` if it is gone without a trace.
@@ -71,24 +86,78 @@ impl Trail {
 }
 
 impl Move {
-    /// Before the app hears of the files. The handles keep a drive from being ejected, so they
-    /// are not held for longer than needed.
+    /// Before the app hears of the files; it may once [`Self::ready`] says so. The handles keep a
+    /// drive from being ejected, so they are not held for longer than needed.
     pub fn begin(files: &[PathBuf]) -> Self {
-        Self { trails: files.iter().filter_map(|f| Trail::new(f)).collect(), next: 0.0, ended: None }
+        Self::with(files, Trail::new)
+    }
+
+    fn with(files: &[PathBuf], open: impl Fn(&Path) -> Option<Trail> + Send + 'static) -> Self {
+        let ((tell, told), (tx, news)) = (mpsc::channel(), mpsc::channel());
+        let files = files.to_vec();
+        let work = move || {
+            let mut w = Watch { trails: files.iter().filter_map(|f| open(f)).collect(), ended: None };
+            if tx.send(News::Ready).is_err() {
+                return;
+            }
+            loop {
+                match told.recv_timeout(EVERY) {
+                    Ok(end) => w.ended = Some(end),
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    // Nobody waits for it any more.
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                }
+                if w.look(Instant::now()).into_iter().any(|o| tx.send(News::Gone(o)).is_err()) || w.over(Instant::now()) {
+                    return;
+                }
+            }
+        };
+        let over = std::thread::Builder::new().name("file-moves".into()).spawn(work).is_err();
+        Self { tell, news, ready: false, over }
     }
 
     /// The drag is over; the app may only start to work now.
-    pub fn ended(&mut self, dropped: bool, now: f64) {
-        self.ended = Some((dropped, now));
+    pub fn ended(&mut self, dropped: bool) {
+        let _ = self.tell.send((dropped, Instant::now()));
     }
 
     /// What has happened since the last call.
-    pub fn look(&mut self, now: f64) -> Vec<Outcome> {
-        if now < self.next {
-            return Vec::new();
+    pub fn look(&mut self) -> Vec<Outcome> {
+        let mut out = Vec::new();
+        loop {
+            match self.news.try_recv() {
+                Ok(News::Ready) => self.ready = true,
+                Ok(News::Gone(o)) => out.push(o),
+                Err(mpsc::TryRecvError::Empty) => return out,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.over = true;
+                    return out;
+                }
+            }
         }
-        self.next = now + EVERY;
-        if self.ended.is_some_and(|(_, t)| now - t > HANDLE_MAX) {
+    }
+
+    pub fn ready(&self) -> bool {
+        self.ready
+    }
+
+    pub fn over(&self) -> bool {
+        self.over
+    }
+
+    /// Files on a disk that doesn't answer.
+    #[cfg(test)]
+    pub fn stuck(files: &[PathBuf]) -> Self {
+        Self::with(files, |_| {
+            std::thread::sleep(Duration::from_secs(3600));
+            None
+        })
+    }
+}
+
+impl Watch {
+    fn look(&mut self, now: Instant) -> Vec<Outcome> {
+        if self.ended.is_some_and(|(_, t)| now.duration_since(t) > HANDLE_MAX) {
             // From now on only the end of a long copy is waited for.
             self.trails.iter_mut().for_each(|t| t.handle = None);
         }
@@ -103,8 +172,8 @@ impl Move {
         out
     }
 
-    pub fn over(&self, now: f64) -> bool {
-        self.trails.is_empty() || self.ended.is_some_and(|(dropped, t)| !dropped && now - t > CANCELLED)
+    fn over(&self, now: Instant) -> bool {
+        self.trails.is_empty() || self.ended.is_some_and(|(dropped, t)| !dropped && now.duration_since(t) > CANCELLED)
     }
 }
 
@@ -124,32 +193,57 @@ mod tests {
         std::fs::create_dir_all(dir.join("to")).unwrap();
         let files = ["a (deleted)", "b", "c"].map(|n| dir.join(n));
         files.iter().for_each(|f| std::fs::write(f, "x").unwrap());
-        let mut m = Move::begin(&files);
-        m.ended(true, 1.0);
-        assert!(m.look(1.0).is_empty() && !m.over(1.0));
+        let start = Instant::now();
+        let at = |s: u64| start + Duration::from_secs(s);
+        let watch = |files: &[PathBuf], dropped| Watch { trails: files.iter().filter_map(|f| Trail::new(f)).collect(), ended: Some((dropped, start)) };
+        let mut m = watch(&files, true);
+        assert!(m.look(at(1)).is_empty() && !m.over(at(1)));
         let to = dir.join("to/other name");
         std::fs::rename(&files[0], &to).unwrap();
         std::fs::remove_file(&files[1]).unwrap();
         // Something else took its place.
         std::fs::write(&files[0], "y").unwrap();
-        assert!(m.look(1.1).is_empty(), "not looked again yet");
-        assert_eq!(m.look(2.0), [(files[0].clone(), Some(to.clone())), (files[1].clone(), None)]);
-        assert!(m.look(3.0).is_empty() && !m.over(3.0), "each is told once, and one is still there");
+        assert_eq!(m.look(at(2)), [(files[0].clone(), Some(to.clone())), (files[1].clone(), None)]);
+        assert!(m.look(at(3)).is_empty() && !m.over(at(3)), "each is told once, and one is still there");
         // A large file on its way to another drive: gone from here only at the end.
-        let later = 1.0 + 6.0 * HANDLE_MAX;
-        assert!(m.look(later).is_empty() && !m.over(later) && m.trails[0].handle.is_none());
+        assert!(m.look(at(3600)).is_empty() && !m.over(at(3600)) && m.trails[0].handle.is_none());
         std::fs::remove_file(&files[2]).unwrap();
-        assert_eq!(m.look(later + 1.0), [(files[2].clone(), None)]);
-        assert!(m.over(later + 1.0));
+        assert_eq!(m.look(at(3601)), [(files[2].clone(), None)]);
+        assert!(m.over(at(3601)));
         std::fs::write(&files[1], "x").unwrap();
-        let mut saved = Move::begin(&files[1..2]);
+        let mut saved = watch(&files[1..2], true);
         std::fs::write(&files[2], "new").unwrap();
         std::fs::rename(&files[2], &files[1]).unwrap();
-        assert!(saved.look(1.0).is_empty() && !saved.over(1.0), "an editor saved it");
-        let mut cancelled = Move::begin(&[to]);
-        cancelled.ended(false, 1.0);
-        assert!(!cancelled.over(2.0) && cancelled.over(4.0));
+        assert!(saved.look(at(1)).is_empty() && !saved.over(at(1)), "an editor saved it");
+        let cancelled = watch(&[to.clone()], false);
+        assert!(!cancelled.over(at(1)) && cancelled.over(at(4)));
+
+        // The same through the thread.
+        let mut m = Move::begin(&[to.clone()]);
+        let end = Instant::now() + Duration::from_secs(5);
+        while !m.ready() && Instant::now() < end {
+            assert!(m.look().is_empty());
+        }
+        m.ended(true);
+        std::fs::rename(&to, &files[0]).unwrap();
+        let mut found = Vec::new();
+        while !m.over() && Instant::now() < end {
+            found.extend(m.look());
+        }
+        assert_eq!(found, [(to, Some(files[0].clone()))]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_disk_that_does_not_answer_holds_up_nobody() {
+        let start = Instant::now();
+        let mut m = Move::stuck(&["/nowhere".into()]);
+        for _ in 0..1000 {
+            assert!(m.look().is_empty() && !m.ready() && !m.over());
+        }
+        m.ended(false);
+        drop(m);
+        assert!(start.elapsed() < Duration::from_millis(500));
     }
 
     #[test]

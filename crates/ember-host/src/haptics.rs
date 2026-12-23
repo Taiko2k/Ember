@@ -20,6 +20,8 @@ pub enum Kind {
     Click,
     /// The agent needs the user (approval bubble appears).
     Attention,
+    /// Something isn't possible: two short ones.
+    Refused,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -54,6 +56,8 @@ impl Default for HapticCfg {
 
 /// Minimum gap between two pulses on one hand (a module cannot buzz the controller).
 const MIN_GAP: Duration = Duration::from_millis(30);
+/// From one pulse of a pair to the other.
+const PAIR: Duration = Duration::from_millis(90);
 /// A module's own pulses are limited to this.
 const MAX_MS: u32 = 400;
 
@@ -61,6 +65,8 @@ pub struct Haptics {
     pub cfg: HapticCfg,
     last: [Option<Instant>; 2],
     due: Vec<(usize, f32, u32)>,
+    /// The second pulse of a pair, and when.
+    second: Vec<(Instant, usize)>,
     /// Pulses requested, for the self-test log / GetContext.
     pub requested: u64,
     /// The UI sounds that go with the pulses.
@@ -69,7 +75,7 @@ pub struct Haptics {
 
 impl Haptics {
     pub fn new(cfg: HapticCfg) -> Self {
-        Self { cfg, last: [None; 2], due: Vec::new(), requested: 0, sound: Sound::silent(SoundCfg { enabled: false, ..Default::default() }) }
+        Self { cfg, last: [None; 2], due: Vec::new(), second: Vec::new(), requested: 0, sound: Sound::silent(SoundCfg { enabled: false, ..Default::default() }) }
     }
 
     /// Also play the UI sounds (see [`Sound::spawn`]).
@@ -88,7 +94,7 @@ impl Haptics {
         match kind {
             Kind::Hover => self.sound.play(hand, Cue::Hover),
             Kind::Click => self.sound.play(hand, Cue::Click),
-            Kind::Attention => {}
+            Kind::Attention | Kind::Refused => {}
         }
         if !self.cfg.enabled || (kind == Kind::Hover && !self.cfg.hover_enabled) {
             return;
@@ -97,6 +103,10 @@ impl Haptics {
             Kind::Hover => self.cfg.hover,
             Kind::Click => self.cfg.click,
             Kind::Attention => self.cfg.attention,
+            Kind::Refused => {
+                self.second.push((Instant::now() + PAIR, hand));
+                self.cfg.click
+            }
         };
         self.custom(hand, p.strength, p.duration_ms);
     }
@@ -117,6 +127,12 @@ impl Haptics {
 
     /// The pulses to play this frame.
     pub fn take(&mut self) -> Vec<(usize, f32, u32)> {
+        let now = Instant::now();
+        let (due, later) = std::mem::take(&mut self.second).into_iter().partition(|s: &(Instant, usize)| s.0 <= now);
+        self.second = later;
+        for (_, hand) in due {
+            self.custom(hand, self.cfg.click.strength, self.cfg.click.duration_ms);
+        }
         std::mem::take(&mut self.due)
     }
 }
@@ -147,6 +163,10 @@ mod tests {
         assert_eq!(due[0], (1, 0.12, 12));
         assert_eq!(due[1], (0, 1.0, MAX_MS));
         assert!(h.take().is_empty());
+        h.pulse(0, Kind::Refused);
+        assert_eq!(h.take().len(), 0, "too soon after the last one");
+        std::thread::sleep(PAIR);
+        assert_eq!(h.take().len(), 1, "the second one");
         let mut off = Haptics::new(HapticCfg { enabled: false, ..Default::default() });
         off.pulse(1, Kind::Click);
         assert!(off.take().is_empty());

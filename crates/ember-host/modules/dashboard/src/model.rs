@@ -102,6 +102,36 @@ pub fn close(item: &Item) -> (&'static str, String) {
     ("CloseWindow", serde_json::json!([item.id]).to_string())
 }
 
+/// What the item menu offers (FEATURES 3.16), in the order it is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuAction {
+    NewWindow,
+    Close,
+}
+
+impl MenuAction {
+    pub fn label(self) -> &'static str {
+        match self {
+            MenuAction::NewWindow => "Open new window",
+            MenuAction::Close => "Close",
+        }
+    }
+
+    pub fn command(self, item: &Item) -> (&'static str, String) {
+        match self {
+            // The app's own id, not the window's: that always launches, also while the app runs.
+            MenuAction::NewWindow => ("ActivateItem", serde_json::json!([format!("app:{}", item.app_id)]).to_string()),
+            MenuAction::Close => close(item),
+        }
+    }
+}
+
+/// Only windows have a menu: a click on an app without one opens its first already.
+pub fn menu_actions(item: &Item, layout: Option<&ExtLayout>) -> Vec<MenuAction> {
+    let new = item.kind == "window" && !item.app_id.is_empty();
+    [new.then_some(MenuAction::NewWindow), closable(item, layout).then_some(MenuAction::Close)].into_iter().flatten().collect()
+}
+
 pub fn ember_tooltip(items: &[Item]) -> &'static str {
     if items.iter().any(|i| i.shown) { "Hide all windows" } else { "Open settings" }
 }

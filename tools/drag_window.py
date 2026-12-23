@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """A window for the drag tests. Its left half offers a file, its right half is a text to select, and
-all of it takes files. Files offered to be moved go into a folder "Moved" next to them.
+all of it takes files. Below is a line to type into. Files offered to be moved go into a folder
+"Moved" next to them, or into $MOVE_TO.
 
-Usage: drag_window.py TITLE FILE   (prints PRESS x y, DROP|MOVE x y path..., SELECTED count, DRAG begin|end|cancel)
+Usage: drag_window.py TITLE FILE   (prints PRESS x y, DROP|MOVE x y path..., SELECTED count, DRAG begin|end|cancel,
+KEY name, TYPED text)
 """
 import os
 import sys
@@ -26,8 +28,9 @@ def drop(target, files, x, y):
     say("MOVE" if move else "DROP", round(x), round(y), *paths)
     if move:  # as a file manager does it, a while after the drop
         for p in paths:
-            os.makedirs(os.path.dirname(p) + "/Moved", exist_ok=True)
-            GLib.timeout_add(1500, lambda p=p: os.rename(p, os.path.dirname(p) + "/Moved/" + os.path.basename(p)))
+            to = os.environ.get("MOVE_TO") or os.path.dirname(p) + "/Moved"
+            os.makedirs(to, exist_ok=True)
+            GLib.timeout_add(1500, lambda p=p, to=to: os.rename(p, to + "/" + os.path.basename(p)))
     return True
 
 
@@ -55,7 +58,15 @@ def activate(app):
     press = Gtk.GestureClick(propagation_phase=Gtk.PropagationPhase.CAPTURE)
     press.connect("pressed", lambda _g, _n, x, y: say("PRESS", round(x), round(y)))
     box.add_controller(press)
-    window.set_child(box)
+    keys = Gtk.EventControllerKey(propagation_phase=Gtk.PropagationPhase.CAPTURE)
+    keys.connect("key-pressed", lambda _c, key, *_: say("KEY", Gdk.keyval_name(key)) or False)
+    window.add_controller(keys)
+    entry = Gtk.Entry(hexpand=True)
+    entry.connect("changed", lambda e: say("TYPED", e.get_text()))
+    both = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+    both.append(box)
+    both.append(entry)
+    window.set_child(both)
     window.present()
 
 

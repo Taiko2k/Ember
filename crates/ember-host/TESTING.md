@@ -107,6 +107,8 @@ Real run: `tools/ember-host-run.sh` (add `--fake-agent` to avoid spending usage 
 - [ ] **Dictate into a window.** Point at a text field in a window, hold right B (about 0.3 s, then speak): the ring
       turns red, a panel near your right hand shows `Dictating -> <App> - <title>`, a level meter and the words as they
       are recognised (about once a second). Release: "Sent" and the final text; the window is focused and the text typed.
+- [ ] **First dictation, and after 5 minutes without one.** Speak as soon as the ring is red: the panel may say
+      "Getting ready, just keep talking" for a moment, and the first words are in the text.
 - [ ] **Cancel.** Hold B, speak, tap A (right A, or X on the left): ring back to normal, widget says "Cancelled",
       nothing typed, no click goes through.
 - [ ] **Release off a window.** Start dictating on a window, then point at the empty sky: the panel keeps showing the
@@ -193,7 +195,10 @@ players on its session bus. In the headset:
 ## File objects
 
 `tools/drag-test.py` drags files between apps and VR in a private headless GNOME and a private headless
-KWin at the same time, under a minute. In the headset:
+KWin at the same time, in about two minutes, also with the trash (one of its own) and a scripted dictation. Its
+`-gizmo` parts test the drawer, the empty folder and the text. Inputs, buttons and results need a host with a gizmo for
+tests; how to build it is at the top of the script. `tools/locate-test.py` tests how the folder at a place in a window is
+found, with GNOME Files. In the headset:
 
 - [ ] Drag a file from Files or Dolphin off its window: a see-through object flies to your hand. Go on to another window and release: an ordinary drop, and the object is gone.
 - [ ] Release in the air instead: the object is solid and stays by your hand.
@@ -202,9 +207,21 @@ KWin at the same time, under a minute. In the headset:
 - [ ] Let go while swinging your arm: it flies on and drops, and vanishes when it is far away. Let go gently: it stays, or glides a hand's width or two and stops. A quick flick sends it straight off until it vanishes. Is the throwing speed natural?
 - [ ] Hold it in one hand and pull the trigger of the other on its left ring: a wire follows to the window, and releasing there copies the file.
 - [ ] Do the same from the red ring onto another folder: a red wire, and the file is moved. The object stays, and copying from it afterwards works. Also with Dolphin, and with a large file to another drive: the object stays until the file is there, then vanishes.
+- [ ] Put two objects in front of a window and drag a wire from one over the other, and over its rings: the other rings are dim, the wire's end is grey, and the reason beside it is readable, near and far. Letting go there gives two short pulses, the wire springs back, and the window behind gets nothing. Over its own object, letting go just cancels. Also with one hand.
 - [ ] With one hand: hold an object and the thumbstick back. The left ring lights up, then the wire appears. Tap right and left: the ring and the wire change. Click the trigger over a folder: it drops there. Try letting go of the object first, and tapping forward to cancel. A short flick back still pulls the object closer. Are the 0.4 s right?
 - [ ] The two rings are easy to tell apart and to hit, from near and far, and their icons are readable.
-- [ ] The trigger or `A`/`X` while holding a picture shows it large; holding a folder opens it. Take a file out with the other hand: into the air, and into a window.
+- [ ] The trigger or `A`/`X` while holding a picture shows it large; holding a folder opens it. Take a file out with the other hand's trigger: into the air, and into a window.
+- [ ] Open a folder with many files, held and at arm's length: the names, the count and the range are readable, and up / down scrolls it smoothly, also when you only point at it. The pictures come in while it stays smooth.
+- [ ] Grip a file in it: it is in your hand as an object of its own, the one in the folder is outlined while you hold it, and nothing changes on disk.
+- [ ] Thumbstick right while holding an object opens its menu; up, down, trigger and left work and don't move the object. The same with the laser on the three dots. The text is readable, and the path in "Move to trash?" too.
+- [ ] Open and Show in Files bring up the app and the file manager, on the desktop or in VR.
+- [ ] The gizmo drawer opens from the cube on the rail, below the dock's left end, and a press brings a gizmo to your hand. The VR keyboard doesn't hide it.
+- [ ] Empty folder: bring a file close: both glow in cyan with a light tick, and letting go puts it in. The red border and the question mark are clear. Drag its left ring, then its red ring, into a folder in Files and in Dolphin: a folder with the files is there within a second or two, nothing else is left behind, and after the red ring the border is gone.
+- [ ] The same into a place that takes no files, such as a terminal: a note says that the folder wasn't found, and nothing is written.
+- [ ] Text: say something, type something, and drag its left ring into an editor, into a folder, and let go in the air: that one has a yellow border and a clock. Yellow is easy to tell from the amber of the laser.
+- [ ] Put away asks first when a red object holds something.
+- [ ] Trash: Cancel is selected first. After Confirm the object fades away and the file is in the desktop's trash, from where it can be restored. A file on a drive without a trash stays, and a note says so.
+- [ ] Rename: hold B and say a name while pointing at a window: it goes into the box and not into the window, and the extension stays. Ember's keyboard types into the box. Rename changes the name on the object, in the file manager and in an open folder. A name that is taken is refused.
 - [ ] Move the desk's mouse a little, then drag from a ring to a window: it still copies.
 - [ ] With six objects out, one of them an open folder, everything stays smooth.
 - [ ] Scrolling, text selection and moving windows work as before.

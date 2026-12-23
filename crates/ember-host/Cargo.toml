@@ -21,6 +21,8 @@ default = ["voice-hip", "openvr"]
 # Speech backend (whisper.cpp). Enable at most one; neither = CPU-only dictation.
 voice-hip = ["ember-voice/hip"]
 voice-vulkan = ["ember-voice/vulkan"]
+# A gizmo that only the tests need, in the gizmo drawer (tools/drag-test.py --gizmo).
+test-gizmo = []
 
 [dependencies]
 ab_glyph = { version = "0.2", optional = true }
@@ -58,6 +60,10 @@ zune-jpeg = "0.5"
 # Cover art behind https links (media bars).
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 libc = "0.2"
+# What counts as one character in the text editor (already used by cosmic-text).
+unicode-segmentation = "1.13"
+# Audio files (sound/player); what it can't decode goes through the installed ffmpeg. MPL-2.0.
+symphonia = { version = "0.6.1", default-features = false, features = ["opt-simd", "wav", "aiff", "ogg", "isomp4", "pcm", "flac", "mp3", "vorbis", "aac", "alac", "id3v2"] }
 
 [dev-dependencies]
 wasm-encoder = "0.263"

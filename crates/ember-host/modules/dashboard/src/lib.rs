@@ -10,6 +10,7 @@
 pub mod controls;
 pub mod drag;
 pub mod games;
+pub mod gizmos;
 pub mod keyboard;
 pub mod media;
 pub mod model;
@@ -35,7 +36,7 @@ use ember_proto::{
 use ember_ui::{AlignItemsReexport as Align, Div, Fonts, Id, PanelSize, Theme, Ui};
 
 use controls::{CtlEvent, SCALE_KEY, Scale, WindowControls};
-use model::{Item, ItemState, MainFrame};
+use model::{Item, ItemState, MainFrame, MenuAction};
 use press::LongPress;
 
 pub const DOCK: PanelId = PanelId(1);
@@ -100,13 +101,15 @@ pub enum Rail {
     Audio,
     Monitor,
     Keyboard,
+    /// Opens the drawer below the launcher (gizmos.rs).
+    Gizmos,
     Settings,
     /// Quit Ember: a second press within a few seconds confirms.
     Power,
 }
 
 impl Rail {
-    pub const ALL: [Rail; 6] = [Rail::Home, Rail::Audio, Rail::Monitor, Rail::Keyboard, Rail::Settings, Rail::Power];
+    pub const ALL: [Rail; 7] = [Rail::Home, Rail::Audio, Rail::Monitor, Rail::Gizmos, Rail::Keyboard, Rail::Settings, Rail::Power];
     fn icon(self) -> &'static str {
         match self {
             Rail::Home => "icon:home",
@@ -116,6 +119,7 @@ impl Rail {
             Rail::Audio => "icon:patchbay",
             Rail::Monitor => "icon:activity",
             Rail::Keyboard => "icon:keyboard",
+            Rail::Gizmos => "file:gizmos",
             Rail::Settings => "icon:rail-settings",
             Rail::Power => "icon:power",
         }
@@ -129,6 +133,7 @@ impl Rail {
             Rail::Audio => "Audio routing",
             Rail::Monitor => "System monitor",
             Rail::Keyboard => "Keyboard",
+            Rail::Gizmos => "Gizmos",
             Rail::Settings => "Settings",
             Rail::Power => "Quit Ember",
         }
@@ -142,6 +147,7 @@ impl Rail {
             Rail::Audio => "rail-audio",
             Rail::Monitor => "rail-monitor",
             Rail::Keyboard => "rail-keyboard",
+            Rail::Gizmos => "rail-gizmos",
             Rail::Settings => "rail-settings",
             Rail::Power => "rail-power",
         }
@@ -154,14 +160,16 @@ const POWER_CONFIRM_NS: u64 = 4_000_000_000;
 const DOCK_GAP_M: f32 = 0.013;
 const DOCK_PAD: f32 = 6.0;
 const DOCK_POPUP_GUTTER: f32 = 44.0;
+/// A dock with few items gets this wide with clear space, so that the item menu fits below any.
+const DOCK_MIN_W: f32 = 340.0;
 
-/// The open item menu (FEATURES 3.16, first entry: Close).
+/// The open item menu (FEATURES 3.16).
 struct Menu {
     /// The item's id (`win:<id>`): the dock is rebuilt by index, the menu follows the id.
     item: String,
     hand: Hand,
-    /// Popover and its Close button, once added to the tree.
-    nodes: Option<(Id, Id)>,
+    /// Popover and its buttons, once added to the tree.
+    nodes: Option<(Id, Vec<(Id, MenuAction)>)>,
     /// When its pointer left the dock.
     left_at: Option<u64>,
 }
@@ -203,6 +211,8 @@ pub struct Dashboard {
     kb: keyboard::Keyboard,
     /// Running VR games under the launcher's right end (games.rs).
     games: games::SubDock,
+    /// The gizmo drawer under its left end (gizmos.rs).
+    gizmos: gizmos::Drawer,
     press: LongPress,
     menu: Option<Menu>,
     /// The settings page.
@@ -215,7 +225,7 @@ fn info() -> ModuleInfo {
         version: env!("CARGO_PKG_VERSION").into(),
         state_version: STATE_VERSION,
         subscriptions: vec![Topic::Overlay, Topic::Bridge, Topic::Theme, Topic::Clock, Topic::Frames, Topic::Poses],
-        capabilities: vec![Capability::Bridge, Capability::Windows, Capability::Settings, Capability::Other("games".into())],
+        capabilities: vec![Capability::Bridge, Capability::Windows, Capability::Settings, Capability::Other("games".into()), Capability::Other("gizmos".into())],
     }
 }
 
@@ -251,6 +261,7 @@ impl Dashboard {
             controls_bottom: None,
             kb: keyboard::Keyboard::new(),
             games: games::SubDock::new(),
+            gizmos: gizmos::Drawer::new(),
             press: LongPress::default(),
             menu: None,
             extra: settings::Panels::default(),
@@ -260,6 +271,7 @@ impl Dashboard {
     fn apply_theme(&mut self) {
         self.kb.set_theme(&self.st.theme);
         self.games.set_theme(&self.st.theme);
+        self.gizmos.set_theme(&self.st.theme);
         self.status.set_theme(&self.st.theme);
         self.media.set_theme(&self.st.theme);
         self.ctl.set_theme(&self.st.theme);
@@ -293,6 +305,7 @@ impl Dashboard {
         match r {
             Rail::Settings => settings,
             Rail::Keyboard => keyboard,
+            Rail::Gizmos => self.gizmos.open,
             Rail::Home => !settings && page.is_none(),
             Rail::Apps => page == Some(pages::Page::Apps),
             Rail::Audio => page == Some(pages::Page::Audio),
@@ -328,7 +341,7 @@ impl Dashboard {
         let small_icon = (icon * 0.9).round();
         let apps_lead = 7.0;
         let icons_width = (self.st.items.len() as f32 * (disc + gap) - gap).max(0.0) + (gap + small) * 2.0 + apps_lead;
-        let side_pad = ((210.0 - icons_width) * 0.5).max(DOCK_PAD);
+        let side_pad = ((DOCK_MIN_W - icons_width) * 0.5).max(DOCK_PAD);
         let row = ui.add(ui.root(), Div::new().row().items(Align::CENTER)
             .gap(gap).pad_ltrb(side_pad, DOCK_PAD, side_pad, DOCK_POPUP_GUTTER));
         let mut glass = ui.theme().glass("dock_disc", if self.st.over_game { 1.0 } else { 0.0 });
@@ -419,9 +432,9 @@ impl Dashboard {
         self.st.items.iter().position(|it| it.id == id)
     }
 
-    fn item_closable(&self, i: usize) -> bool {
+    fn menu_actions(&self, i: usize) -> Vec<MenuAction> {
         let layout = model::parse_layout(&self.st.layout_json).ok();
-        self.st.items.get(i).is_some_and(|it| model::closable(it, layout.as_ref()))
+        self.st.items.get(i).map(|it| model::menu_actions(it, layout.as_ref())).unwrap_or_default()
     }
 
     /// The dock item under the pointer, by id.
@@ -438,8 +451,10 @@ impl Dashboard {
         }
     }
 
-    fn menu_button(&self) -> Option<Id> {
-        self.menu.as_ref()?.nodes.map(|(_, b)| b)
+    /// What the button `id` of the open menu does, if it is one.
+    fn menu_action(&self, id: Option<Id>) -> Option<MenuAction> {
+        let (_, buttons) = self.menu.as_ref()?.nodes.as_ref()?;
+        buttons.iter().find(|(b, _)| Some(*b) == id).map(|(_, a)| *a)
     }
 
     /// The long press fired on `item`: open its menu if it has something to offer.
@@ -448,7 +463,7 @@ impl Dashboard {
             self.press.unfire();
             return;
         };
-        if !self.item_closable(i) {
+        if self.menu_actions(i).is_empty() {
             // Nothing to show: the release clicks as usual.
             self.press.unfire();
             return;
@@ -461,16 +476,17 @@ impl Dashboard {
     }
 
     /// Adds the open menu to the tree (after it opened or after a rebuild), centred below its
-    /// item and kept inside the panel; drops it when its item no longer offers Close.
+    /// item and kept inside the panel; drops it when its item has nothing to offer any more.
     fn sync_menu(&mut self) {
         let Some(m) = &self.menu else { return };
         if m.nodes.is_some() {
             return;
         }
-        let cell = self.item_index(&m.item).filter(|i| self.item_closable(*i)).and_then(|i| {
-            self.targets.iter().find(|(_, t)| *t == Target::Item(i)).map(|(id, _)| *id)
+        let found = self.item_index(&m.item).and_then(|i| {
+            let cell = self.targets.iter().find(|(_, t)| *t == Target::Item(i)).map(|(id, _)| *id)?;
+            Some((cell, self.menu_actions(i)))
         });
-        let Some(cell) = cell else {
+        let Some((cell, actions)) = found.filter(|(_, a)| !a.is_empty()) else {
             self.menu = None;
             return;
         };
@@ -489,18 +505,22 @@ impl Dashboard {
                     .radius(ui.dim("radius.md")),
             );
             let inner = ui.dim("radius.sm");
-            let close = ui.button(
-                popover,
-                Div::new()
-                    .h(MENU_H - 2.0 * MENU_PAD)
-                    .pad_xy(ui.dim("space.md"), 0.0)
-                    .center()
-                    .radius(inner)
-                    .hover(ui.fill("hover_fill_strong"))
-                    .press(ui.fill("press_fill")),
-            );
-            ui.label(close, "Close", "label_selected");
-            (popover, close)
+            let buttons = actions.iter().map(|action| {
+                let button = ui.button(
+                    popover,
+                    Div::new()
+                        .h(MENU_H - 2.0 * MENU_PAD)
+                        .pad_xy(ui.dim("space.md"), 0.0)
+                        .center()
+                        .radius(inner)
+                        .hover(ui.fill("hover_fill_strong"))
+                        .press(ui.fill("press_fill")),
+                );
+                ui.label(button, action.label(), "label_selected");
+                (button, *action)
+            });
+            let buttons = buttons.collect::<Vec<_>>();
+            (popover, buttons)
         };
         // Measure, then centre under the icon while keeping the menu inside the panel.
         let (probe, _) = add(&mut self.ui, 0.0);
@@ -561,6 +581,10 @@ impl Dashboard {
                 out.commands.push(c);
             }
             Rail::Keyboard => self.kb.toggle(out),
+            Rail::Gizmos => {
+                self.gizmos.toggle();
+                self.build();
+            }
             Rail::Settings => {
                 self.pages.close();
                 self.extra.page.toggle();
@@ -637,7 +661,7 @@ impl Dashboard {
             PointerKind::Down(Button::Primary) => {
                 self.hand = Some(hand);
                 events = self.ui.pointer_move(x, y);
-                if self.menu.is_some() && self.ui.hovered() != self.menu_button() {
+                if self.menu.is_some() && self.menu_action(self.ui.hovered()).is_none() {
                     // A press elsewhere only dismisses the menu.
                     self.close_menu();
                     self.press.swallow(hand);
@@ -670,16 +694,17 @@ impl Dashboard {
         for event in events {
             match event {
                 ember_ui::Event::Click(_) if !click => {}
-                ember_ui::Event::Click(id) if Some(id) == self.menu_button() => {
+                ember_ui::Event::Click(id) if self.menu_action(Some(id)).is_some() => {
+                    let action = self.menu_action(Some(id));
                     let item = self.menu.as_ref().and_then(|m| self.item_index(&m.item));
                     self.close_menu();
-                    if let Some(it) = item.and_then(|i| self.st.items.get(i)).cloned() {
-                        let (m, a) = model::close(&it);
+                    if let Some((action, it)) = action.zip(item.and_then(|i| self.st.items.get(i))) {
+                        let (m, a) = action.command(it);
                         let c = self.command(m, a);
                         out.commands.push(c);
                     }
                 }
-                ember_ui::Event::HoverChanged(Some(id)) if Some(id) == self.menu_button() => {
+                ember_ui::Event::HoverChanged(Some(id)) if self.menu_action(Some(id)).is_some() => {
                     if settings::hover_haptics() {
                         Self::haptic(out, hand, 0.15, 15);
                     }
@@ -778,8 +803,8 @@ impl Dashboard {
         let set = self.full || self.dock_pose.is_none() || size != self.last_size;
         if let Some(mut display) = display {
             display.prims.extend(crate::model::hull(self.targets.iter().map(|(id, _)| self.ui.rect(*id))).map(Primitive::InputRegion));
-            if let Some((popover, _)) = self.menu.as_ref().and_then(|menu| menu.nodes) {
-                display.prims.push(Primitive::InputRegion(self.ui.rect(popover)));
+            if let Some((popover, _)) = self.menu.as_ref().and_then(|menu| menu.nodes.as_ref()) {
+                display.prims.push(Primitive::InputRegion(self.ui.rect(*popover)));
             }
             if set {
                 out.panels.push(PanelUpdate::Set {
@@ -936,6 +961,7 @@ impl Module for Dashboard {
         self.media.advance_motion(u.dt_ms);
         self.kb.advance_motion(u.dt_ms);
         self.games.advance_motion(u.dt_ms);
+        self.gizmos.advance_motion(u.dt_ms);
         self.pages.advance_motion(u.dt_ms);
         self.extra.page.advance_motion(u.dt_ms);
         let mut out = Output::default();
@@ -969,6 +995,11 @@ impl Module for Dashboard {
                         log_string(LOG_WARN, format!("dashboard: {e}"));
                     }
                 }
+                Event::BusSignal { name, body } if name == gizmos::SIGNAL => {
+                    if let Err(e) = self.gizmos.set_gizmos(body) {
+                        log_string(LOG_WARN, format!("dashboard: {e}"));
+                    }
+                }
                 Event::BusSignal { name, body } if name == media::SIGNAL => {
                     if let Err(e) = self.media.set_players(body, u.time_ns) {
                         log_string(LOG_WARN, format!("dashboard: {e}"));
@@ -989,6 +1020,7 @@ impl Module for Dashboard {
                             self.press.reset();
                             self.kb.release_all(&mut out);
                             self.games.hidden();
+                            self.gizmos.hidden();
                             self.media.hidden();
                             self.pages.close();
                             self.ui.pointer_leave();
@@ -1010,6 +1042,7 @@ impl Module for Dashboard {
                         self.st.over_game = *g;
                         self.kb.set_over_game(*g);
                         self.games.set_over_game(*g);
+                        self.gizmos.set_over_game(*g);
                         self.media.set_over_game(*g);
                         self.pages.set_over_game(*g);
                         self.extra.page.set_over_game(*g);
@@ -1028,6 +1061,7 @@ impl Module for Dashboard {
                         self.clicked(Target::Rail(rail), &mut out);
                     }
                 }
+                Event::Pointer { panel: gizmos::PANEL, hand, x, y, kind } => self.gizmos.pointer(*hand, *x, *y, *kind, &mut out),
                 Event::Pointer { panel: games::PANEL, hand, x, y, kind } => self.games.pointer(*hand, *x, *y, *kind, u.time_ns, &mut out),
                 Event::Pointer { panel, hand, x, y, kind } if media::PANELS.contains(panel) => {
                     self.media.pointer(*panel, *hand, *x, *y, *kind, u.time_ns, &mut out)
@@ -1140,6 +1174,7 @@ impl Module for Dashboard {
         let launcher = self.launcher();
         self.kb.output(launcher, &mut out);
         self.games.output(launcher, u.time_ns, &mut out);
+        self.gizmos.output(launcher, &mut out);
         self.extra.page.output(&frame, &mut out);
         self.pages.output(&self.frame, &mut out);
         if rebuilt {
@@ -1289,7 +1324,7 @@ mod tests {
         assert_eq!(desc.width_m, dl.size[0] * METRES_PER_PX);
         assert!(out.panels.iter().any(|p| matches!(p, PanelUpdate::Set { id: status::PANEL, .. })), "status row");
         assert!(out.panels.iter().any(|p| matches!(p, PanelUpdate::Set { id: controls::PANEL, .. })), "window controls");
-        assert_eq!(out.objects.len(), 10, "six rail entries, the All apps and Minimize all buttons and two items");
+        assert_eq!(out.objects.len(), 11, "seven rail entries, the All apps and Minimize all buttons and two items");
         assert!(d.targets.iter().any(|(_, t)| *t == Target::Rail(Rail::Apps)), "All apps is in the dock");
         assert!(d.targets.iter().any(|(_, t)| *t == Target::Rail(Rail::HideAll)), "so is Minimize all");
         assert!(!d.rail.targets.iter().any(|(_, r)| matches!(r, Rail::Apps | Rail::HideAll)), "and neither is on the rail");
@@ -1856,9 +1891,15 @@ mod tests {
         (d, out, t)
     }
 
-    fn menu_rect(d: &Dashboard) -> [f32; 4] {
-        let r = d.ui.rect(d.menu_button().expect("menu shown"));
+    fn menu_rect(d: &Dashboard, action: Option<MenuAction>) -> [f32; 4] {
+        let (popover, buttons) = d.menu.as_ref().and_then(|m| m.nodes.as_ref()).expect("menu shown");
+        let id = action.map_or(*popover, |a| buttons.iter().find(|b| b.1 == a).expect("offered").0);
+        let r = d.ui.rect(id);
         [r.x, r.y, r.w, r.h]
+    }
+
+    fn click(d: &mut Dashboard, t: u64, (x, y): (f32, f32)) -> Option<Output> {
+        d.update(&at(t, [PointerKind::Move, PointerKind::Down(Button::Primary), PointerKind::Up(Button::Primary)].map(|k| pointer(x, y, k)).into()))
     }
 
     #[test]
@@ -1873,7 +1914,7 @@ mod tests {
         assert!(d.tip.is_none(), "the menu replaces the tooltip");
         // Under the item, centred unless constrained by the panel edge.
         let item = out_rect(&mut d, "win:7");
-        let m = menu_rect(&d);
+        let m = menu_rect(&d, None);
         assert!(m[1] >= item[1] + item[3], "below the item: {m:?} {item:?}");
         assert!((m[0] + m[2] / 2.0 - (item[0] + item[2] / 2.0)).abs() < 1.0, "centred: {m:?} {item:?}");
         // Releasing the long press is not a click.
@@ -1882,7 +1923,7 @@ mod tests {
         assert!(bridge_calls(&up).is_empty(), "no ActivateItem after the menu opened");
         assert!(d.menu.is_some());
         // Close.
-        let (mx, my) = centre(m);
+        let (mx, my) = centre(menu_rect(&d, Some(MenuAction::Close)));
         let out = d.update(&at(
             t + 20,
             vec![
@@ -1902,6 +1943,31 @@ mod tests {
     }
 
     #[test]
+    fn the_menu_opens_another_window_of_a_running_app() {
+        let (mut d, _, t) = menu_open();
+        let (x, y) = centre(out_rect(&mut d, "win:7"));
+        d.update(&at(t + 1, vec![pointer(x, y, PointerKind::Up(Button::Primary))]));
+        let [new, close] = [MenuAction::NewWindow, MenuAction::Close].map(|a| menu_rect(&d, Some(a)));
+        assert!(new[0] + new[2] <= close[0], "side by side: {new:?} {close:?}");
+        let all = menu_rect(&d, None);
+        assert!(all[0] >= 0.0 && all[0] + all[2] <= d.last_size[0] && all[1] + all[3] <= d.last_size[1], "inside the panel: {all:?} {:?}", d.last_size);
+        let out = click(&mut d, t + 2, centre(new));
+        assert_eq!(bridge_calls(&out), [("ActivateItem".to_string(), r#"["app:org.gnome.TextEditor.desktop"]"#.to_string())], "the app, not the window");
+        assert!(d.menu.is_none(), "choosing closes the menu");
+    }
+
+    #[test]
+    fn a_window_on_the_desktop_offers_only_a_new_window() {
+        let (mut d, _, _) = menu_open();
+        let items = items_json().replace(r#""shown":true"#, r#""shown":false"#);
+        d.update(&at(9_000_000_000, vec![Event::BusSignal { name: "ItemsChanged".into(), body: items }]));
+        let i = d.item_index("win:7").unwrap();
+        assert_eq!(d.menu_actions(i), [MenuAction::NewWindow]);
+        d.st.items[i].app_id.clear();
+        assert!(d.menu_actions(i).is_empty(), "nothing to open");
+    }
+
+    #[test]
     fn press_outside_the_menu_only_dismisses_it() {
         let (mut d, _, t) = menu_open();
         let (x, y) = centre(out_rect(&mut d, "win:7"));
@@ -1917,7 +1983,7 @@ mod tests {
         // Hit test: just outside the button (in the popover's padding) is outside too.
         let (mut d, _, t) = menu_open();
         d.update(&at(t + 1, vec![pointer(x, y, PointerKind::Up(Button::Primary))]));
-        let m = menu_rect(&d);
+        let m = menu_rect(&d, Some(MenuAction::NewWindow));
         let out = d.update(&at(t + 2, vec![pointer(m[0] - 2.0, m[1] + 1.0, PointerKind::Down(Button::Primary))]));
         assert!(d.menu.is_none());
         assert!(bridge_calls(&out).is_empty());
@@ -2000,7 +2066,7 @@ mod tests {
             for (i, sky) in ["afterglow", "aurora"].into_iter().enumerate() {
                 let theme = ember_ui::theme::for_sky("", sky).unwrap();
                 let mut events = vec![Event::Theme(theme), Event::Clock { unix_s: 100 + i as i64 * 60, utc_offset_s: 0 }];
-                for panel in [DOCK, rail::PANEL, controls::PANEL, pages::PANEL, patchbay::PANEL, settings::PAGE, keyboard::BUTTON, keyboard::KEYBOARD, games::PANEL] {
+                for panel in [DOCK, rail::PANEL, controls::PANEL, pages::PANEL, patchbay::PANEL, settings::PAGE, keyboard::BUTTON, keyboard::KEYBOARD, games::PANEL, gizmos::PANEL] {
                     for kind in [PointerKind::Move, PointerKind::Down(Button::Primary), PointerKind::Up(Button::Primary), PointerKind::Leave] {
                         events.push(ptr(panel, 60.0, 60.0, kind));
                     }

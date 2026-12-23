@@ -42,7 +42,7 @@ pub fn init() {
     let file = if stderr_is(&path) { None } else { Some(()) };
     let file = file.and_then(|_| OpenOptions::new().create(true).append(true).open(&path).ok()).map(|f| Arc::new(Mutex::new(f)));
     let opened = file.is_some() || stderr_is(&path);
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info,symphonia=off"))
         .format_timestamp_millis()
         .target(env_logger::Target::Pipe(Box::new(Tee { file })))
         .init();

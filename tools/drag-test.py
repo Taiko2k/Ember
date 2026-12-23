@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """Files dragged between windows and VR, without a headset, in a private headless GNOME and a private
-headless KWin, at the same time. Under a minute.
+headless KWin, at the same time. Two minutes.
 
 `gnome` and `kde` test the drag window (crates/ember-dnd) with the bridge, `gnome-vr` and `kde-vr` the
-objects in ember-host, with its fake controller.
+objects in ember-host, with its fake controller, `gnome-gizmo` and `kde-gizmo` the gizmos.
 
-Usage: tools/drag-test.py [--keep] [gnome|kde|gnome-vr|kde-vr]...    (build with tools/build-host.sh first)
+Usage: tools/drag-test.py [--keep] [gnome|kde|gnome-vr|kde-vr|gnome-gizmo|kde-gizmo]...    (build with tools/build-host.sh first)
+
+Inputs, buttons and results of gizmos are only tested with a host that has a gizmo for tests:
+    CARGO_TARGET_DIR=target/gizmo tools/build-host.sh --features test-gizmo
+    CARGO_TARGET_DIR=target/gizmo tools/drag-test.py gnome-gizmo kde-gizmo
 """
 import atexit
 import json
@@ -17,11 +21,14 @@ import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 
+sys.dont_write_bytecode = True
+import test_leftovers  # noqa: E402
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN = os.path.join(ROOT, os.environ.get("CARGO_TARGET_DIR", "target/host"), "release")
 UUID = "ember@ember.local"
 KEEP = "--keep" in sys.argv
-ALL = ("gnome", "kde", "gnome-vr", "kde-vr")
+ALL = ("gnome", "kde", "gnome-vr", "kde-vr", "gnome-gizmo", "kde-gizmo")
 PARTS = [a for a in sys.argv[1:] if a in ALL]
 
 
@@ -47,9 +54,10 @@ def outside(part):
     env.update(GTK_A11Y="none", GDK_DEBUG="no-portals", TEST_TMP=tmp, WAYLAND_DISPLAY="ember-test", GDK_BACKEND="wayland",
                RUST_LOG=env.get("RUST_LOG", "info"))
     try:
-        return subprocess.run(["timeout", "-k", "3", "75", "dbus-run-session", "--", sys.executable, os.path.abspath(__file__), part],
+        return subprocess.run(["timeout", "-k", "3", "140", "dbus-run-session", "--", sys.executable, os.path.abspath(__file__), part],
                               env=env, stderr=open(tmp + "/err", "w"), stdout=open(tmp + "/out", "w")).returncode
     finally:
+        test_leftovers.end(tmp)
         print(f"== {part}\n" + open(tmp + "/out").read() + (f"logs: {tmp}" if KEEP else ""), flush=True)
         if not KEEP:
             shutil.rmtree(tmp, ignore_errors=True)
@@ -320,7 +328,28 @@ def capture(name):
     ctl("capture", f"{TMP}/{name}")
 
 
-def host_main():
+# Of Ember's keyboard, px.
+KEYBOARD_EDGE, KEY = 34, 58
+
+# Stands in for the file manager.
+FILE_MANAGER = """
+from gi.repository import Gio, GLib
+xml = '<node><interface name="org.freedesktop.FileManager1"><method name="ShowItems"><arg type="as" direction="in"/><arg type="s" direction="in"/></method><method name="ShowFolders"><arg type="as" direction="in"/><arg type="s" direction="in"/></method></interface></node>'
+def call(_c, _s, _p, _i, method, args, invocation):
+    print(method, *args.unpack()[0], flush=True)
+    invocation.return_value(None)
+def up(bus, _name):
+    bus.register_object("/org/freedesktop/FileManager1", Gio.DBusNodeInfo.new_for_xml(xml).interfaces[0], call, None, None)
+Gio.bus_own_name(Gio.BusType.SESSION, "org.freedesktop.FileManager1", 0, up, None, None)
+GLib.MainLoop().run()
+"""
+
+
+SKY = "at:0.5,4,-1"
+
+
+def setup(moved_to=None):
+    """Three windows that take files, in VR. Their files, and the folder with these."""
     import gi
     gi.require_version("GdkPixbuf", "2.0")
     from gi.repository import GdkPixbuf
@@ -330,13 +359,30 @@ def host_main():
     folder = f"{TMP}/Folder"
     os.makedirs(folder + "/Inside")
     picture.savev(f"{folder}/picture.png", "png", [], [])
+    picture.scale_simple(400, 900, 2).savev(f"{folder}/a tall picture.png", "png", [], [])
+    picture.scale_simple(900, 900, 2).savev(f"{folder}/b square.png", "png", [], [])
+    # A big one, with pictures here and there.
+    for i in range(3000):
+        name = f"{folder}/Inside/{i:04}"
+        os.link(f"{folder}/picture.png", name + ".png") if i % 3 == 0 else open(name + ".txt", "w").close()
+    # What opens a picture: an app that writes down which.
+    apps = os.environ["XDG_DATA_HOME"] + "/applications"
+    os.makedirs(apps, exist_ok=True)
+    open(TMP + "/opener", "w").write(f'#!/bin/sh\necho "$@" >> {TMP}/opened\n')
+    os.chmod(TMP + "/opener", 0o755)
+    open(apps + "/org.ember.opener.desktop", "w").write(f"[Desktop Entry]\nType=Application\nName=Opener\nExec={TMP}/opener %F\nMimeType=image/png;\n")
+    open(os.environ["XDG_CONFIG_HOME"] + "/mimeapps.list", "w").write("[Default Applications]\nimage/png=org.ember.opener.desktop\n")
     for name in ["notes.txt", "song.flac", "main.rs", "film.mp4", "all.zip"] + [f"page {i:02}.txt" for i in range(30)]:
         open(f"{folder}/{name}", "w").write("x")
     files = {"A": f"{folder}/picture.png", "B": f"{folder}/notes.txt", "C": folder}
     desktop()
     for title, f in files.items():
-        spawn(title, [sys.executable, ROOT + "/tools/drag_window.py", title, f])
-    spawn("host", [BIN + "/ember-host", "--headless-bridge", "--fake-aim", "--no-voice", "--no-agent", "--size", "1920x1200"], cwd=ROOT)
+        spawn(title, [sys.executable, ROOT + "/tools/drag_window.py", title, f],
+              env={**os.environ, **({"MOVE_TO": moved_to} if moved_to else {})})
+    spawn("host", [BIN + "/ember-host", "--headless-bridge", "--fake-aim", "--fake-voice", "--no-agent", "--size", "1920x1200"], cwd=ROOT,
+          # The trash of this session is on the drive of its files, as GLib only trusts that of the home folder.
+          env={**os.environ, "HOME": TMP})
+    spawn("files", [sys.executable, "-c", FILE_MANAGER])
     if PART == "gnome":
         time.sleep(0.5)
         shell("Main.overview.hide()")
@@ -355,23 +401,41 @@ def host_main():
             subprocess.run([*call, "org.ember.Bridge1.ActivateItem", ids[t]], stdout=subprocess.DEVNULL)
             subprocess.run([*call, "org.ember.Bridge1.LockWindow", ids[t], "--", "-1"], stdout=subprocess.DEVNULL)
     if not wait("the windows in VR", 6, lambda: len(host_windows()) == 3):
-        return check("the windows are in VR", False, str(host_windows()))
+        check("the windows are in VR", False, str(host_windows()))
+        sys.exit(1)
     time.sleep(1.2)
-    sky = "at:0.5,4,-1"
+    return folder, files
 
-    def take(title):
-        """Drags the file of a window into the air and lets go."""
-        n = len(lines("host"))
-        aim(title, 0.2, 0.4)
-        press("down")
-        aim(title, 0.35, 0.6)
-        time.sleep(0.15)
-        aim(sky)
-        time.sleep(0.4)
-        if title == "A":
-            capture("1-transient")
-        press("up")
-        return said(n, "is there")
+
+def take(title):
+    """Drags the file of a window into the air and lets go."""
+    n = len(lines("host"))
+    aim(title, 0.2, 0.4)
+    press("down")
+    aim(title, 0.35, 0.6)
+    time.sleep(0.15)
+    aim(SKY)
+    time.sleep(0.4)
+    if title == "A":
+        capture("1-transient")
+    press("up")
+    return said(n, "is there")
+
+
+def dictate(phrase, meanwhile=lambda: None):
+    ctl("voice", "phrase", phrase)
+    ctl("voice", "dictate-start")
+    time.sleep(0.7)
+    meanwhile()
+    ctl("voice", "dictate-stop")
+
+
+def private():
+    check("nothing personal is logged", not [g for g in lines("host") if "[files]" in g and TMP in g or "Ridge" in g or "age 00" in g or "fox" in g])
+
+
+def host_main():
+    folder, files = setup()
 
     print("-- out of a window")
     got = take("A")
@@ -386,7 +450,7 @@ def host_main():
     press("down")
     aim("A", 0.35, 0.6)
     time.sleep(0.15)
-    aim(sky)
+    aim(SKY)
     time.sleep(0.3)
     aim("B", 0.4, 0.5)
     time.sleep(0.2)
@@ -444,10 +508,57 @@ def host_main():
     aim("node:0")
     n = len(lines("host"))
     press("down")
-    aim(sky)
+    aim(SKY)
     time.sleep(0.2)
     press("up")
     check("in the air nothing is dropped, and the object stays", said(n, "not dropped"))
+
+    print("-- a wire that doesn't fit")
+    # A text in front of the window.
+    take("B")
+    time.sleep(0.8)
+    aim("file:1")
+    press("grip")
+    aim("B", 0.08, 0.4)
+    press("stick:0,1")
+    time.sleep(0.5)
+    press("ungrip")
+    b = len(lines("B"))
+    for node, onto, name in (("node:0", "file:1", "object"), ("move:0", "node:1", "node"), ("move:0", "file:1", "object")):
+        n = len(lines("host"))
+        aim(node)
+        press("down")
+        said(n, "dragging from")
+        aim("B", 0.6, 0.6)
+        time.sleep(0.25)
+        aim(onto)
+        time.sleep(0.25)
+        capture(f"4-refused-{node[:4]}-{name}")
+        press("up")
+        check(f"an {name} catches the {node[:4]} wire" if name == "object" else f"a {name} catches the {node[:4]} wire",
+              said(n, "doesn't take the wire") and said(n, "not dropped"))
+    time.sleep(1.7)  # the window moves files after 1.5 s
+    check("and the window behind it gets nothing", not since("B", b, ("DROP", "MOVE")) and os.path.exists(files["A"]), str(lines("B")[b:]))
+    n = len(lines("host"))
+    aim("file:0")
+    press("grip", "stick:0,-1,60")
+    said(n, "dragging from")
+    aim("B", 0.6, 0.6)
+    press("stick:1,0")
+    said(n, "to move")
+    aim("file:1")
+    time.sleep(0.25)
+    press("down", "up")
+    check("nor with one hand", said(n, "doesn't take the wire") and said(n, "not dropped") and not since("B", b, ("DROP", "MOVE")))
+    # Not in front of it.
+    aim("A", 0.75, 0.6)
+    time.sleep(0.4)
+    press("ungrip")
+    m = len(lines("host"))
+    aim("file:1")
+    press("grip", "stick:1,0", "stick:0,-1", "stick:0,-1", "stick:0,-1", "a", "ungrip")
+    said(m, "put away")
+    time.sleep(0.5)
 
     print("-- from the other node, to move it")
     n, b = len(lines("host")), len(lines("B"))
@@ -521,6 +632,133 @@ def host_main():
     before, after = count(log[:first]), count(log[first:])
     check("objects are no layers of the runtime's", before and after and after[-1] <= before[-1], f"{before} {after}")
 
+    print("-- its menu")
+    n = len(lines("host"))
+    aim("file:0")
+    press("grip")
+    aim("at:0,0.1,-1")
+    time.sleep(0.3)
+    capture("6-in-hand")
+    press("stick:1,0")
+    check("right opens it", said(n, "menu", "opened"))
+    press("stick:0,-1")
+    time.sleep(0.2)
+    capture("6-menu")
+    press("down", "up")
+    got = wait("the file manager", 4, lambda: since("files", 0, "ShowItems"))
+    here = f"{folder}/Moved/Moved/picture.png"
+    check("Show in Files asks the file manager for the file", got and got[0].endswith("/Moved/Moved/picture.png"), str(got))
+    press("stick:1,0", "a")
+    got = wait("the app", 4, lambda: os.path.exists(TMP + "/opened") and open(TMP + "/opened").read())
+    check("Open starts the default app with it", got and got.strip() == here, str(got))
+    m = len(lines("host"))
+    press("stick:1,0", "stick:0,-1,75", "stick:1,0")
+    time.sleep(0.2)
+    said(m, "menu", "opened")
+    time.sleep(1)
+    capture("7-confirm")
+    press("a", "stick:-1,0")
+    check("Cancel is what is selected first", said(m, "menu", "closed") and os.path.exists(here) and not [g for g in lines("host")[m:] if "Trash" in g or "dragging" in g])
+    press("ungrip")
+    said(m, "placed")
+    m = len(lines("host"))
+    aim("dots:0")
+    press("down", "up")
+    check("the button with the dots opens it too", said(m, "menu", "opened"))
+    aim("menu:0,4")
+    press("down", "up")
+    aim("answer:0,1")
+    capture("7-confirm-laser")
+    press("down", "up")
+    check("Confirm moves the file to the trash", said(m, "Trash", "done") and not os.path.exists(here)
+          and os.path.exists(os.environ["XDG_DATA_HOME"] + "/Trash/files/picture.png"))
+    time.sleep(0.6)
+    aim("file:0")
+    m = len(lines("host"))
+    press("grip", "ungrip")
+    check("and the object is gone", not [g for g in lines("host")[m:] if "gripped" in g])
+
+    print("-- what can't go to the trash")
+    take("B")
+    time.sleep(1)
+    os.rename(files["B"], TMP + "/away.txt")
+    m = len(lines("host"))
+    aim("dots:0")
+    press("down", "up")
+    aim("menu:0,4")
+    press("down", "up")
+    aim("answer:0,1")
+    press("down", "up")
+    check("it is told", said(m, "Trash", "failed"))
+    aim("at:0,0.1,-1")
+    time.sleep(0.3)
+    capture("8-note")
+    os.rename(TMP + "/away.txt", files["B"])
+
+    print("-- a new name")
+    # What any window gets to hear of a keyboard or of dictation.
+    typed = lambda: [g for t in "ABC" for g in lines(t) if g.startswith(("KEY", "TYPED"))]
+
+    def rename():
+        m = len(lines("host"))
+        aim("dots:0")
+        press("down", "up")
+        aim("menu:0,2")
+        press("down", "up")
+        said(m, "menu", "opened")
+        time.sleep(0.3)
+
+    def key(column, row):
+        """On Ember's keyboard: the middle of a key, in units from the left."""
+        aim(f"panel:3,{KEYBOARD_EDGE + column * KEY},{KEYBOARD_EDGE + (row + 0.5) * KEY}")
+        time.sleep(0.1)
+        press("down", "up")
+
+    aim("B", 0.5, 0.97)
+    press("down", "up")
+    dictate("for the window")
+    check("dictation goes into the window", wait("the text", 4, lambda: "TYPED for the window" in typed()), str(typed()))
+    n, before = len(lines("host")), typed()
+    rename()
+    aim("B", 0.5, 0.97)
+    dictate("Ridge at dusk.")
+    got = wait("the name", 4, lambda: next((g for g in lines("host")[n:] if "for a file's name" in g and "->" in g), None))
+    check("with the box open it goes there, though the laser is on the window", got and "In the name box" in got, str(got))
+    aim("at:0,0.1,-1")
+    time.sleep(0.3)
+    capture("8-rename")
+    key(1.75 + 1.5, 2)  # an S
+    time.sleep(0.3)
+    capture("8-rename-typed")
+    check("nothing is renamed yet", os.path.exists(files["B"]))
+    key(1.75 + 11 + 0.8, 2)  # Enter
+    check("Enter on Ember's keyboard confirms it", said(n, "Rename", "done") and os.path.exists(f"{folder}/Ridge at dusks.txt")
+          and not os.path.exists(files["B"]), str(sorted(os.listdir(folder))[:4]))
+    check("no window heard of any of it", typed() == before, str(typed()))
+    key(1.75 + 1.5, 2)
+    check("then the keyboard is the window's again", wait("the key", 3, lambda: typed() != before), str(typed()))
+    m, before = len(lines("host")), typed()
+    rename()
+    dictate("page 00")
+    time.sleep(0.8)
+    aim("answer:0,1")
+    press("down", "up")
+    check("a name that is taken is refused", said(m, "Rename", "failed") and open(f"{folder}/page 00.txt").read() == "x"
+          and os.path.exists(f"{folder}/Ridge at dusks.txt"))
+    aim("at:0,0.1,-1")
+    time.sleep(0.3)
+    capture("8-rename-taken")
+
+    def cancel():
+        aim("answer:0,0")
+        press("down", "up")
+        aim("B", 0.5, 0.97)
+    dictate("for nobody", cancel)
+    time.sleep(1)
+    check("what is said for a box that closes is for nobody", typed() == before and os.path.exists(f"{folder}/Ridge at dusks.txt"), str(typed()))
+    aim("dots:0")
+    press("down", "up")
+
     print("-- a folder")
     # Out of the way: thrown, once it is in the hand again.
     n = len(lines("host"))
@@ -531,7 +769,7 @@ def host_main():
     ctl("click", "ungrip")
     check("a quick move throws it", said(n, "thrown"))
     got = take("C")
-    check("the folder is an object", got and "Folder" in got, str(got))
+    check("the folder is an object", got and (got := said(n, "is a Folder")), str(got))
     time.sleep(1)
     n = len(lines("host"))
     aim("file:0")
@@ -540,21 +778,218 @@ def host_main():
     press("stick:0,1", "a")
     time.sleep(0.8)
     press("ungrip")
-    capture("5-folder")
-    b = len(lines("B"))
-    aim("file:0,1")
+    capture("9-folder")
+    names = sorted((f for f in os.listdir(folder)), key=lambda f: (not os.path.isdir(f"{folder}/{f}"), f.lower()))
+    aim("file:0,3")
+    press("grip")
+    check("a grip takes a file out of it", said(n, "gripped out of folder"))
+    aim("at:0.45,0.05,-1")
+    time.sleep(0.5)
+    capture("10-taken-out")
+    m = len(lines("host"))
+    press("ungrip")
+    check("which is an object of its own", said(m, "placed") and sorted(os.listdir(folder)) == sorted(names))
+    aim("file:1")
+    press("grip", "stick:1,0", "stick:0,-1", "stick:0,-1", "stick:0,-1", "a", "ungrip")
+    check("and can be put away", said(m, "put away") and sorted(os.listdir(folder)) == sorted(names))
+    time.sleep(0.5)
+    b, n = len(lines("B")), len(lines("host"))
+    aim("file:0,7")
+    press("stick:0,-1")
+    time.sleep(0.5)
+    capture("11-scrolled")
+    aim("file:0,16")
     press("down")
-    check("a file comes out of it", said(n, "taken out"))
+    check("a file comes out of it, also of a row further down", said(n, "taken out"))
     aim("B", 0.4, 0.5)
     time.sleep(0.25)
-    capture("6-file-from-folder")
+    capture("12-file-from-folder")
     aim("B", 0.45, 0.5)
     press("up")
     got = wait("the drop in B", 3, lambda: since("B", b, "DROP"))
-    check("over a window it is copied there", got and folder + "/" in got[0], str(got))
-    check("nothing personal is logged", not [g for g in lines("host") if "[files]" in g and TMP in g])
+    check("over a window it is copied there", got and got[0].endswith(f"{folder}/{names[16]}"), f"{got}, want {names[16]}")
+
+    print("-- a big folder")
+    m = len(lines("host"))
+    aim("file:0,7")
+    press("stick:0,1")
+    time.sleep(0.4)
+    aim("file:0,0")
+    press("grip")
+    said(m, "gripped out of folder")
+    aim("at:0.1,0.1,-1")
+    press("a")
+    time.sleep(2.2)
+    log = len(lines("host"))
+    ctl("click", "stick:0,-1,300")
+    time.sleep(2.2)
+    capture("13-big-scrolling")
+    time.sleep(2)
+    capture("14-big")
+    for g in lines("host")[log:]:
+        if "] 1s: " in g:
+            print("  ", g.split("] ", 1)[1])
+    press("ungrip")
+    private()
 
 
-main() if not PARTS[0].endswith("-vr") else host_main()
+# The gizmo drawer (panel 32) and its button on the rail (panel 7).
+DRAWER = lambda i: f"panel:32,{78 + 120 * i},59"
+DRAWER_BUTTON = "panel:7,298,309"
+
+
+def gizmo_main():
+    to = TMP + "/To"
+    os.makedirs(to)
+    folder, files = setup(to)
+    inside = lambda *p: sorted(os.listdir(os.path.join(to, *p)))
+
+    def pull(node, onto, fx=0.5, fy=0.5, picture=None):
+        """A wire from a node to somewhere. Its log lines start at the number that comes back."""
+        n = len(lines("host"))
+        aim(node)
+        press("down")
+        said(n, "dragging from")
+        time.sleep(0.3)
+        aim(onto, fx, fy)
+        time.sleep(0.3)
+        if onto in "ABC":
+            aim(onto, fx + 0.03, fy)
+        if picture:
+            time.sleep(0.2)
+            capture(picture)
+        press("up")
+        return n
+
+    def out(i, where, number=None):
+        """Takes one out of the drawer and puts it there; the last object is that one."""
+        n = len(lines("host"))
+        aim(DRAWER(i))
+        time.sleep(0.15)
+        press("down", "up")
+        got = said(n, "is there")
+        if not got:
+            return None
+        put(i if number is None else number, where)
+        return got
+
+    def put(number, where):
+        time.sleep(0.6)
+        aim(f"file:{number}")
+        press("grip")
+        aim(where)
+        press("stick:0,1")
+        time.sleep(0.5)
+        press("ungrip")
+        aim(SKY)
+        time.sleep(0.3)
+
+    print("-- the drawer")
+    capture("20-closed")
+    aim(DRAWER_BUTTON)
+    time.sleep(0.15)
+    press("down", "up")
+    aim(DRAWER(0))
+    time.sleep(0.6)
+    capture("21-drawer")
+    got = out(0, "at:-0.4,-0.1,-1")
+    check("a press takes an empty folder out", got and "ember.folder" in got, str(got))
+    got = out(1, "at:0.1,-0.1,-1")
+    check("and a text", got and "ember.text" in got, str(got))
+    capture("22-both")
+
+    print("-- an empty folder")
+    b = len(lines("B"))
+    n = pull("node:0", "B", 0.2, 0.5, "23-folder-wire")
+    check("its copy wire finds out the place in the window", said(n, "for object", "is found"))
+    check("and writes a folder there", said(n, "is written") and wait("the folder", 3, lambda: inside() == ["New Folder"]), str(inside()))
+    check("which is the only thing that is left there", not since("B", b, "DROP") and len(since("B", b, "MOVE")) == 1, str(lines("B")[b:]))
+
+    print("-- a text")
+    typed = lambda: [g for t in "ABC" for g in lines(t) if g.startswith(("KEY", "TYPED"))]
+    before, n = typed(), len(lines("host"))
+    dictate("A red fox at dusk.")
+    check("what is said goes into the text", wait("the text", 4, lambda: next((g for g in lines("host")[n:] if "->" in g and "voice" in g), None)))
+    time.sleep(0.3)
+    capture("24-text")
+    b = len(lines("B"))
+    pull("node:1", "B", 0.2, 0.5)
+    got = wait("the drop in B", 4, lambda: since("B", b, "DROP"))
+    path = got[0].split(" ", 3)[3] if got else ""
+    check("a window gets it as a file", path.startswith(os.environ["XDG_CACHE_HOME"] + "/ember/") and open(path).read() == "A red fox at dusk.", path)
+    n = pull("node:1", "file:0")
+    check("the folder in memory doesn't take what has no place", said(n, "doesn't take the wire"))
+    n = pull("move:1", "B", 0.2, 0.5)
+    check("its move wire writes it there, and it is that file", said(n, "is that now") and inside() == ["New Folder", "New Text.txt"]
+          and open(to + "/New Text.txt").read() == "A red fox at dusk.", str(inside()))
+    check("no window heard a key", typed() == before, str(typed()))
+    n = pull("node:1", "file:0")
+    check("now the folder remembers it", said(n, "remembers 1 files"))
+    n = pull("move:0", "B", 0.2, 0.5)
+    check("and is written with it", said(n, "is that now") and inside("New Folder 2") == ["New Text.txt"], str(inside()))
+    time.sleep(0.5)
+    capture("25-real")
+    check("nothing else is left behind", inside() == ["New Folder", "New Folder 2", "New Text.txt"], str(inside()))
+    n = pull("move:1", "file:0")
+    check("a move wire puts a file into a folder object", said(n, "1 files of object", "moved") and inside("New Folder 2") == ["New Text 2.txt", "New Text.txt"], str(inside("New Folder 2")))
+
+    print("-- a gizmo with inputs")
+    n = len(lines("host"))
+    if not out(2, "at:-0.1,0.4,-1"):
+        print("SKIP  this host has no gizmo for tests")
+        return private()
+    take("A")
+    put(3, "at:0.55,0.4,-1")
+    time.sleep(0.6)
+    aim("node:3")
+    press("down")
+    time.sleep(0.4)
+    aim("at:0.4,0.3,-1")
+    time.sleep(0.3)
+    capture("26-lit-and-dimmed")
+    aim("in:2,1")
+    time.sleep(0.3)
+    capture("27-refused")
+    n = len(lines("host"))
+    press("up")
+    check("an input that takes no pictures refuses one", said(n, "doesn't take the wire"))
+    n = pull("node:3", "in:2,0")
+    check("one that does takes it", said(n, "is connected to input 0"))
+    n = len(lines("host"))
+    aim("button:2,0")
+    press("down", "up")
+    check("it can't work without words", said(n, "could not do it"))
+    capture("28-missing")
+    aim("in:2,1")
+    press("down", "up")
+    time.sleep(0.3)
+    dictate("A red fox")
+    time.sleep(0.8)
+    capture("29-words")
+    n = len(lines("host"))
+    aim("button:2,0")
+    time.sleep(0.2)
+    press("down", "up")
+    check("with them it does", said(n, "results came out"))
+    capture("30-coming-out")
+    time.sleep(1)
+    capture("31-result")
+    n = pull("out:2", "B", 0.2, 0.5)
+    check("its output finds out a folder, too", said(n, "go to a folder") and wait("the result", 4, lambda: "flour.txt" in inside()), str(inside()))
+    n = len(lines("host"))
+    aim("file:2")
+    press("grip", "down", "up")
+    check("activated in the hand, its result goes there", said(n, "results came out") and wait("the result", 4, lambda: "flour 2.txt" in inside()), str(inside()))
+    press("stick:1,0", "stick:0,-1", "a")
+    time.sleep(0.3)
+    capture("32-menu")
+    check("its menu shows a folder in the file manager", wait("the call", 4, lambda: "ShowFolders" in open(TMP + "/files.log").read()), open(TMP + "/files.log").read())
+    press("ungrip")
+    out(3, "at:-0.6,0.4,-1", 5)
+    capture("33-needs")
+    private()
+
+
+main() if PARTS[0] == PART else host_main() if PARTS[0].endswith("-vr") else gizmo_main()
 print(f"{sum(results)}/{len(results)} passed", flush=True)
 sys.exit(0 if results and all(results) else 1)

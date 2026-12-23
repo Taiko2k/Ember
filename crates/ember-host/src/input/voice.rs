@@ -18,6 +18,8 @@ use crate::panels::notice::Notice;
 
 /// Key of voice's notice in [`crate::panels::notice::Notices`].
 pub const NOTICE_KEY: &str = "voice";
+/// What the widget says dictation is for while a text box is open.
+const NAME_LABEL: &str = "Text box";
 /// Key of the "no speech model" notice (dictate pressed with voice unavailable).
 pub const NO_MODEL_KEY: &str = "voice-model";
 
@@ -61,6 +63,8 @@ pub enum Target {
     Window { x: f64, y: f64 },
     /// A module panel (takes no dictated text).
     Panel { module: u32, panel: u32, x: f32, y: f32 },
+    /// The open text box for a file's name, by its number.
+    Name(u64),
     Nothing,
 }
 
@@ -133,8 +137,10 @@ impl Phase {
 const FINAL_SHOWN: Duration = Duration::from_millis(2600);
 const CANCEL_SHOWN: Duration = Duration::from_millis(1200);
 const EMPTY_SHOWN: Duration = Duration::from_millis(1200);
-/// Fallback: a stopped job with no `Text` / `Discarded` / `Error` is dropped after this.
+/// Fallback: a stopped job with no `Text` / `Discarded` / `Error` is dropped after this, once the model is loaded.
 const JOB_TIMEOUT: Duration = Duration::from_secs(10);
+/// While the model is loaded for a recording that has already begun.
+const LOADING_NOTE: &str = "Getting ready, just keep talking";
 
 pub struct FakeVoice {
     phrase: String,
@@ -184,9 +190,9 @@ pub struct VoiceCtl {
 }
 
 impl VoiceCtl {
-    /// Loads the models on voice's worker thread (returns at once).
+    /// The models are loaded on voice's worker thread, as a rule with the first recording.
     pub fn new(cfg: VoiceConfig) -> Self {
-        log::info!("[voice] loading {} (partials: {:?}) on the worker thread", cfg.model_path.display(), cfg.partial_model.as_ref().map(|p| p.display().to_string()));
+        log::info!("[voice] using {} (partials: {:?})", cfg.model_path.display(), cfg.partial_model.as_ref().map(|p| p.display().to_string()));
         let min = Duration::from_secs_f32(cfg.min_press_secs.max(0.0));
         Self::with(Backend::Real(Voice::new(cfg)), min)
     }
@@ -251,7 +257,7 @@ impl VoiceCtl {
     /// Off any window (empty space or a module panel) it is the window dictation started on,
     /// if there was one. No-op for agent requests.
     pub fn aim(&mut self, target: Target, window_id: Option<String>, label: String) {
-        let Some(job) = self.cur.as_mut().filter(|j| j.mode == Mode::Dictate) else { return };
+        let Some(job) = self.cur.as_mut().filter(|j| j.mode == Mode::Dictate && !matches!(j.target, Target::Name(_))) else { return };
         let (target, window_id, label) = match (&window_id, &job.start) {
             (None, Some((t, id, l))) => (*t, Some(id.clone()), l.clone()),
             _ => (target, window_id, label),
@@ -263,6 +269,21 @@ impl VoiceCtl {
         job.window_id = window_id;
         job.label = label.clone();
         self.label = label;
+    }
+
+    /// While a text box is open, dictation is for that, wherever the laser points; once it closes,
+    /// what is being said for it is for nobody.
+    pub fn text_box(&mut self, open: Option<u64>) {
+        let Some(job) = self.cur.as_mut().filter(|j| j.mode == Mode::Dictate) else { return };
+        match (job.target, open) {
+            (Target::Name(n), open) if open != Some(n) => self.cancel(),
+            (Target::Name(_), _) | (_, None) => {}
+            (_, Some(n)) => {
+                (job.target, job.window_id, job.start) = (Target::Name(n), None, None);
+                job.label = NAME_LABEL.into();
+                self.label = NAME_LABEL.into();
+            }
+        }
     }
 
     pub fn begin(&mut self, job: Job) {
@@ -382,8 +403,23 @@ impl VoiceCtl {
         let mut done = Vec::new();
         for ev in events {
             match ev {
+                VoiceEvent::Unloaded => {
+                    self.ready = false;
+                    log::info!("[voice] unused for a while: model unloaded");
+                }
+                VoiceEvent::Loading => {
+                    self.ready = false;
+                    if self.phase == Phase::Recording && self.note.is_empty() {
+                        self.note = LOADING_NOTE.into();
+                    }
+                }
                 VoiceEvent::Ready { load_ms } => {
                     self.ready = true;
+                    if self.note == LOADING_NOTE {
+                        self.note.clear();
+                    }
+                    // The worker only gets to these now.
+                    self.queue.iter_mut().for_each(|j| j.stopped = j.stopped.map(|_| now));
                     log::info!("[voice] model ready ({load_ms} ms)");
                 }
                 VoiceEvent::Recording { level } => {
@@ -398,8 +434,13 @@ impl VoiceCtl {
                 }
                 VoiceEvent::Transcribing | VoiceEvent::Stats { .. } => {}
                 VoiceEvent::Text(t) => {
-                    log::info!("[voice] text: {t:?}");
-                    if let Some(job) = self.queue.pop_front() {
+                    let job = self.queue.pop_front();
+                    // What files are called is never logged.
+                    match &job {
+                        Some(Job { target: Target::Name(_), .. }) => log::info!("[voice] text for a file's name"),
+                        _ => log::info!("[voice] text: {t:?}"),
+                    }
+                    if let Some(job) = job {
                         self.text = t.clone();
                         self.label = job.label.clone();
                         if self.cur.is_none() {
@@ -445,7 +486,7 @@ impl VoiceCtl {
             }
         }
         // Silent or too-short recordings produce no text: drop stale jobs, hide the widget.
-        while self.queue.front().is_some_and(|j| j.stopped.is_some_and(|t| now.duration_since(t) > JOB_TIMEOUT)) {
+        while self.ready && self.queue.front().is_some_and(|j| j.stopped.is_some_and(|t| now.duration_since(t) > JOB_TIMEOUT)) {
             self.queue.pop_front();
             if self.cur.is_none() && self.queue.is_empty() {
                 self.text.clear();
@@ -571,6 +612,35 @@ mod tests {
         assert_eq!(v.phase_name(), "empty");
         pump(&mut v, 1300);
         assert_eq!(v.phase_name(), "hidden");
+    }
+
+    #[test]
+    fn a_slow_reload_loses_no_dictation() {
+        let mut v = VoiceCtl::fake("hello there");
+        pump(&mut v, 400);
+        let tell = |v: &mut VoiceCtl, e| {
+            let Backend::Fake(f) = &mut v.backend else { unreachable!() };
+            f.out.push_back(e);
+        };
+        v.begin(job(Mode::Dictate));
+        tell(&mut v, VoiceEvent::Unloaded);
+        tell(&mut v, VoiceEvent::Loading);
+        // The stand-in would say that it is ready.
+        if let Backend::Fake(f) = &mut v.backend {
+            (f.announced, f.started) = (true, None);
+        }
+        let start = Instant::now();
+        v.poll(start);
+        assert_eq!(v.note, LOADING_NOTE);
+        v.end();
+        assert!(v.poll(start + 5 * JOB_TIMEOUT).is_empty());
+        assert_eq!(v.queue.len(), 1, "still waited for");
+        let late = start + 6 * JOB_TIMEOUT;
+        tell(&mut v, VoiceEvent::Ready { load_ms: 60_000 });
+        v.poll(late);
+        assert_eq!((v.note.as_str(), v.queue.len()), ("", 1), "the time counts from now");
+        tell(&mut v, VoiceEvent::Text("hello there".into()));
+        assert_eq!(v.poll(late + JOB_TIMEOUT / 2).len(), 1);
     }
 
     #[test]

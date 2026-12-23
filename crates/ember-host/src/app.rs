@@ -49,6 +49,7 @@ use crate::input::gestures::{Action, Recogniser};
 use crate::input::monado::PlaySpace;
 use crate::input::pointer::{ClickHold, Hit, HoldCfg, OneEuro};
 use crate::haptics::{Haptics, Kind as Haptic};
+use crate::files::name::Route;
 use crate::input::voice::{Delivery, Job, Mode, Target, VoiceCtl};
 use crate::orb::{GrabButton, OrbHost};
 use crate::modules::ModuleHost;
@@ -122,6 +123,9 @@ impl Peek {
 const WIRE_RED: Vec3 = Vec3::new(1.0, 0.11, 0.09);
 /// The wire from a file object is drawn in this many straight pieces.
 const WIRE_PIECES: usize = 10;
+/// The end of a wire that is refused.
+const WIRE_CYAN: Vec3 = Vec3::new(0.09, 0.76, 1.0);
+const WIRE_GREY: Vec3 = Vec3::new(0.34, 0.36, 0.4);
 const LASER_AMBER_HIT: Vec4 = Vec4::new(1.0, 0.85, 0.62, 1.0);
 /// The right ring while recording (linear RGB).
 const RING_RED: Vec4 = Vec4::new(1.0, 0.06, 0.04, RING_RADIUS_MM);
@@ -353,6 +357,9 @@ fn run_inner(
     let mut items_sent = 0u64;
     let mut layout_sent = 0u64;
     let mut text_focus_sent = None;
+    let mut name_keys = crate::files::name::Keys::default();
+    // The text box whose opening the keyboard was told of.
+    let mut name_box = None;
     let mut aim_target: Option<String> = args.aim_at.clone();
     let mut fake_events: VecDeque<(u64, InputEvent)> = VecDeque::new();
     let mut fake_stick: Option<((f32, f32), u64)> = None;
@@ -362,8 +369,14 @@ fn run_inner(
     notices.set_theme(&theme_text);
     // Files dragged into VR. Only with the bridge, which keeps their drag window in place.
     let mut files = crate::files::Files::new(icons.clone(), conn.is_some() && !args.direct);
+    if let (Some(l), Some(pad)) = (&link, files.pad()) {
+        let _ = l.state().pad.set(pad);
+    }
     // The held laser is off the windows: the drag window is under the pointer.
     let mut caught = false;
+    let mut last_drawer = String::new();
+    // The held trigger drags from an object, but the desktop knows of no button yet.
+    let mut unpressed = false;
     let mut peek = Peek::default();
 
     // ------------------------------------------------------------ watcher, stdin
@@ -579,6 +592,9 @@ fn run_inner(
                 let (importer, mods) = stream_importer(&vkc, args);
                 stream_ctx = Some(Feeds::new(importer, mods, node_id, args.size)?);
                 let l = Link::Real(b.clone());
+                if let Some(pad) = files.pad() {
+                    let _ = l.state().pad.set(pad);
+                }
                 pointer_tx = Some(l.spawn_input_worker());
                 let (t, r) = l.spawn_command_worker();
                 cmd_tx = Some(t);
@@ -876,6 +892,8 @@ fn run_inner(
                 Aim::At(x, y, z) => Some(c + r * Vec3::new(x, y, z)),
                 Aim::File(n, tile) => tile.map_or_else(|| files.aim_point(n, None), |t| files.aim_tile(n, t)),
                 Aim::Node(n, action) => files.aim_point(n, Some(action)),
+                Aim::Menu(n, second, part) => files.aim_menu(n, second, part),
+                Aim::Button(n, i) => files.aim_button(n, i),
             });
             let first_win = win_panels.first().map(|p| p.px_to_world((p.source[0] + 0.3 * p.source[2], p.source[1] + 0.4 * p.source[3])));
             let target = named.or(first_win).or(mpanels.first_center()).unwrap_or(c);
@@ -955,7 +973,7 @@ fn run_inner(
             } else {
                 files.let_go(now);
                 (caught, last_motion, peek.since) = (false, None, None);
-                if let (Some(h), Some(tx)) = (pressed_by.take(), &pointer_tx) {
+                if let (Some(h), Some(tx), false) = (pressed_by.take(), &pointer_tx, std::mem::take(&mut unpressed)) {
                     let _ = tx.send(InputCmd::Button(1, false));
                     log::info!("released left button held by {} (overlay hidden)", HANDS[h]);
                 }
@@ -1223,6 +1241,7 @@ fn run_inner(
         // Window buttons (FEATURES 4.6) are hidden, and cannot be pointed at, during a resize or grip drag.
         let hide_buttons = resizer.is_dragging() || win_grab.holding(0) || win_grab.holding(1);
         let floor_y = env.params().grid.floor_y;
+        let mut wire_ends = [None; 2];
         for h in 0..2 {
             let Some(aim) = hands[h].aim else { continue };
             let origin = to_vec3(aim.position);
@@ -1308,6 +1327,13 @@ fn run_inner(
                     on_file = true;
                 }
             }
+            // Nodes and objects catch a wire, so that it never lets go into what is behind them.
+            if visible && focused && dragging && let Some(d) = files.catch_wire(h, (origin, to_quat(aim.orientation)), len) {
+                len = d;
+                (raw[h], mhit[h], orb_hit[h], bhit[h], control_hit[h]) = (None, None, None, None, None);
+                on_file = true;
+            }
+            wire_ends[h] = Some(origin + dir * len);
             let hit_any = on_file || bar_reach.is_some() || raw[h].is_some() || mhit[h].is_some() || orb_hit[h].is_some() || bhit[h].is_some() || control_hit[h].is_some();
             ember_hit[h] = (hit_any || files.engaged(h)) && visible;
             let mid = origin + dir * (len * 0.5);
@@ -1323,26 +1349,33 @@ fn run_inner(
                 pointers[h].beam = Some((origin, dir, len, color.truncate()));
                 scene.beams.push((Mat4::from_scale_rotation_translation(Vec3::new(1.0, 1.0, len * 0.5), rot, mid), color.truncate().extend(far)));
             }
-            if let Some((from, action)) = files.wire(h) {
-                let color = if action == ember_dnd::Action::Move { WIRE_RED } else { LASER_AMBER_HIT.truncate() };
-                let way = origin + dir * len - from;
-                if let Some(d) = way.try_normalize() {
-                    pointers[h].wire = Some((from, d, way.length(), color));
-                    // It hangs a little.
-                    let sag = Vec3::NEG_Y * (way.length() * 0.12).min(0.15);
-                    let at = |t: f32| from + way * t + sag * (4.0 * t * (1.0 - t));
-                    for i in 0..WIRE_PIECES {
-                        let (a, b) = (at(i as f32 / WIRE_PIECES as f32), at((i + 1) as f32 / WIRE_PIECES as f32));
-                        let rot = Quat::from_rotation_arc(Vec3::NEG_Z, (b - a).normalize_or(d));
-                        scene.beams.push((Mat4::from_scale_rotation_translation(Vec3::new(1.0, 1.0, a.distance(b) * 0.5 + 0.004), rot, (a + b) * 0.5), color.extend(1.0)));
-                    }
-                }
-            }
             if let Some(hit) = orb_hit[h] {
                 let s = RING_RADIUS_MM / 1000.0;
                 let surface_rot = Quat::from_rotation_arc(Vec3::Z, hit.normal);
                 let surface_pos = hit.position + hit.normal * RING_LIFT;
                 scene.rings.push((Mat4::from_scale_rotation_translation(Vec3::new(s, s, 1.0), surface_rot, surface_pos), color.truncate().extend(RING_RADIUS_MM)));
+            }
+        }
+        // What is connected shows faintly; then the wires in a hand.
+        let mut wires = if visible { files.faint_wires() } else { Vec::new() };
+        for h in 0..2 {
+            let Some(w) = files.wire(h, wire_ends[h]).filter(|_| visible) else { continue };
+            if let Some(d) = (w.to - w.from).try_normalize() {
+                pointers[h].wire = Some((w.from, d, w.from.distance(w.to), if w.refused { WIRE_GREY } else { wire_color(w.node) }));
+            }
+            wires.push(w);
+        }
+        for w in wires {
+            let way = w.to - w.from;
+            let Some(d) = way.try_normalize() else { continue };
+            // It hangs a little.
+            let sag = Vec3::NEG_Y * (way.length() * 0.12).min(0.15);
+            let at = |t: f32| w.from + way * t + sag * (4.0 * t * (1.0 - t));
+            for i in 0..WIRE_PIECES {
+                let (a, b) = (at(i as f32 / WIRE_PIECES as f32), at((i + 1) as f32 / WIRE_PIECES as f32));
+                let rot = Quat::from_rotation_arc(Vec3::NEG_Z, (b - a).normalize_or(d));
+                let color = if w.refused && i * 2 >= WIRE_PIECES { WIRE_GREY } else { wire_color(w.node) };
+                scene.beams.push((Mat4::from_scale_rotation_translation(Vec3::new(1.0, 1.0, a.distance(b) * 0.5 + 0.004), rot, (a + b) * 0.5), color.extend(if w.faint { 0.25 } else { 1.0 })));
             }
         }
         // ---- context (GetContext): what each laser and the gaze point at
@@ -1396,15 +1429,21 @@ fn run_inner(
         if let Some(h) = solo_drag.filter(|h| !files.solo_runs(*h)) {
             solo_drag = None;
             if let (true, Some(tx)) = (pressed_by == Some(h), &pointer_tx) {
-                // Let go over Ember's own window, it drops nothing.
-                if !caught {
-                    let _ = tx.send(InputCmd::Catch);
+                if !std::mem::take(&mut unpressed) {
+                    let _ = tx.send(InputCmd::Cancel);
+                    let _ = tx.send(InputCmd::Button(1, false));
                 }
-                let _ = tx.send(InputCmd::Button(1, false));
                 files.released(now, false, None);
                 hold.cancel(now, "file drag taken back");
                 (pressed_by, caught, last_motion) = (None, false, None);
             }
+        }
+        // What a drag from an object carries is there now: it is a held left button from here on.
+        if files.take_grab() && pressed_by.is_some() {
+            if let Some(tx) = &pointer_tx {
+                let _ = tx.send(InputCmd::Grab);
+            }
+            (caught, last_motion, unpressed) = (true, None, false);
         }
         if let Some(h) = files.solo_due(now)
             && visible
@@ -1414,9 +1453,7 @@ fn run_inner(
             && !voice.as_ref().is_some_and(|v| v.active())
             && files.start_solo()
         {
-            if let Some(tx) = &pointer_tx {
-                let _ = tx.send(InputCmd::Grab);
-            }
+            unpressed = true;
             hold.cancel(now, "drag from a file object");
             (pressed_by, active_hand, caught, last_motion, solo_drag) = (Some(h), h, true, None, Some(h));
             peek = Peek::default();
@@ -1431,7 +1468,8 @@ fn run_inner(
                     continue;
                 }
             };
-            // File objects: grip takes one, the trigger drags from its node or a file from a folder.
+            // File objects: grip takes one, or a file from a folder; the trigger drags from its node
+            // or a file from a folder, and presses in its menu.
             if src != Some(Source::Trigger) {
                 let free = visible && focused && pressed_by != Some(hand) && right_down_by != Some(hand) && grip_panel[hand].is_none() && !win_grab.holding(hand) && resizer.dragging_hand() != Some(hand);
                 if files.owns_grip(hand) {
@@ -1447,11 +1485,13 @@ fn run_inner(
                     (raw[hand], mhit[hand], orb_hit[hand], bhit[hand], control_hit[hand]) = (None, None, None, None, None);
                     continue;
                 }
+            } else if pressed && !voice.as_ref().is_some_and(|v| v.active()) && files.press(hand) {
+                // On its menu.
+                swallow_select[hand] = true;
+                continue;
             } else if pressed && pressed_by.is_none() && right_down_by.is_none() && !voice.as_ref().is_some_and(|v| v.active()) && files.start_drag(hand, now) {
-                // From here on it is a held left button like any other.
-                if let Some(tx) = &pointer_tx {
-                    let _ = tx.send(InputCmd::Grab);
-                }
+                // Soon it is a held left button like any other: see `take_grab`.
+                unpressed = true;
                 hold.cancel(now, "drag from a file object");
                 (pressed_by, active_hand, caught, last_motion) = (Some(hand), hand, true, None);
                 peek = Peek::default();
@@ -1601,7 +1641,7 @@ fn run_inner(
             } else if files.solo(hand) {
                 // Its click drops, like the trigger's.
             } else if files.holding(hand) {
-                files.toggle_picture(hand);
+                files.press_held(hand);
                 swallow_select[hand] = true;
             } else if orb_hit[hand].is_some() {
                 log::info!("[agent] A on the orb: stop");
@@ -1632,7 +1672,7 @@ fn run_inner(
             }
             // The trigger does the same as A for a held file object.
             if files.holding(hand) {
-                files.toggle_picture(hand);
+                files.press_held(hand);
                 swallow_select[hand] = true;
                 return false;
             }
@@ -1795,7 +1835,13 @@ fn run_inner(
                         send(InputCmd::Motion(at.px.0, at.px.1));
                         (caught, last_sent) = (false, Some(at));
                     }
-                    send(InputCmd::Button(1, false));
+                    if !std::mem::take(&mut unpressed) {
+                        if caught {
+                            // The window behind may still be the one under the pointer.
+                            send(InputCmd::Cancel);
+                        }
+                        send(InputCmd::Button(1, false));
+                    }
                     pressed_by = None;
                     files.released(now, !caught, frames.hands[hand]);
                     if std::mem::take(&mut caught) {
@@ -1976,6 +2022,7 @@ fn run_inner(
         // its target follows the laser up to (and including) this frame's release. Off any window
         // it falls back to the window dictation started on (`VoiceCtl::aim`).
         if let Some(v) = voice.as_mut().filter(|v| v.dictating()) {
+            v.text_box(files.text_box());
             let (t, wid, label) = capture_press(1);
             v.aim(t, wid, label);
         }
@@ -2073,6 +2120,7 @@ fn run_inner(
                             let (wid, label, snap) = press_info[hand].clone();
                             let label = if mode == Mode::Agent { "Agent".to_string() } else { label };
                             v.begin(Job::new(mode, target, wid, snap, label));
+                            v.text_box(files.text_box());
                             haptics.pulse(hand, Haptic::Click);
                         }
                         None => {
@@ -2155,6 +2203,15 @@ fn run_inner(
                     (None, _) => "Not typed: the laser was not on a window".into(),
                     (_, None) => "Not typed: no GNOME bridge in this mode".into(),
                 },
+                (Mode::Dictate, Target::Name(n)) => {
+                    let note = if files.said(n, &text) { "In the name box" } else { "Not typed: the name box was closed" };
+                    log::info!("[voice] for a file's name -> {note}");
+                    if let Some(v) = voice.as_mut() {
+                        v.note(note);
+                    }
+                    // What files are called is not recorded.
+                    continue;
+                }
                 // No module panel takes text.
                 (Mode::Dictate, Target::Panel { .. }) => "Not typed: the laser was not on a window".into(),
                 (Mode::Dictate, Target::Nothing) => "Not typed: the laser pointed at nothing".into(),
@@ -2180,11 +2237,17 @@ fn run_inner(
             }
         }
         if let Some(j) = keymap_rx.try_iter().last() {
+            name_keys.set_keymap(&j);
             last_keymap_json = j.clone();
             modules.broadcast(Topic::Bridge, Event::BusSignal { name: "Keymap".into(), body: j });
         }
         if let Some(j) = games.as_mut().and_then(|g| g.poll_json()) {
             modules.broadcast(Topic::Bridge, Event::BusSignal { name: "Games".into(), body: j });
+        }
+        let drawer = files.drawer();
+        if drawer != last_drawer {
+            last_drawer = drawer;
+            modules.broadcast(Topic::Bridge, Event::BusSignal { name: "Gizmos".into(), body: last_drawer.clone() });
         }
         if let Some(j) = media.poll_json() {
             modules.broadcast(Topic::Bridge, Event::BusSignal { name: crate::media::SIGNAL.into(), body: j });
@@ -2221,7 +2284,19 @@ fn run_inner(
         // Extension state -> modules (BusSignal), the clock once a second.
         if let Some(l) = &link {
             let st = l.state();
-            if args.keyboard_auto && let Some(ev) = st.text_focus_update(&mut text_focus_sent) {
+            // An open text box has the keyboard, like a text field in a window; then the window again.
+            let was = std::mem::replace(&mut name_box, files.text_box());
+            let tell = |focused| Event::BusSignal {
+                name: ember_proto::TextFocus::SIGNAL.into(),
+                body: serde_json::json!({ "focused": focused, "window_id": "ember:name", "purpose": 0 }).to_string(),
+            };
+            if !args.keyboard_auto {
+            } else if name_box.is_some() {
+                if was.is_none() {
+                    modules.broadcast(Topic::Bridge, tell(true));
+                }
+                text_focus_sent = None;
+            } else if let Some(ev) = st.text_focus_update(&mut text_focus_sent).or_else(|| was.map(|_| tell(false))) {
                 modules.broadcast(Topic::Bridge, ev);
             }
             let ig = st.items_gen.load(Ordering::SeqCst);
@@ -2279,7 +2354,7 @@ fn run_inner(
                         if let Some(g) = &games {
                             modules.push_subscribed(module, Topic::Bridge, Event::BusSignal { name: "Games".into(), body: g.last_json().to_string() });
                         }
-                        for (name, body) in [("Voice", &last_voice_json), ("Agent", &last_agent_json), ("OrbPose", &last_orb_json), ("Keymap", &last_keymap_json)] {
+                        for (name, body) in [("Voice", &last_voice_json), ("Agent", &last_agent_json), ("OrbPose", &last_orb_json), ("Keymap", &last_keymap_json), ("Gizmos", &last_drawer)] {
                             if !body.is_empty() {
                                 modules.push_subscribed(module, Topic::Bridge, Event::BusSignal { name: name.into(), body: body.clone() });
                             }
@@ -2314,6 +2389,18 @@ fn run_inner(
                                 && (modules.name(module) != "dashboard" || !modules.granted(module, &Capability::Settings)) =>
                             {
                                 CommandResult::Denied(Capability::Settings)
+                            }
+                            CommandKind::Bridge { method, args_json } if method == "KeyCode"
+                                && match serde_json::from_str::<(u32, bool)>(args_json).map(|(code, pressed)| name_keys.key(code, pressed, files.text_box().is_some())) {
+                                    Ok(Route::Box(key)) => {
+                                        files.typed(&key);
+                                        true
+                                    }
+                                    Ok(Route::Nobody) => true,
+                                    Ok(Route::Desktop) | Err(_) => false,
+                                } =>
+                            {
+                                CommandResult::Ok(String::new())
                             }
                             CommandKind::Bridge { method, args_json } => match &cmd_tx {
                                 Some(tx) => {
@@ -2370,6 +2457,18 @@ fn run_inner(
                                         None if args.fake_bridge => Ok(r#"[{"role":"head","percent":68,"charging":false},{"role":"left","percent":90,"charging":false},{"role":"right","percent":14,"charging":false},{"role":"tracker","percent":52,"charging":false}]"#.into()),
                                         None => Ok("[]".into()),
                                     }
+                                } else if name == "gizmos.take" {
+                                    // Out of the drawer: from where the laser is on it to the hand.
+                                    #[derive(serde::Deserialize)]
+                                    struct Take {
+                                        id: String,
+                                        hand: usize,
+                                    }
+                                    serde_json::from_str::<Take>(args_json).map_err(|e| e.to_string()).and_then(|t| {
+                                        let hand = t.hand.min(1);
+                                        let from = wire_ends[hand].or(frames.hands[hand].map(|h| h.0)).ok_or("no hand")?;
+                                        files.take(&t.id, hand, from, frames.hands[hand]).map(|()| String::new())
+                                    })
                                 } else if name.starts_with("media.") {
                                     media.call(name, args_json)
                                 } else if name == "games.quit" {
@@ -2569,6 +2668,7 @@ fn run_inner(
             match f {
                 crate::files::Feel::Hover(h) => haptics.pulse(h, Haptic::Hover),
                 crate::files::Feel::Click(h) => haptics.pulse(h, Haptic::Click),
+                crate::files::Feel::Refuse(h) => haptics.pulse(h, Haptic::Refused),
             }
         }
         mpanels.set_views(eye_extent, views.map(|v| v.fov));
@@ -2981,7 +3081,7 @@ fn run_inner(
 
     // ------------------------------------------------------------ teardown
     log::info!("main loop left after {:.1} s", start.elapsed().as_secs_f32());
-    if let (Some(_), Some(tx)) = (pressed_by.take(), &pointer_tx) {
+    if let (Some(_), Some(tx), false) = (pressed_by.take(), &pointer_tx, unpressed) {
         let _ = tx.send(InputCmd::Button(1, false));
     }
     if let (Some(_), Some(tx)) = (right_down_by.take(), &pointer_tx) {
@@ -3291,6 +3391,9 @@ fn voice_config(args: &Args, size: ember_voice::models::ModelSize) -> Option<emb
         cfg.device = ember_voice::Device::Cpu;
     }
     cfg.language = args.voice_lang.clone();
+    if let Some(secs) = args.voice_unload {
+        cfg.unload_after = (secs > 0).then(|| Duration::from_secs(secs));
+    }
     if !cfg.model_path.is_file() {
         match cfg.partial_model.take().filter(|p| p.is_file() && args.voice_model.is_none()) {
             Some(p) => {
@@ -3338,7 +3441,7 @@ fn describe_target(
             let label = element((ember_proto::ModuleId(module), ember_proto::PanelId(panel)), (x, y)).unwrap_or(name);
             (None, label)
         }
-        Target::Nothing => (None, "Nothing under the laser".into()),
+        Target::Name(_) | Target::Nothing => (None, "Nothing under the laser".into()),
     }
 }
 
@@ -3440,6 +3543,14 @@ fn wall_clock() -> (i64, i32) {
     (t, off)
 }
 
+fn wire_color(node: crate::files::Node) -> Vec3 {
+    match node {
+        crate::files::Node::Copy => LASER_AMBER_HIT.truncate(),
+        crate::files::Node::Move => WIRE_RED,
+        crate::files::Node::Input(_) | crate::files::Node::Output => WIRE_CYAN,
+    }
+}
+
 /// `--aim-at` / `emberctl aim` targets.
 #[derive(Debug, PartialEq)]
 enum Aim {
@@ -3449,13 +3560,17 @@ enum Aim {
     Win(usize, f64, f64),
     /// From the anchor, m.
     At(f32, f32, f32),
-    /// The Nth file object, or a file on its page.
+    /// The Nth file object, or a file in view of it.
     File(usize, Option<usize>),
-    Node(usize, ember_dnd::Action),
+    Node(usize, crate::files::Node),
+    /// A button on it, if it is a gizmo.
+    Button(usize, usize),
+    /// Its three-dot button, or an item of its open menu (true: of the second panel).
+    Menu(usize, bool, Option<usize>),
 }
 
 fn parse_aim(t: &str) -> Result<Aim, String> {
-    let bad = || format!("bad aim target {t:?} (dock:X,Y | panel:P,X,Y | win:N,X,Y | at:X,Y,Z | file:N[,TILE] | node:N | move:N | default)");
+    let bad = || format!("bad aim target {t:?} (dock:X,Y | panel:P,X,Y | win:N,X,Y | at:X,Y,Z | file:N[,TILE] | node:N | move:N | in:N,INPUT | out:N | button:N,BUTTON | dots:N | menu:N,ITEM | answer:N,BUTTON | default)");
     let (kind, rest) = t.split_once(':').ok_or_else(bad)?;
     let n: Vec<f64> = rest.split(',').map(|v| v.trim().parse::<f64>()).collect::<Result<_, _>>().map_err(|_| bad())?;
     match (kind, n.as_slice()) {
@@ -3464,8 +3579,13 @@ fn parse_aim(t: &str) -> Result<Aim, String> {
         ("at", [x, y, z]) => Ok(Aim::At(*x as f32, *y as f32, *z as f32)),
         ("file", [n]) if *n >= 0.0 => Ok(Aim::File(*n as usize, None)),
         ("file", [n, t]) if *n >= 0.0 && *t >= 0.0 => Ok(Aim::File(*n as usize, Some(*t as usize))),
-        ("node", [n]) if *n >= 0.0 => Ok(Aim::Node(*n as usize, ember_dnd::Action::Copy)),
-        ("move", [n]) if *n >= 0.0 => Ok(Aim::Node(*n as usize, ember_dnd::Action::Move)),
+        ("node", [n]) if *n >= 0.0 => Ok(Aim::Node(*n as usize, crate::files::Node::Copy)),
+        ("move", [n]) if *n >= 0.0 => Ok(Aim::Node(*n as usize, crate::files::Node::Move)),
+        ("in", [n, i]) if *n >= 0.0 && *i >= 0.0 => Ok(Aim::Node(*n as usize, crate::files::Node::Input(*i as usize))),
+        ("out", [n]) if *n >= 0.0 => Ok(Aim::Node(*n as usize, crate::files::Node::Output)),
+        ("button", [n, i]) if *n >= 0.0 && *i >= 0.0 => Ok(Aim::Button(*n as usize, *i as usize)),
+        ("dots", [n]) if *n >= 0.0 => Ok(Aim::Menu(*n as usize, false, None)),
+        (kind @ ("menu" | "answer"), [n, i]) if *n >= 0.0 && *i >= 0.0 => Ok(Aim::Menu(*n as usize, kind == "answer", Some(*i as usize))),
         ("win", [i, x, y]) if *i >= 0.0 => Ok(Aim::Win(*i as usize, *x, *y)),
         _ => Err(bad()),
     }
@@ -3532,6 +3652,7 @@ mod tests {
     fn aim_targets() {
         assert_eq!(parse_aim("dock:120,50"), Ok(Aim::Dock(120.0, 50.0)));
         assert_eq!(parse_aim("win:1,500.5,300"), Ok(Aim::Win(1, 500.5, 300.0)));
+        assert_eq!((parse_aim("dots:0"), parse_aim("answer:0,1")), (Ok(Aim::Menu(0, false, None)), Ok(Aim::Menu(0, true, Some(1)))));
         assert!(parse_aim("win:1,2").is_err() && parse_aim("x").is_err());
     }
 

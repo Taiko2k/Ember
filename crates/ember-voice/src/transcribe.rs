@@ -20,6 +20,15 @@ pub struct Transcriber {
     shrink_ctx: bool,
 }
 
+/// Whether there is something that can be a model.
+pub(crate) fn check(model_path: &std::path::Path) -> Result<()> {
+    let meta = std::fs::metadata(model_path).with_context(|| format!("model not found: {}", model_path.display()))?;
+    if meta.len() < 10_000_000 {
+        return Err(anyhow!("model file looks truncated ({} bytes)", meta.len()));
+    }
+    Ok(())
+}
+
 impl Transcriber {
     pub fn load(cfg: &VoiceConfig) -> Result<Self> {
         Self::load_path(cfg, &cfg.model_path)
@@ -28,11 +37,7 @@ impl Transcriber {
     /// Load `model_path` with the device/language/threads of `cfg`. English-only models
     /// (`*.en.bin`) force language "en".
     pub fn load_path(cfg: &VoiceConfig, model_path: &std::path::Path) -> Result<Self> {
-        let meta = std::fs::metadata(model_path)
-            .with_context(|| format!("model not found: {}", model_path.display()))?;
-        if meta.len() < 10_000_000 {
-            return Err(anyhow!("model file looks truncated ({} bytes)", meta.len()));
-        }
+        check(model_path)?;
         whisper_rs::install_logging_hooks();
         let mut p = WhisperContextParameters::default();
         p.use_gpu(cfg.device == Device::Gpu);

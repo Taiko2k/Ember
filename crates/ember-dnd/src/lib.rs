@@ -9,6 +9,7 @@
 //!
 //! The compositor does the rest, as with any two windows, on GNOME and KDE alike.
 
+pub mod locate;
 mod portal;
 mod uris;
 mod wl;
@@ -16,7 +17,7 @@ mod wl;
 use std::path::PathBuf;
 
 pub use uris::uri;
-pub use wl::Dnd;
+pub use wl::{Dnd, Pad};
 
 /// The app id of the window, by which the bridges know it.
 pub const APP_ID: &str = "org.ember.DragSurface";

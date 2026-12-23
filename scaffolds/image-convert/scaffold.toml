@@ -1,0 +1,19 @@
+id = "image-convert"
+name = "Image conversion"
+protocol = 1
+run = ["python3", "main.py"]
+# JPEG XL also needs cjxl and djxl. That is checked when it is chosen, so the other formats work without them.
+needs = ["magick"]
+network = []
+
+[[menu]]
+id = "convert"
+label = "Convert"
+icon = "convert.svg"
+kinds = ["image"]
+title = "Convert to"
+choices = [
+    { id = "png", label = "PNG" },
+    { id = "jpeg", label = "JPEG" },
+    { id = "jxl", label = "JPEG XL" },
+]

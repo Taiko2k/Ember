@@ -2,7 +2,7 @@
 //!
 //! ```no_run
 //! use ember_voice::{Voice, VoiceConfig, VoiceEvent};
-//! let mut voice = Voice::new(VoiceConfig::default());   // model loads on a worker thread
+//! let mut voice = Voice::new(VoiceConfig::default());   // the model loads on a worker thread, with the first recording
 //! voice.start();                                    // button down: capture from PipeWire
 //! // ... every frame: for ev in voice.events() { match ev { VoiceEvent::Text(t) => .. , _ => {} } }
 //! voice.stop();                                     // button up: transcribe on the worker
@@ -73,6 +73,10 @@ pub struct VoiceConfig {
     /// speech, slight accuracy cost). Default false (hurts accuracy: "dock" became "knock", GPU garbage on 2 s clips).
     pub shrink_audio_ctx: bool,
     pub partial_interval: Option<Duration>,
+    /// The models are loaded for the first recording, while it is being spoken: capture doesn't wait for them.
+    /// After this long without another they are freed, with the graphics memory they take, until the next one.
+    /// `None` loads them at once and keeps them.
+    pub unload_after: Option<Duration>,
 }
 
 /// File name of the final-text model inside [`models_dir`].
@@ -106,12 +110,18 @@ impl Default for VoiceConfig {
             min_press_secs: 0.3,
             shrink_audio_ctx: false,
             partial_interval: Some(Duration::from_millis(1000)),
+            unload_after: Some(Duration::from_secs(5 * 60)),
         }
     }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum VoiceEvent {
+    /// The models are being loaded for a recording that has begun; `Ready` follows, or an `Error` once the
+    /// recording ends.
+    Loading,
+    /// The models were freed after [`VoiceConfig::unload_after`].
+    Unloaded,
     /// Model loaded; `load_ms` is the load time.
     Ready { load_ms: u64 },
     /// Capturing; `level` is 0..1 (log-scaled RMS), ~20 Hz, for a UI meter.
@@ -168,7 +178,7 @@ pub struct Voice {
 }
 
 impl Voice {
-    /// Spawns the worker thread, which loads the model (emits `Ready`).
+    /// Spawns the worker thread, which loads the models when they are needed ([`VoiceConfig::unload_after`]).
     pub fn new(cfg: VoiceConfig) -> Self {
         let (tx_events, rx_events) = mpsc::channel();
         let (tx_cmd, rx_cmd) = mpsc::channel::<Cmd>();
@@ -180,7 +190,7 @@ impl Voice {
         let worker = std::thread::Builder::new()
             .name("voice-worker".into())
             .spawn(move || {
-                worker_main(wcfg, &rx_cmd, wev, we, wp, worker_shutdown);
+                worker_main(wcfg, &rx_cmd, wev, we, wp, worker_shutdown, &mut load);
                 // Shutdown may leave captures queued behind an in-flight pass.
                 for cmd in rx_cmd.try_iter() {
                     if let Cmd::Begin { cap, .. } = cmd {
@@ -329,6 +339,53 @@ struct Active {
     last_text: String,
 }
 
+/// What turns speech into text; a stand-in in the tests.
+trait Speech {
+    fn hear(&mut self, audio: &[f32], epoch: Arc<AtomicU64>, stop: Arc<AtomicBool>) -> anyhow::Result<Option<Output>>;
+}
+
+impl Speech for Transcriber {
+    fn hear(&mut self, audio: &[f32], epoch: Arc<AtomicU64>, stop: Arc<AtomicBool>) -> anyhow::Result<Option<Output>> {
+        self.transcribe_abortable(audio, Some(epoch), Some(stop))
+    }
+}
+
+struct Models {
+    /// For partials; without it they use the main one.
+    partial: Option<Box<dyn Speech>>,
+    main: Box<dyn Speech>,
+    /// Things worth telling, but not failures of a recording.
+    notice: Option<String>,
+    partial_error: Option<String>,
+}
+
+fn load(cfg: &VoiceConfig, shutting_down: &AtomicBool) -> anyhow::Result<Models> {
+    // The GPU is tried each time: it may only have been full.
+    let mut cfg = cfg.clone();
+    let mut notice = None;
+    let mut main = Transcriber::load(&cfg);
+    if let (Err(e), Device::Gpu) = (&main, cfg.device) {
+        // Not a missing/truncated model (the CPU would fail the same way): the GPU backend itself.
+        if cfg.model_path.is_file() && BACKEND != "cpu" {
+            log::warn!("[voice] GPU init failed on backend {BACKEND} ({e:#}); retrying on the CPU");
+            cfg.device = Device::Cpu;
+            main = Transcriber::load(&cfg);
+            if main.is_ok() {
+                notice = Some("Speech runs on the CPU (GPU backend unavailable): slower".into());
+            }
+        }
+    }
+    let main = Box::new(main?);
+    let (mut partial, mut partial_error) = (None, None);
+    if let Some(p) = cfg.partial_model.as_ref().filter(|_| !shutting_down.load(Ordering::SeqCst)) {
+        match Transcriber::load_path(&cfg, p) {
+            Ok(t) => partial = Some(Box::new(t) as Box<dyn Speech>),
+            Err(e) => partial_error = Some(format!("partial model: {e:#} (using main model)")),
+        }
+    }
+    Ok(Models { partial, main, notice, partial_error })
+}
+
 fn worker_main(
     cfg: VoiceConfig,
     rx: &Receiver<Cmd>,
@@ -336,67 +393,39 @@ fn worker_main(
     epoch: Arc<AtomicU64>,
     pending: Arc<AtomicUsize>,
     shutting_down: Arc<AtomicBool>,
+    load: &mut dyn FnMut(&VoiceConfig, &AtomicBool) -> anyhow::Result<Models>,
 ) {
     if shutting_down.load(Ordering::SeqCst) {
         return;
     }
-    let t0 = Instant::now();
     log::info!("[voice] whisper backend compiled in: {BACKEND}");
-    let mut cfg = cfg;
-    let mut loaded = Transcriber::load(&cfg);
-    if let (Err(e), Device::Gpu) = (&loaded, cfg.device) {
-        // Not a missing/truncated model (the CPU would fail the same way): the GPU backend itself.
-        if cfg.model_path.is_file() && BACKEND != "cpu" {
-            log::warn!("[voice] GPU init failed on backend {BACKEND} ({e:#}); retrying on the CPU");
-            cfg.device = Device::Cpu;
-            loaded = Transcriber::load(&cfg);
-            if loaded.is_ok() {
-                let _ = ev.send(VoiceEvent::Notice("Speech runs on the CPU (GPU backend unavailable): slower".into()));
-            }
-        }
-    }
-    let mut tr = match loaded {
-        Ok(t) => t,
-        Err(e) => {
-            let _ = ev.send(VoiceEvent::Error(format!("model load: {e:#}")));
-            let mut act: Option<capture::Capture> = None;
-            while !shutting_down.load(Ordering::SeqCst) {
-                let Ok(cmd) = rx.recv() else { break };
-                match cmd {
-                    Cmd::Begin { cap, .. } => act = Some(cap),
-                    Cmd::Shutdown => break,
-                    Cmd::Stop | Cmd::Cancel => {
-                        if let Some(c) = act.take() {
-                            c.request_stop();
-                            c.join();
-                        }
-                        if matches!(cmd, Cmd::Stop) {
-                            pending.fetch_sub(1, Ordering::SeqCst);
-                            let _ = ev.send(VoiceEvent::Error("model not loaded".into()));
-                        }
-                    }
+    let mut noticed = false;
+    // `Err`: not loaded, or why that didn't work.
+    let mut models: Result<Models, String> = Err("not loaded".into());
+    if cfg.unload_after.is_none() {
+        let t0 = Instant::now();
+        match load(&cfg, &shutting_down) {
+            Ok(m) => {
+                noticed = m.notice.is_some();
+                if let Some(n) = &m.notice {
+                    let _ = ev.send(VoiceEvent::Notice(n.clone()));
                 }
+                if let Some(e) = &m.partial_error {
+                    let _ = ev.send(VoiceEvent::Error(e.clone()));
+                }
+                let _ = ev.send(VoiceEvent::Ready { load_ms: t0.elapsed().as_millis() as u64 });
+                models = Ok(m);
             }
-            if let Some(c) = act {
-                c.request_stop();
-                c.join();
-            }
-            return;
-        }
-    };
-    // Optional small model for partials; if it fails to load, partials use the main model.
-    let mut ptr = if shutting_down.load(Ordering::SeqCst) {
-        None
-    } else {
-        cfg.partial_model.as_ref().and_then(|p| match Transcriber::load_path(&cfg, p) {
-            Ok(t) => Some(t),
             Err(e) => {
-                let _ = ev.send(VoiceEvent::Error(format!("partial model: {e:#} (using main model)")));
-                None
+                let _ = ev.send(VoiceEvent::Error(format!("model load: {e:#}")));
+                models = Err(format!("{e:#}"));
             }
-        })
-    };
-    let _ = ev.send(VoiceEvent::Ready { load_ms: t0.elapsed().as_millis() as u64 });
+        }
+    } else if let Err(e) = transcribe::check(&cfg.model_path) {
+        // Told now, not only when somebody speaks.
+        let _ = ev.send(VoiceEvent::Error(format!("model load: {e:#}")));
+    }
+    let mut last_used = Instant::now();
     let interval = cfg.partial_interval;
     let mut active: Option<Active> = None;
 
@@ -409,11 +438,22 @@ fn worker_main(
                 Err(RecvTimeoutError::Disconnected) => break,
             }
         } else {
-            match rx.recv() {
+            let idle = cfg.unload_after.filter(|_| models.is_ok());
+            let got = match idle {
+                Some(after) => rx.recv_timeout(after.saturating_sub(last_used.elapsed())),
+                None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            };
+            match got {
                 Ok(c) => Some(c),
-                Err(_) => break,
+                Err(RecvTimeoutError::Timeout) => {
+                    models = Err("freed".into());
+                    let _ = ev.send(VoiceEvent::Unloaded);
+                    None
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
             }
         };
+        let cmd_seen = cmd.is_some();
         match cmd {
             Some(Cmd::Shutdown) => break,
             Some(Cmd::Begin { cap, frozen, epoch }) => {
@@ -422,6 +462,26 @@ fn worker_main(
                     old.cap.join();
                 }
                 active = Some(Active { cap, frozen, epoch, last_partial: Instant::now(), last_text: String::new() });
+                if models.is_err() {
+                    let _ = ev.send(VoiceEvent::Loading);
+                    let t0 = Instant::now();
+                    match load(&cfg, &shutting_down) {
+                        Ok(m) => {
+                            if let Some(n) = m.notice.as_ref().filter(|_| !noticed) {
+                                let _ = ev.send(VoiceEvent::Notice(n.clone()));
+                            }
+                            noticed = m.notice.is_some();
+                            // An `Error` would count as the end of a recording.
+                            if let Some(e) = &m.partial_error {
+                                log::warn!("[voice] {e}");
+                            }
+                            models = Ok(m);
+                            let _ = ev.send(VoiceEvent::Ready { load_ms: t0.elapsed().as_millis() as u64 });
+                        }
+                        // Told when the recording ends. The next one tries again.
+                        Err(e) => models = Err(format!("{e:#}")),
+                    }
+                }
             }
             Some(Cmd::Cancel) => {
                 if let Some(a) = active.take() {
@@ -435,14 +495,23 @@ fn worker_main(
                 if let Some(a) = active.take() {
                     a.cap.request_stop();
                     let raw = a.cap.join();
-                    finalize(&cfg, &mut tr, &ev, &epoch, a.epoch, &raw, &shutting_down);
+                    match &mut models {
+                        Ok(m) => finalize(&cfg, m.main.as_mut(), &ev, &epoch, a.epoch, &raw, &shutting_down),
+                        Err(e) if epoch.load(Ordering::SeqCst) == a.epoch => {
+                            let _ = ev.send(VoiceEvent::Error(format!("model load: {e}")));
+                        }
+                        Err(_) => {}
+                    }
                 }
                 pending.fetch_sub(1, Ordering::SeqCst);
             }
             None => {}
         }
+        if cmd_seen {
+            last_used = Instant::now();
+        }
         // Partial pass: only when idle in the command queue, one at a time (we are the only runner).
-        if let (Some(a), Some(iv)) = (active.as_mut(), interval) {
+        if let (Some(a), Some(iv), Ok(m)) = (active.as_mut(), interval, models.as_mut()) {
             if a.last_partial.elapsed() >= iv
                 && !a.frozen.load(Ordering::SeqCst)
                 && !shutting_down.load(Ordering::SeqCst)
@@ -450,7 +519,7 @@ fn worker_main(
                 let raw = a.cap.snapshot();
                 if raw.len() as f32 / 16_000.0 >= cfg.min_press_secs.max(0.5) {
                     if let Some(audio) = prepare_utterance(&raw) {
-                        let r = ptr.as_mut().unwrap_or(&mut tr).transcribe_abortable(&audio, Some(epoch.clone()), Some(a.frozen.clone()));
+                        let r = m.partial.as_mut().unwrap_or(&mut m.main).hear(&audio, epoch.clone(), a.frozen.clone());
                         if let Ok(Some(o)) = r {
                             if epoch.load(Ordering::SeqCst) == a.epoch && !o.text.is_empty() && o.text != a.last_text {
                                 a.last_text = o.text.clone();
@@ -464,8 +533,7 @@ fn worker_main(
         }
     }
     // The main and partial models are both released on this worker before it exits.
-    drop(ptr);
-    drop(tr);
+    drop(models);
     if let Some(a) = active {
         a.cap.request_stop();
         a.cap.join();
@@ -474,7 +542,7 @@ fn worker_main(
 
 fn finalize(
     cfg: &VoiceConfig,
-    tr: &mut Transcriber,
+    tr: &mut dyn Speech,
     ev: &Sender<VoiceEvent>,
     epoch: &Arc<AtomicU64>,
     job_epoch: u64,
@@ -507,7 +575,7 @@ fn finalize(
         return discard(Discard::Silent);
     };
     let _ = ev.send(VoiceEvent::Transcribing);
-    match tr.transcribe_abortable(&audio, Some(epoch.clone()), Some(shutting_down.clone())) {
+    match tr.hear(&audio, epoch.clone(), shutting_down.clone()) {
         Ok(Some(out)) if live() => {
             let _ = ev.send(VoiceEvent::Stats { audio_secs: audio.len() as f32 / 16_000.0, transcribe_ms: out.millis });
             if out.text.is_empty() {
@@ -547,5 +615,183 @@ mod tests {
             Some(VoiceEvent::Error(_))
         ));
         assert!(voice.shutdown());
+    }
+
+    /// Says how many samples it heard; `alive` counts the loaded ones.
+    struct Counter(Arc<AtomicUsize>);
+
+    impl Speech for Counter {
+        fn hear(&mut self, audio: &[f32], _: Arc<AtomicU64>, _: Arc<AtomicBool>) -> anyhow::Result<Option<Output>> {
+            Ok(Some(Output { text: format!("{} s", audio.len() / 16_000), millis: 0 }))
+        }
+    }
+
+    impl Drop for Counter {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    struct Rig {
+        tx: Sender<Cmd>,
+        ev: Receiver<VoiceEvent>,
+        alive: Arc<AtomicUsize>,
+        /// The next loads fail.
+        full: Arc<AtomicBool>,
+        epoch: Arc<AtomicU64>,
+        worker: JoinHandle<()>,
+    }
+
+    impl Rig {
+        /// Loading takes 150 ms; the models are freed after `idle`.
+        fn new(idle: Option<Duration>) -> Self {
+            let (tx, rx) = mpsc::channel();
+            let (tx_ev, ev) = mpsc::channel();
+            let (alive, full, epoch) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicBool::new(false)), Arc::new(AtomicU64::new(0)));
+            let (a, f, e) = (alive.clone(), full.clone(), epoch.clone());
+            // Something large enough to pass for a model.
+            let model_path = std::env::current_exe().unwrap();
+            let cfg = VoiceConfig { model_path, unload_after: idle, partial_interval: None, ..VoiceConfig::default() };
+            let worker = std::thread::spawn(move || {
+                let mut load = |_: &VoiceConfig, _: &AtomicBool| {
+                    std::thread::sleep(Duration::from_millis(150));
+                    anyhow::ensure!(!f.load(Ordering::SeqCst), "no memory");
+                    a.fetch_add(1, Ordering::SeqCst);
+                    Ok(Models { partial: None, main: Box::new(Counter(a.clone())), notice: None, partial_error: Some("none".into()) })
+                };
+                worker_main(cfg, &rx, tx_ev, e, Arc::new(AtomicUsize::new(9)), Arc::default(), &mut load);
+            });
+            Self { tx, ev, alive, full, epoch, worker }
+        }
+
+        fn next(&self) -> VoiceEvent {
+            self.ev.recv_timeout(Duration::from_secs(5)).expect("an event")
+        }
+
+        /// A recording of `secs`, over before anything is loaded.
+        fn say(&self, secs: usize) {
+            // With a pause after it: an even tone alone counts as background noise.
+            let mut sound: Vec<f32> = (0..secs * 16_000).map(|i| (i as f32 * 0.08).sin() * 0.3).collect();
+            sound.resize(secs * 24_000, 0.0);
+            let epoch = self.epoch.load(Ordering::SeqCst);
+            self.tx.send(Cmd::Begin { cap: capture::Capture::of(sound), frozen: Arc::default(), epoch }).unwrap();
+            self.tx.send(Cmd::Stop).unwrap();
+        }
+
+        /// All events up to the end of one recording, without the timing.
+        fn answer(&self) -> Vec<VoiceEvent> {
+            let mut all = Vec::new();
+            loop {
+                match self.next() {
+                    VoiceEvent::Stats { .. } | VoiceEvent::Transcribing => {}
+                    VoiceEvent::Ready { .. } => all.push(VoiceEvent::Ready { load_ms: 0 }),
+                    e => {
+                        let end = matches!(e, VoiceEvent::Text(_) | VoiceEvent::Error(_) | VoiceEvent::Discarded { .. });
+                        all.push(e);
+                        if end {
+                            return all;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn idle_models_are_freed_and_nothing_said_meanwhile_is_lost() {
+        let rig = Rig::new(Some(Duration::from_millis(200)));
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(rig.alive.load(Ordering::SeqCst) == 0 && rig.ev.try_recv().is_err(), "nothing is loaded at the start");
+        let heard = |s: &str| VoiceEvent::Text(s.into());
+        rig.say(4);
+        assert_eq!(rig.answer(), [VoiceEvent::Loading, VoiceEvent::Ready { load_ms: 0 }, heard("4 s")]);
+        rig.say(2);
+        assert_eq!(rig.answer(), [heard("2 s")], "no loading while they are there");
+        assert_eq!(rig.next(), VoiceEvent::Unloaded);
+        assert_eq!(rig.alive.load(Ordering::SeqCst), 0, "freed");
+        // Two in a row, both over before the models are back.
+        rig.say(3);
+        rig.say(1);
+        assert_eq!(rig.answer(), [VoiceEvent::Loading, VoiceEvent::Ready { load_ms: 0 }, heard("3 s")]);
+        assert_eq!(rig.answer(), [heard("1 s")], "loaded once");
+        assert_eq!(rig.next(), VoiceEvent::Unloaded, "and freed again");
+        rig.tx.send(Cmd::Shutdown).unwrap();
+        rig.worker.join().unwrap();
+    }
+
+    #[test]
+    fn a_failed_reload_is_told_once_per_recording_and_tried_again() {
+        let rig = Rig::new(Some(Duration::from_millis(50)));
+        rig.full.store(true, Ordering::SeqCst);
+        rig.say(1);
+        assert_eq!(rig.answer(), [VoiceEvent::Loading, VoiceEvent::Error("model load: no memory".into())]);
+        rig.full.store(false, Ordering::SeqCst);
+        rig.say(1);
+        assert_eq!(rig.answer().last(), Some(&VoiceEvent::Text("1 s".into())));
+        drop(rig.tx);
+        rig.worker.join().unwrap();
+        assert_eq!(rig.alive.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn models_stay_during_a_long_recording_and_without_a_limit() {
+        let rig = Rig::new(Some(Duration::from_millis(100)));
+        rig.tx.send(Cmd::Begin { cap: capture::Capture::of(vec![0.3; 16_000]), frozen: Arc::default(), epoch: 0 }).unwrap();
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(rig.alive.load(Ordering::SeqCst), 1);
+        assert!(matches!((rig.next(), rig.next()), (VoiceEvent::Loading, VoiceEvent::Ready { .. })));
+        rig.tx.send(Cmd::Cancel).unwrap();
+        assert_eq!(rig.next(), VoiceEvent::Unloaded, "the time counts from the end");
+
+        let rig = Rig::new(None);
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(matches!((rig.next(), rig.next()), (VoiceEvent::Error(_), VoiceEvent::Ready { .. })), "loaded at once");
+        assert_eq!((rig.alive.load(Ordering::SeqCst), rig.ev.try_recv().is_err()), (1, true));
+    }
+
+    #[test]
+    fn a_missing_model_is_told_at_the_start() {
+        for unload_after in [None, Some(Duration::from_secs(9))] {
+            let mut voice = Voice::new(VoiceConfig { model_path: "/nowhere/model.bin".into(), unload_after, ..VoiceConfig::default() });
+            let said = voice.wait_event(Duration::from_secs(5));
+            assert!(matches!(&said, Some(VoiceEvent::Error(e)) if e.starts_with("model load")), "{said:?}");
+        }
+    }
+
+    /// With real models: EMBER_VOICE_TEST_MODEL and EMBER_VOICE_TEST_WAV (16 kHz mono).
+    #[test]
+    #[ignore]
+    fn real_models_come_back_and_hear_the_same() {
+        let path = |n| std::env::var(n).expect("see the comment");
+        let sound: Vec<f32> = hound::WavReader::open(path("EMBER_VOICE_TEST_WAV")).unwrap().samples::<i16>().map(|s| s.unwrap() as f32 / 32768.0).collect();
+        let cfg = VoiceConfig { model_path: path("EMBER_VOICE_TEST_MODEL").into(), unload_after: Some(Duration::from_millis(500)), partial_interval: None, ..VoiceConfig::default() };
+        let (tx, rx) = mpsc::channel();
+        let (tx_ev, ev) = mpsc::channel();
+        let worker = std::thread::spawn(move || worker_main(cfg, &rx, tx_ev, Arc::default(), Arc::new(AtomicUsize::new(9)), Arc::default(), &mut load));
+        let vram = || -> u64 {
+            // Of this process, as the driver counts it (MiB).
+            let all = std::fs::read_dir("/proc/self/fdinfo").unwrap().flatten().filter_map(|f| std::fs::read_to_string(f.path()).ok());
+            let field = |t: &str, n: &str| t.lines().find_map(|l| l.strip_prefix(n)).map(|v| v.trim().trim_end_matches(" KiB").to_string());
+            let one: std::collections::BTreeMap<_, _> = all.filter_map(|t| Some((field(&t, "drm-client-id:")?, field(&t, "drm-memory-vram:")?.parse::<u64>().ok()?))).collect();
+            one.values().sum::<u64>() / 1024
+        };
+        let mut texts = Vec::new();
+        for _ in 0..3 {
+            tx.send(Cmd::Begin { cap: capture::Capture::of(sound.clone()), frozen: Arc::default(), epoch: 0 }).unwrap();
+            tx.send(Cmd::Stop).unwrap();
+            loop {
+                match ev.recv_timeout(Duration::from_secs(40)).unwrap() {
+                    VoiceEvent::Text(t) => {
+                        println!("heard {t:?}, VRAM {} MiB", vram());
+                        texts.push(t);
+                    }
+                    VoiceEvent::Unloaded => break println!("freed, VRAM {} MiB", vram()),
+                    e => println!("{e:?}"),
+                }
+            }
+        }
+        assert!(!texts[0].is_empty() && texts.iter().all(|t| *t == texts[0]), "{texts:?}");
+        tx.send(Cmd::Shutdown).unwrap();
+        worker.join().unwrap();
     }
 }

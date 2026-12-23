@@ -15,7 +15,7 @@ use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -66,6 +66,10 @@ pub struct DashState {
     pub items: Mutex<Vec<serde_json::Value>>,
     pub items_gen: AtomicU64,
     text_focus: Mutex<Option<TextFocus>>,
+    /// Keys have gone through: the windows know that there is a keyboard.
+    keyboard_awake: AtomicBool,
+    /// Of Ember's drag window.
+    pub pad: OnceLock<ember_dnd::Pad>,
 }
 
 impl DashState {
@@ -79,6 +83,8 @@ impl DashState {
             items: Mutex::new(Vec::new()),
             items_gen: AtomicU64::new(0),
             text_focus: Mutex::new(None),
+            keyboard_awake: AtomicBool::new(false),
+            pad: OnceLock::new(),
         }
     }
 
@@ -112,6 +118,24 @@ impl Default for DashState {
         Self::new()
     }
 }
+
+/// `DragSurface(true)`, and whether the window came up.
+fn drag_surface(p: &Proxy) -> zbus::Result<(zbus::Message, bool)> {
+    let r = p.call_method("DragSurface", &(true,))?;
+    let up = r.body().deserialize::<bool>()?;
+    if !up {
+        log::warn!("[dbus] DragSurface: the drag window can't come up now");
+    }
+    Ok((r, up))
+}
+
+/// How often the drag window is asked for before a press, and the wait for the pointer each time.
+const GRAB_TRIES: usize = 5;
+const GRAB_WAIT: Duration = Duration::from_millis(60);
+/// evdev's left Shift.
+const SHIFT: u32 = 42;
+/// Time for windows to take notice of a new keyboard.
+const KEYBOARD_WAKES: Duration = Duration::from_millis(120);
 
 #[derive(Clone)]
 pub struct Bridge {
@@ -270,7 +294,8 @@ impl Bridge {
                 }
                 unit(result)
             }
-            "CloseWindow" | "FocusWindow" | "TypeText" => unit(p.call_method(method, &(s(0)?,))),
+            "TypeText" => unit(self.type_text(&p, &s(0)?)),
+            "CloseWindow" | "FocusWindow" => unit(p.call_method(method, &(s(0)?,))),
             "SetPin" => unit(p.call_method(method, &(s(0)?, s(1)?))),
             "SetDashboardScale" => {
                 let scale = n(0)?;
@@ -289,12 +314,59 @@ impl Bridge {
                 let code = n(0)?;
                 ensure!(code >= 1.0 && code <= 767.0 && code.fract() == 0.0, "KeyCode: bad key code {code}");
                 let pressed = a.get(1).and_then(|v| v.as_bool()).context("KeyCode: argument 1 must be a boolean")?;
-                unit(p.call_method(method, &(code as u32, pressed)))
+                if pressed {
+                    self.wake_keyboard(&p);
+                }
+                let r = p.call_method(method, &(code as u32, pressed));
+                // Without a window that takes keys, it went nowhere.
+                if pressed && r.is_ok() && self.state.layout.lock().unwrap()["focused_id"].is_string() {
+                    self.state.keyboard_awake.store(true, Ordering::Relaxed);
+                }
+                unit(r)
             }
             "ListItems" | "GetLayout" => p.call(method, &()),
             other => bail!("{other} is not available to modules"),
         };
         logged(&format!("{method}({args_json})"), r).with_context(|| format!("{method}"))
+    }
+
+    /// The bridge makes its keyboard for the first key. Without a real one plugged in, that is the
+    /// first that windows hear of any, and they miss what is pressed before they have looked: so
+    /// that is a Shift, which types nothing.
+    fn wake_keyboard(&self, p: &Proxy) {
+        if !self.state.keyboard_awake.load(Ordering::Relaxed) {
+            for pressed in [true, false] {
+                let _ = p.call_method("KeyCode", &(SHIFT, pressed));
+            }
+            std::thread::sleep(KEYBOARD_WAKES);
+        }
+    }
+
+    /// The press goes to what the compositor has under the pointer, which may still be the window
+    /// behind for a moment: so not before the drag window has felt the pointer.
+    fn press_drag_surface(&self, p: &Proxy) -> zbus::Result<zbus::Message> {
+        let pad = self.state.pad.get();
+        for _ in 0..GRAB_TRIES {
+            let before = pad.map(|p| p.felt());
+            let (r, up) = drag_surface(p)?;
+            if !up {
+                return Ok(r);
+            }
+            if pad.zip(before).is_none_or(|(pad, before)| pad.feels(before, GRAB_WAIT)) {
+                return p.call_method("PointerButton", &(1u32, true));
+            }
+            log::info!("[dbus] the drag window is not under the pointer yet");
+        }
+        Err(zbus::Error::Failure("the drag window did not get the pointer: no drag".into()))
+    }
+
+    fn type_text(&self, p: &Proxy, text: &str) -> zbus::Result<zbus::Message> {
+        self.wake_keyboard(p);
+        let r = p.call_method("TypeText", &(text,));
+        if r.is_ok() {
+            self.state.keyboard_awake.store(true, Ordering::Relaxed);
+        }
+        r
     }
 
     /// Subscribes to the extension's unicast signals. Call after `Hello`, before `OpenDashboard`.
@@ -497,7 +569,7 @@ impl Bridge {
     /// Starts the input worker. Returns the sender for pointer commands.
     pub fn spawn_input_worker(&self) -> mpsc::Sender<InputCmd> {
         let (tx, rx) = mpsc::channel::<InputCmd>();
-        let conn = self.conn.clone();
+        let (this, conn) = (self.clone(), self.conn.clone());
         std::thread::Builder::new()
             .name("bridge-input".into())
             .spawn(move || {
@@ -531,13 +603,14 @@ impl Bridge {
                                 }
                                 r
                             }
-                            InputCmd::Catch | InputCmd::Grab => p.call_method("DragSurface", &(true,)).and_then(|r| {
-                                let up = r.body().deserialize::<bool>()?;
-                                if !up {
-                                    log::warn!("[dbus] DragSurface: the drag window can't come up now");
+                            InputCmd::Catch => drag_surface(&p).map(|r| r.0),
+                            InputCmd::Grab => this.press_drag_surface(&p),
+                            InputCmd::Cancel => {
+                                if let Some(pad) = this.state.pad.get() {
+                                    pad.cancel();
                                 }
-                                if up && matches!(c, InputCmd::Grab) { p.call_method("PointerButton", &(1u32, true)) } else { Ok(r) }
-                            }),
+                                continue;
+                            }
                             InputCmd::Scroll(dx, dy) => p.call_method("PointerScroll", &(dx, dy)),
                             InputCmd::Focus(ref id) => {
                                 let r = p.call_method("FocusWindow", &(id.as_str(),));
@@ -549,7 +622,7 @@ impl Bridge {
                             InputCmd::Text(ref t) => {
                                 // After a FocusWindow: let the shell finish the focus change.
                                 std::thread::sleep(Duration::from_millis(80));
-                                p.call_method("TypeText", &(t.as_str(),))
+                                this.type_text(&p, t)
                             }
                             InputCmd::Enter => p.call_method("PressEnter", &()),
                         };
@@ -580,6 +653,8 @@ pub enum InputCmd {
     Catch,
     /// The same, and a press on it, which starts a drag from VR. No press if it did not come up.
     Grab,
+    /// Ends the drag from VR, if there is one: the release that follows drops nothing.
+    Cancel,
     /// `PointerScroll(d dx, d dy)`; positive dy = down, ~10 per wheel notch
     Scroll(f64, f64),
     /// `FocusWindow(s id)` (PLAN 4: clicking a tile focuses that window first)

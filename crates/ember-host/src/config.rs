@@ -37,6 +37,8 @@ ember-host [options]
   --no-web-covers        never load album covers from the web (this session)
   --no-system-buttons-ext
   --no-voice             do not load the speech model (B hold only logs)
+  --voice-unload SECS    the speech model is loaded when you dictate and freed after so long without (300);
+                         0 loads it at the start and keeps it
   --voice-model FILE  --voice-partial-model FILE|none  --voice-source NAME  --voice-cpu  --voice-lang CODE
   --fake-voice           scripted recogniser (no microphone, no model); `emberctl voice ...` drives it
   --no-agent             no in-VR agent this session (voice dictation only); else settings.toml decides
@@ -99,6 +101,7 @@ pub struct Args {
     pub voice_partial_model: Option<Option<PathBuf>>,
     pub voice_source: Option<String>,
     pub voice_cpu: bool,
+    pub voice_unload: Option<u64>,
     pub voice_lang: Option<String>,
     pub agent: bool,
     pub fake_agent: bool,
@@ -139,6 +142,7 @@ pub fn grants_for(name: &str) -> Vec<Capability> {
             Capability::Settings,
             Capability::Other("audio".into()),
             Capability::Other("games".into()),
+            Capability::Other("gizmos".into()),
             Capability::Other("anchor".into()),
             Capability::Other("system".into()),
             Capability::Other("apps".into()),
@@ -191,6 +195,7 @@ pub fn parse() -> Result<Args> {
         voice_partial_model: None,
         voice_source: None,
         voice_cpu: false,
+        voice_unload: None,
         voice_lang: None,
         agent: true,
         fake_agent: false,
@@ -272,6 +277,7 @@ pub fn parse() -> Result<Args> {
             }
             "--voice-source" => a.voice_source = Some(val("NAME")?),
             "--voice-cpu" => a.voice_cpu = true,
+            "--voice-unload" => a.voice_unload = Some(val("SECS")?.parse()?),
             "--voice-lang" => a.voice_lang = Some(val("CODE")?),
             "--fake-voice" => a.fake_voice = true,
             "--no-agent" => {

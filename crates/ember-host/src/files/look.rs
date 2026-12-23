@@ -1,13 +1,26 @@
 //! The look of a file object ("Strata"): three floating sheets of glass. The back one has the
 //! colour of the file's kind, the middle one its picture or icon and, on a short stem below, the
-//! nodes to drag from (copy, move), the front one is clear and says what it is.
+//! nodes to drag from (copy, move), the front one is clear and says what it is. On its right edge
+//! is the three-dot button that opens the menu. Something without a place of the user's on the disk
+//! glows all round: yellow with a clock is a temporary file, red with a question mark is only in
+//! memory.
 
-use ember_proto::display::{Border, DisplayList, Fill, Image, Primitive, Radii, Rect, Rgba, Shadow, Stop};
+mod folder;
+mod gizmo;
+mod menu;
+
+use std::collections::HashMap;
+
+use ember_proto::display::{Border, DisplayList, Fill, GlyphRun, Image, Primitive, Radii, Rect, Rgba, Shadow, Stop};
 use ember_ui::text::TextLayout;
 use ember_ui::{Fonts, TextStyle};
 use glam::Vec2;
 
-use super::object::{EM, NODE_DROP_EM, NODE_RADIUS_EM, NODE_SIDE_EM};
+use super::name::TextBox;
+use super::object::{Body, DOTS_RADIUS_EM, EM, NODE_DROP_EM, NODE_RADIUS_EM, NODE_SIDE_EM, State};
+pub use folder::Page;
+pub use gizmo::Face;
+pub use menu::Side;
 
 /// Panel px per em.
 const PX: f32 = 10.0;
@@ -21,17 +34,21 @@ const RADIUS: f32 = 1.4;
 const AREA: f32 = 228.0;
 const SHAPES: [f32; 2] = [0.55, 1.9];
 const PLAIN: Vec2 = Vec2::new(15.0, 17.0);
-/// An open folder: files per page, and the size of each one's tile, em.
-const COLUMNS: usize = 6;
-const ROWS: usize = 4;
-pub const PAGE: usize = COLUMNS * ROWS;
-const TILE: Vec2 = Vec2::new(9.6, 9.4);
-const FRAME: f32 = 1.4;
+/// Room beside the front sheet for the three-dot button, em.
+const FRONT_MARGIN: f32 = 1.8;
+/// Texts that were laid out are kept, up to this many: the names in a folder that is scrolled.
+const TEXTS: usize = 600;
 /// Longer side of the full picture, em (0.5 m).
 const EXPANDED: f32 = 59.0;
 
 const AMBER: Rgba = Rgba::new(255, 184, 107, 255);
 const RED: Rgba = Rgba::new(255, 92, 84, 255);
+const CYAN: Rgba = Rgba::new(84, 226, 255, 255);
+/// Yellower than the amber of the copy node and the laser; and deeper than the red of the move node.
+const YELLOW: Rgba = Rgba::new(255, 238, 40, 255);
+const CRIMSON: Rgba = Rgba::new(255, 38, 60, 255);
+/// A text gizmo, em.
+const SHEET: Vec2 = Vec2::new(26.0, 21.0);
 const DARK: Rgba = Rgba::new(8, 10, 15, 255);
 const WHITE: Rgba = Rgba::new(255, 255, 255, 255);
 const PALE: Rgba = Rgba::new(206, 214, 224, 255);
@@ -74,6 +91,16 @@ impl Kind {
         }
     }
 
+    /// A picture may be found for it.
+    pub fn has_picture(self) -> bool {
+        matches!(self, Kind::Image | Kind::Video | Kind::Document)
+    }
+
+    /// As in "image files".
+    pub fn name(self) -> &'static str {
+        &self.icon()[5..]
+    }
+
     fn icon(self) -> &'static str {
         match self {
             Kind::Document => "file:document",
@@ -98,50 +125,59 @@ pub fn icon_svg(id: &str) -> Option<String> {
         "code" => "M8.500 7L3.500 12l5 5M15.500 7l5 5-5 5M13.500 5l-3 14",
         "copy" => "M8.500 8.500h12v12h-12zM15.500 8.500v-5h-12v12h5",
         "move" => "M3 12h17M13.500 5.500L20 12l-6.500 6.500",
-        "folder" => "M3.500 6h6l2 2.500h9V19h-17z",
+        "folder" | "folder-small" => "M3.500 6h6l2 2.500h9V19h-17z",
+        "open" => "M10 5H5v14h14v-5M13.500 4.500h6v6M19 5l-8.500 8.500",
+        "away" => "M6 6l12 12M18 6L6 18",
+        "trash" => "M4 6.500h16M9 6.500V4h6v2.500M6.500 6.500l1 13.500h9l1-13.500M10.200 10.500v5.500M13.800 10.500v5.500",
+        "more" => "M9 5l7 7-7 7",
+        "gizmos" => "M12 3l8 4.500v9L12 21l-8-4.500v-9zM4 7.500l8 4.500 8-4.500M12 12v9",
+        "into" => "M3 12h13M11 6.500L16.500 12 11 17.500M20.500 4.500v15",
+        "out" => "M12 3v13M6.500 11L12 16.500 17.500 11M4.500 20.500h15",
+        "clock" => "M20.500 12a8.500 8.500 0 11-17 0 8.500 8.500 0 0117 0zM12 7v5.500l3.500 2",
+        "no" => "M20.500 12a8.500 8.500 0 11-17 0 8.500 8.500 0 0117 0zM6 6l12 12",
+        "rename" => "M4 20h16M5 15.500V12L14.500 3.500l3.500 3.500L8.500 15.500z",
         _ => return None,
     };
-    // Those of the nodes are shown small.
-    let width = if matches!(id, "file:copy" | "file:move") { 2.0 } else { 1.3 };
+    // Those of the nodes and the menu are shown small.
+    let width = if matches!(id, "file:copy" | "file:move" | "file:folder-small" | "file:open" | "file:away" | "file:trash" | "file:more" | "file:rename" | "file:no" | "file:into" | "file:gizmos" | "file:out" | "file:clock") { 2.0 } else { 1.3 };
     Some(format!(
         "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='{path}' fill='none' stroke='#fff' stroke-width='{width}' stroke-linecap='round' stroke-linejoin='round'/></svg>"
     ))
 }
 
-/// The page of an open folder that is shown.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Page {
-    /// Name, kind and picture.
-    pub tiles: Vec<(String, Kind, Option<String>)>,
-    /// A press would take this one out.
-    pub lit: Option<usize>,
+/// How a node looks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Glow {
+    /// A wire is out that doesn't fit.
+    Dim,
+    Idle,
+    Lit,
 }
 
-impl Page {
-    fn columns(&self) -> usize {
-        self.tiles.len().clamp(3, COLUMNS)
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dots {
+    Idle,
+    /// A press would open the menu.
+    Lit,
+    /// The menu is open.
+    Open,
+}
 
-    fn sheet(&self) -> Vec2 {
-        let rows = self.tiles.len().div_ceil(self.columns()).max(1);
-        Vec2::new(self.columns() as f32, rows as f32) * TILE + Vec2::splat(2.0 * FRAME)
-    }
+/// It has no place on the disk that the user chose.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mark {
+    /// A file of Ember's own, which may be deleted later.
+    Temporary,
+    /// Only in memory.
+    Transient,
+}
 
-    /// The tile at a point of the sheet, given from its centre in m, y up.
-    pub fn tile_at(&self, at: Vec2) -> Option<usize> {
-        let p = (Vec2::new(at.x, -at.y) / EM + self.sheet() * 0.5 - Vec2::splat(FRAME)) / TILE;
-        let (x, y) = (p.x.floor(), p.y.floor());
-        if x < 0.0 || y < 0.0 || x as usize >= self.columns() {
-            return None;
+impl Mark {
+    fn color(self) -> Rgba {
+        match self {
+            Mark::Temporary => YELLOW,
+            Mark::Transient => CRIMSON,
         }
-        Some(y as usize * self.columns() + x as usize).filter(|i| *i < self.tiles.len())
-    }
-
-    /// Centre of a tile, like the point of [`Self::tile_at`].
-    pub fn center(&self, tile: usize) -> Vec2 {
-        let cell = Vec2::new((tile % self.columns()) as f32 + 0.5, (tile / self.columns()) as f32 + 0.5);
-        let p = cell * TILE + Vec2::splat(FRAME) - self.sheet() * 0.5;
-        Vec2::new(p.x, -p.y) * EM
     }
 }
 
@@ -160,9 +196,18 @@ pub struct View {
     /// A grip would take it.
     pub lit: bool,
     /// A press would drag from this node, or does: copy, move.
-    pub node_lit: [bool; 2],
+    pub node_lit: [Glow; 2],
     /// The nodes: not while the object is only passing through.
     pub node: bool,
+    /// The three-dot button, if it is there.
+    pub dots: Option<Dots>,
+    pub mark: Option<Mark>,
+    /// Letting go joins it with something close by.
+    pub joins: bool,
+    /// The text on it, and whether it takes keys.
+    pub text: Option<(TextBox, bool)>,
+    /// It is a gizmo.
+    pub face: Option<Face>,
 }
 
 impl View {
@@ -170,6 +215,12 @@ impl View {
     pub fn sheet(&self) -> Vec2 {
         if let Some(p) = &self.page {
             return p.sheet();
+        }
+        if let Some(f) = &self.face {
+            return f.sheet();
+        }
+        if self.text.is_some() {
+            return SHEET;
         }
         let Some((_, (w, h))) = &self.picture else { return PLAIN };
         let shape = *w as f32 / (*h).max(1) as f32;
@@ -189,8 +240,13 @@ pub fn width_m(list: &DisplayList) -> f32 {
     list.size[0] / PX * EM
 }
 
+/// Text, size, weight and room.
+type TextKey = (String, u32, u16, u32);
+
 pub struct Look {
     fonts: Fonts,
+    /// Laid out at the origin, with their width.
+    texts: HashMap<TextKey, (Vec<GlyphRun>, f32)>,
 }
 
 fn vertical(stops: &[(f32, Rgba)]) -> Fill {
@@ -207,7 +263,7 @@ fn disc(x: f32, y: f32, r: f32, fill: Rgba, border: Option<Border>, shadow: Opti
 
 impl Look {
     pub fn new() -> Self {
-        Self { fonts: Fonts::embedded() }
+        Self { fonts: Fonts::embedded(), texts: HashMap::new() }
     }
 
     /// Back, middle and front sheet, each centred on the object's axis.
@@ -216,8 +272,14 @@ impl Look {
         let sheet = Rect::new(0.0, 0.0, size.x, size.y);
         let tone = v.kind.color();
         let mut back = DisplayList::new([size.x, size.y], 2.0);
-        let mut front = back.clone();
-        if v.expanded {
+        let side = FRONT_MARGIN * PX;
+        let mut front = DisplayList::new([size.x + 2.0 * side, size.y], 2.0);
+        let clear = Rect::new(side, 0.0, size.x, size.y);
+        let m = MARGIN * PX;
+        let mut middle = DisplayList::new([size.x + 2.0 * m.x, size.y + 2.0 * m.y], 2.0);
+        if let Some(page) = &v.page {
+            self.folder(page, v.lit, [&mut back.prims, &mut middle.prims, &mut front.prims], [[0.0, 0.0], [m.x, m.y], [side, 0.0]]);
+        } else if v.expanded {
             // Only a thin edge around the picture.
             back.prims.push(plate(sheet, Fill::Solid(tone.with_alpha(0.25)), 1.0, tone.with_alpha(0.5)));
         } else {
@@ -225,16 +287,49 @@ impl Look {
             back.prims.push(plate(sheet, fill, 1.2, tone.with_alpha(0.9)));
         }
 
-        let m = MARGIN * PX;
-        let mut middle = DisplayList::new([size.x + 2.0 * m.x, size.y + 2.0 * m.y], 2.0);
-        self.middle(v, Rect::new(m.x, m.y, size.x, size.y), &mut middle.prims);
+        let inner = Rect::new(m.x, m.y, size.x, size.y);
+        if let Some(color) = if v.joins { Some(CYAN) } else { v.mark.map(Mark::color) } {
+            // The glow goes out from the edge; the sheet itself is drawn over its inside.
+            for (out, alpha) in [(7.0, 0.16), (4.5, 0.26), (2.2, 0.5)] {
+                let r = Rect::new(inner.x - out, inner.y - out, inner.w + 2.0 * out, inner.h + 2.0 * out);
+                middle.prims.push(Primitive::Rect { rect: r, radii: Radii::all(RADIUS * PX + out), fill: Fill::None, border: Some(Border { width: 3.0, color: color.with_alpha(alpha) }), shadow: None });
+            }
+            middle.prims.push(plate(inner, Fill::None, 2.4, color));
+        }
+        self.middle(v, inner, &mut middle.prims);
 
-        let edge = if v.lit { AMBER } else { Rgba::new(230, 238, 250, 120) };
-        front.prims.push(plate(sheet, if v.expanded { Fill::None } else { vertical(&[(0.0, WHITE.with_alpha(0.1)), (0.3, WHITE.with_alpha(0.01)), (1.0, DARK.with_alpha(0.2))]) }, if v.lit { 1.8 } else { 1.0 }, edge));
-        if !v.expanded {
+        let edge = if v.joins { CYAN } else if v.lit { AMBER } else if let Some(mark) = v.mark { mark.color() } else { Rgba::new(230, 238, 250, 120) };
+        if v.page.is_none() {
+            front.prims.push(plate(clear, if v.expanded { Fill::None } else { vertical(&[(0.0, WHITE.with_alpha(0.1)), (0.3, WHITE.with_alpha(0.01)), (1.0, DARK.with_alpha(0.2))]) }, if v.lit || v.joins || v.mark.is_some() { 1.8 } else { 1.0 }, edge));
+        }
+        if !v.expanded && v.face.is_none() {
             // Light catches the upper edge.
-            front.prims.push(Primitive::Line { from: [RADIUS * PX, 0.8], to: [size.x - RADIUS * PX, 0.8], width: 1.2, color: if v.lit { AMBER } else { WHITE.with_alpha(0.9) } });
-            self.caption(v, Rect::new(10.0, size.y - 32.0, size.x - 18.0, 25.0), &mut front.prims);
+            front.prims.push(Primitive::Line { from: [side + RADIUS * PX, 0.8], to: [side + size.x - RADIUS * PX, 0.8], width: 1.2, color: if v.lit { AMBER } else { WHITE.with_alpha(0.9) } });
+            // The button is beside the end of it.
+            let end = if v.dots.is_some() { 24.0 } else { 18.0 };
+            self.caption(v, Rect::new(side + 10.0, size.y - 32.0, size.x - end, 25.0), &mut front.prims);
+        }
+        if let Some(mark) = v.mark {
+            // On the upper left corner, and not in red or yellow alone.
+            let (x, y, color) = (side + 15.0, 15.0, mark.color());
+            front.prims.push(disc(x, y, 10.5, DARK.with_alpha(0.92), Some(Border { width: 1.6, color }), None));
+            match mark {
+                Mark::Temporary => front.prims.push(Primitive::Image(Image { id: "file:clock".into(), rect: Rect::new(x - 8.0, y - 8.0, 16.0, 16.0), tint: Some(color) })),
+                Mark::Transient => self.centered("?", 14.5, 700, WHITE, x - 10.0, y - 9.5, 20.0, &mut front.prims),
+            }
+        }
+        if let Some(dots) = v.dots {
+            let at = Body::new(Default::default(), Default::default(), v.half_m(), State::Resting).dots_at().truncate() / EM * PX;
+            let (x, y, r) = (side + size.x * 0.5 + at.x, size.y * 0.5 - at.y, DOTS_RADIUS_EM * PX);
+            let (fill, edge, ink) = match dots {
+                Dots::Idle => (DARK.with_alpha(0.86), Rgba::new(230, 238, 250, 190), WHITE),
+                Dots::Lit => (Rgba::new(58, 46, 32, 255), AMBER, AMBER),
+                Dots::Open => (AMBER, AMBER, DARK),
+            };
+            front.prims.push(disc(x, y, r, fill, Some(Border { width: 1.3, color: edge }), None));
+            for dy in [-5.0, 0.0, 5.0] {
+                front.prims.push(disc(x, y + dy, 1.5, ink, None, None));
+            }
         }
         for list in [&mut back, &mut middle, &mut front] {
             list.font_table_hash = Some(self.fonts.table_info().hash);
@@ -246,8 +341,14 @@ impl Look {
         let tone = v.kind.color();
         let radii = Radii::all(RADIUS * PX);
         let (cx, cy) = (sheet.x + sheet.w * 0.5, sheet.y + sheet.h * 0.5);
-        if let Some(page) = &v.page {
-            self.page(page, sheet, tone, out);
+        if v.page.is_some() {
+            // Drawn already.
+        } else if let Some(f) = &v.face {
+            self.face(f, Vec2::new(sheet.x, sheet.y), out);
+            return;
+        } else if let Some((text, open)) = &v.text {
+            out.push(plate(sheet, vertical(&[(0.0, Rgba::new(26, 31, 41, 240)), (1.0, Rgba::new(14, 17, 24, 246))]), if *open { 1.8 } else { 0.8 }, if *open { AMBER } else { tone.with_alpha(0.45) }));
+            self.sheet_of_text(text, *open, sheet, out);
         } else if let Some((id, (w, h))) = &v.picture {
             let shape = *w as f32 / (*h).max(1) as f32;
             // It covers the sheet; what sticks out is cut off. The renderer fits images into the
@@ -271,7 +372,7 @@ impl Look {
             out.push(plate(sheet, vertical(&[(0.0, Rgba::new(16, 20, 28, 90)), (1.0, Rgba::new(16, 20, 28, 190))]), 0.8, tone.with_alpha(0.45)));
             out.push(Primitive::Image(Image { id: v.kind.icon().into(), rect: Rect::new(cx - 34.0, cy - 50.0, 68.0, 68.0), tint: Some(tone) }));
         }
-        if v.expanded {
+        if v.expanded && v.page.is_none() {
             let mut line = Rect::new(sheet.x + 4.0, sheet.bottom() + 5.0, sheet.w * 0.5 - NODE_SIDE_EM * PX - 16.0, 25.0);
             line.w = line.w.max(40.0);
             self.caption(v, line, out);
@@ -279,45 +380,17 @@ impl Look {
         if v.node {
             let y = sheet.bottom() + NODE_DROP_EM * PX;
             let r = NODE_RADIUS_EM * PX;
-            for (side, color, icon, lit) in [(-1.0, AMBER, "file:copy", v.node_lit[0]), (1.0, RED, "file:move", v.node_lit[1])] {
+            for (side, color, icon, glow) in [(-1.0, AMBER, "file:copy", v.node_lit[0]), (1.0, RED, "file:move", v.node_lit[1])] {
+                let lit = glow == Glow::Lit;
+                let (color, pale) = if glow == Glow::Dim { (color.with_alpha(0.3), PALE.with_alpha(0.3)) } else { (color, PALE) };
                 let x = cx + side * NODE_SIDE_EM * PX;
                 out.push(Primitive::Line { from: [x, sheet.bottom()], to: [x, y - r], width: 1.4, color: Rgba::new(223, 230, 240, 170) });
-                let glow = Shadow { offset: [0.0, 0.0], blur: if lit { 8.0 } else { 4.0 }, spread: 1.0, color: color.with_alpha(if lit { 0.8 } else { 0.4 }) };
+                let glow = Shadow { offset: [0.0, 0.0], blur: if lit { 8.0 } else { 4.0 }, spread: 1.0, color: color.with_alpha(match glow { Glow::Lit => 0.8, Glow::Idle => 0.4, Glow::Dim => 0.0 }) };
                 out.push(disc(x, y, if lit { r * 1.25 } else { r }, if lit { color } else { DARK }, Some(Border { width: 2.2, color }), Some(glow)));
                 let (half, at) = (NODE_ICON * PX * 0.5, y + NODE_ICON_DROP * PX);
                 // Dark behind it, as it may hang in front of a white window.
                 out.push(disc(x, at, half * 1.4, DARK.with_alpha(0.7), None, None));
-                out.push(Primitive::Image(Image { id: icon.into(), rect: Rect::new(x - half, at - half, 2.0 * half, 2.0 * half), tint: Some(if lit { color } else { PALE }) }));
-            }
-        }
-    }
-
-    /// An open folder: its files in a frame.
-    fn page(&mut self, page: &Page, sheet: Rect, tone: Rgba, out: &mut Vec<Primitive>) {
-        out.push(plate(sheet, Fill::Solid(Rgba::new(16, 20, 28, 215)), 1.2, tone.with_alpha(0.7)));
-        if page.tiles.is_empty() {
-            self.text("Empty", 12.0, 500, PALE, sheet.x + sheet.w * 0.5 - 17.0, sheet.y + sheet.h * 0.5 - 8.0, 60.0, out);
-        }
-        let tile = TILE * PX;
-        for (i, (name, kind, picture)) in page.tiles.iter().enumerate() {
-            let c = page.center(i) / EM * PX;
-            let (cx, cy) = (sheet.x + sheet.w * 0.5 + c.x, sheet.y + sheet.h * 0.5 - c.y);
-            if page.lit == Some(i) {
-                out.push(plate(Rect::new(cx - tile.x * 0.5 + 2.0, cy - tile.y * 0.5 + 2.0, tile.x - 4.0, tile.y - 4.0), Fill::Solid(AMBER.with_alpha(0.16)), 1.4, AMBER));
-            }
-            let (id, half, tint) = match picture {
-                Some(id) => (id.clone(), 30.0, None),
-                None => (kind.icon().to_owned(), 22.0, Some(kind.color())),
-            };
-            out.push(Primitive::Image(Image { id, rect: Rect::new(cx - half, cy - 9.0 - half, 2.0 * half, 2.0 * half), tint }));
-            let room = tile.x - 12.0;
-            let at = out.len();
-            let used = self.text(name, 11.5, 500, WHITE, cx - room * 0.5, cy + 25.0, room, out);
-            // Centred under the picture.
-            for p in &mut out[at..] {
-                if let Primitive::Text(run) = p {
-                    run.origin[0] += (room - used) * 0.5;
-                }
+                out.push(Primitive::Image(Image { id: icon.into(), rect: Rect::new(x - half, at - half, 2.0 * half, 2.0 * half), tint: Some(if lit { color } else { pale }) }));
             }
         }
     }
@@ -335,27 +408,50 @@ impl Look {
     /// One line, cut off with an ellipsis; its width.
     #[allow(clippy::too_many_arguments)]
     fn text(&mut self, text: &str, size: f32, weight: u16, color: Rgba, x: f32, y: f32, room: f32, out: &mut Vec<Primitive>) -> f32 {
-        // A file name may hold anything, a line break too.
-        let clean: Vec<char> = text.chars().map(|c| if c.is_control() { ' ' } else { c }).take(200).collect();
-        if clean.is_empty() {
-            return 0.0;
+        let (runs, width) = self.lay_out(text, size, weight, room);
+        out.extend(runs.iter().map(|run| Primitive::Text(GlyphRun { origin: [run.origin[0] + x, run.origin[1] + y], color, ..run.clone() })));
+        *width
+    }
+
+    fn width(&mut self, text: &str, size: f32, weight: u16) -> f32 {
+        self.lay_out(text, size, weight, 1e4).1
+    }
+
+    /// In the middle of the room.
+    #[allow(clippy::too_many_arguments)]
+    fn centered(&mut self, text: &str, size: f32, weight: u16, color: Rgba, x: f32, y: f32, room: f32, out: &mut Vec<Primitive>) {
+        let used = self.lay_out(text, size, weight, room).1;
+        self.text(text, size, weight, color, x + (room - used) * 0.5, y, room, out);
+    }
+
+    fn lay_out(&mut self, text: &str, size: f32, weight: u16, room: f32) -> &(Vec<GlyphRun>, f32) {
+        let key = (text.to_owned(), size.to_bits(), weight, room.to_bits());
+        if self.texts.len() >= TEXTS && !self.texts.contains_key(&key) {
+            self.texts.clear();
         }
-        let style = TextStyle { family: None, size, weight, color, tabular: false, line_height: 1.3 };
-        let mut layout = TextLayout::new(&mut self.fonts);
-        let mut fits = |fonts: &mut Fonts, n: usize| {
-            let s: String = if n == clean.len() { clean.iter().collect() } else { clean[..n].iter().collect::<String>().trim_end().to_owned() + "…" };
-            layout.layout(fonts, &s, &style, None)[0] <= room
-        };
-        let (mut low, mut high) = (0, clean.len());
-        if !fits(&mut self.fonts, high) {
-            while low + 1 < high {
-                let mid = (low + high) / 2;
-                if fits(&mut self.fonts, mid) { low = mid } else { high = mid }
+        let fonts = &mut self.fonts;
+        self.texts.entry(key).or_insert_with(|| {
+            // A file name may hold anything, a line break too.
+            let clean: Vec<char> = text.chars().map(|c| if c.is_control() { ' ' } else { c }).take(200).collect();
+            if clean.is_empty() {
+                return (Vec::new(), 0.0);
             }
-            fits(&mut self.fonts, low);
-        }
-        out.extend(layout.glyph_runs(&self.fonts, x, y, room, 0.0, &style).into_iter().map(Primitive::Text));
-        layout.size[0]
+            let style = TextStyle { family: None, size, weight, color: WHITE, tabular: false, line_height: 1.3 };
+            let mut layout = TextLayout::new(fonts);
+            let mut fits = |fonts: &mut Fonts, n: usize| {
+                let s: String = if n == clean.len() { clean.iter().collect() } else { clean[..n].iter().collect::<String>().trim_end().to_owned() + "…" };
+                layout.layout(fonts, &s, &style, None)[0] <= room
+            };
+            let (mut low, mut high) = (0, clean.len());
+            if !fits(fonts, high) {
+                while low + 1 < high {
+                    let mid = (low + high) / 2;
+                    if fits(fonts, mid) { low = mid } else { high = mid }
+                }
+                fits(fonts, low);
+            }
+            (layout.glyph_runs(fonts, 0.0, 0.0, room, 0.0, &style), layout.size[0])
+        })
     }
 }
 
@@ -373,8 +469,13 @@ mod tests {
             page: None,
             expanded,
             lit: false,
-            node_lit: [false; 2],
+            node_lit: [Glow::Idle, Glow::Dim],
             node: true,
+            dots: Some(Dots::Idle),
+            mark: Some(Mark::Temporary),
+            joins: false,
+            text: None,
+            face: None,
         }
     }
 
@@ -408,17 +509,14 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_page_finds_its_tiles() {
-        for n in [0, 1, 4, 13, PAGE] {
-            let page = Page { tiles: vec![("a rather long file name.txt".into(), Kind::Document, None); n], lit: None };
-            for i in 0..n {
-                assert_eq!(page.tile_at(page.center(i)), Some(i));
+    fn an_open_folder_is_three_valid_panels() {
+        for n in [0, 1, 4, 13, 400] {
+            let v = View { page: Some(folder::sample(n)), kind: Kind::Folder, expanded: true, ..view(None, true) };
+            let sheets = Look::new().sheets(&v);
+            for list in &sheets {
+                crate::panels::module_panels::validate(list, Fonts::embedded().table_info().hash).unwrap();
             }
-            assert_eq!(page.tile_at(page.sheet() * EM * 0.499), None, "the frame");
-            let v = View { page: Some(page), kind: Kind::Folder, expanded: true, ..view(None, true) };
-            for list in Look::new().sheets(&v) {
-                crate::panels::module_panels::validate(&list, Fonts::embedded().table_info().hash).unwrap();
-            }
+            assert!(sheets[1].size[0] > sheets[0].size[0] && sheets[2].size[0] > sheets[0].size[0], "room for the nodes and the button");
         }
     }
 
@@ -427,6 +525,8 @@ mod tests {
         for k in [Kind::Document, Kind::Image, Kind::Video, Kind::Audio, Kind::Archive, Kind::Code, Kind::Folder] {
             assert!(icon_svg(k.icon()).is_some(), "{k:?}");
         }
-        assert!(icon_svg("file:copy").is_some() && icon_svg("file:move").is_some());
+        for id in ["copy", "move", "open", "folder-small", "away", "trash", "more", "rename", "no"] {
+            assert!(icon_svg(&format!("file:{id}")).is_some(), "{id}");
+        }
     }
 }

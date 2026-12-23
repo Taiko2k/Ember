@@ -4,7 +4,8 @@ use ember_voice::*;
 
 fn main() -> anyhow::Result<()> {
     env_logger::init();
-    let mut cfg = VoiceConfig::default();
+    // Ready before the recording, to measure only that.
+    let mut cfg = VoiceConfig { unload_after: None, ..VoiceConfig::default() };
     let (mut secs, mut wav, mut repeat, mut cancel) = (None::<f32>, None::<String>, 1, false);
     let mut cancel_inflight = false;
     let mut a = std::env::args().skip(1);

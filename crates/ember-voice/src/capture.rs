@@ -44,6 +44,12 @@ impl Capture {
         Ok(Self { quit: quit_tx, thread, buf })
     }
 
+    /// A recording that is already there.
+    #[cfg(test)]
+    pub fn of(samples: Vec<f32>) -> Self {
+        Self { quit: pw::channel::channel().0, thread: std::thread::spawn(|| {}), buf: Arc::new(Mutex::new(samples)) }
+    }
+
     /// Copy of the samples captured so far.
     pub fn snapshot(&self) -> Vec<f32> {
         self.buf.lock().unwrap().clone()

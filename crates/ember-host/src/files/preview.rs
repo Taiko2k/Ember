@@ -2,8 +2,9 @@
 //! desktop's thumbnail cache or are decoded here (PNG and JPEG), on a thread of their own. They
 //! stay in memory; names and paths are never logged.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 
 use super::look::Kind;
 use crate::media::cover;
@@ -11,13 +12,14 @@ use crate::media::cover;
 /// Longest side of the picture on an object, and of the full picture, px.
 const SMALL: usize = 384;
 const FULL: usize = 960;
-const ENTRY: usize = 128;
+const ENTRY: usize = 192;
+/// So many files of a folder are listed.
 const MAX_ENTRIES: usize = 5000;
 /// Largest picture file that is read, and its longest side.
 const MAX_BYTES: u64 = 64 << 20;
 const MAX_SIDE: usize = 10_000;
 
-/// What is known at once.
+/// What an object says about its files.
 #[derive(Clone, Debug, PartialEq)]
 pub struct About {
     pub kind: Kind,
@@ -43,12 +45,26 @@ fn human(bytes: u64) -> String {
     if unit == "bytes" || v >= 100.0 { format!("{v:.0} {unit}") } else { format!("{v:.1} {unit}") }
 }
 
+/// What the names tell. `was`: what is known about them already, as from another name.
+pub fn at_first(files: &[PathBuf], was: Option<&About>) -> About {
+    let folder = files.len() == 1 && was.is_some_and(|w| w.kind == Kind::Folder);
+    let mut about = tell(files, folder, None);
+    if let Some(w) = was.filter(|_| files.len() == 1) {
+        about.size = w.size.clone();
+    }
+    about
+}
+
+/// Looks at the disk, which may take its time: not for a frame loop.
 pub fn about(files: &[PathBuf]) -> About {
+    let meta = files.first().and_then(|f| std::fs::metadata(f).ok());
+    tell(files, meta.as_ref().is_some_and(|m| m.is_dir()), meta.filter(|m| m.is_file()).map(|m| m.len()))
+}
+
+fn tell(files: &[PathBuf], folder: bool, bytes: Option<u64>) -> About {
     let Some(first) = files.first() else { return About { kind: Kind::Document, label: "File".into(), name: String::new(), size: String::new() } };
     let name = first.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "/".into());
-    let meta = std::fs::metadata(first).ok();
     let ext = extension(first);
-    let folder = meta.as_ref().is_some_and(|m| m.is_dir());
     let kind = if folder { Kind::Folder } else { Kind::of(&ext) };
     if files.len() > 1 {
         return About { kind, label: format!("{} files", files.len()), name, size: format!("and {} more", files.len() - 1) };
@@ -58,7 +74,7 @@ pub fn about(files: &[PathBuf]) -> About {
         e if (1..=5).contains(&e.chars().count()) => e,
         _ => "File".into(),
     };
-    About { kind, label, name, size: meta.filter(|m| m.is_file()).map(|m| human(m.len())).unwrap_or_default() }
+    About { kind, label, name, size: bytes.map(human).unwrap_or_default() }
 }
 
 /// What to read for an object.
@@ -74,7 +90,18 @@ pub enum What {
 
 pub enum Found {
     Picture { png: Vec<u8>, size: (u32, u32) },
-    List(Vec<Entry>),
+    /// No picture can be made of it.
+    Nothing,
+    List(Listing),
+}
+
+/// What is in a folder.
+#[derive(Debug, PartialEq)]
+pub struct Listing {
+    pub entries: Vec<Entry>,
+    /// Also those beyond [`MAX_ENTRIES`].
+    pub total: usize,
+    pub readable: bool,
 }
 
 /// A file in a folder.
@@ -86,54 +113,87 @@ pub struct Entry {
 }
 
 /// The files and folders in a folder, without hidden ones: folders first, then by name.
-fn list(folder: &Path) -> Vec<Entry> {
-    let mut all: Vec<Entry> = std::fs::read_dir(folder)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| {
-            let (path, name) = (e.path(), e.file_name().to_string_lossy().into_owned());
+fn list(folder: &Path, most: usize) -> Listing {
+    let Ok(dir) = std::fs::read_dir(folder) else { return Listing { entries: Vec::new(), total: 0, readable: false } };
+    let mut names = dir.flatten().map(|e| (e.path(), e.file_name().to_string_lossy().into_owned())).filter(|e| !e.1.starts_with('.'));
+    let mut entries: Vec<Entry> = names
+        .by_ref()
+        .take(most)
+        .map(|(path, name)| {
             let kind = if path.is_dir() { Kind::Folder } else { Kind::of(&extension(&path)) };
-            (!name.starts_with('.')).then_some(Entry { path, name, kind })
+            Entry { path, name, kind }
         })
-        .take(MAX_ENTRIES)
         .collect();
-    all.sort_by_cached_key(|e| (e.kind != Kind::Folder, e.name.to_lowercase()));
-    all
+    let total = entries.len() + names.count();
+    entries.sort_by_cached_key(|e| (e.kind != Kind::Folder, e.name.to_lowercase()));
+    Listing { entries, total, readable: true }
 }
+
+type Jobs = (Mutex<Option<VecDeque<(u32, PathBuf, What)>>>, Condvar);
 
 /// The thread that reads pictures.
 pub struct Loader {
-    tx: mpsc::Sender<(u32, PathBuf, What)>,
-    rx: mpsc::Receiver<(u32, What, Found)>,
+    /// `None` ends the thread.
+    jobs: Arc<Jobs>,
+    rx: mpsc::Receiver<(u32, PathBuf, What, Found)>,
 }
 
 impl Loader {
     pub fn spawn() -> Self {
-        let (tx, jobs) = mpsc::channel::<(u32, PathBuf, What)>();
+        let jobs: Arc<Jobs> = Arc::new((Mutex::new(Some(VecDeque::new())), Condvar::new()));
         let (done, rx) = mpsc::channel();
+        let queue = jobs.clone();
         let _ = std::thread::Builder::new().name("file-previews".into()).spawn(move || {
-            for (object, path, what) in jobs {
-                let found = match what {
-                    What::List => Some(Found::List(list(&path))),
-                    _ => load(&path, what).map(|(png, size)| Found::Picture { png, size }),
+            loop {
+                let (object, path, what) = {
+                    let mut q = queue.0.lock().unwrap();
+                    loop {
+                        match q.as_mut().map(VecDeque::pop_front) {
+                            None => return,
+                            Some(Some(job)) => break job,
+                            Some(None) => q = queue.1.wait(q).unwrap(),
+                        }
+                    }
                 };
-                if let Some(found) = found
-                    && done.send((object, what, found)).is_err()
-                {
-                    break;
+                let found = match what {
+                    What::List => Found::List(list(&path, MAX_ENTRIES)),
+                    _ => load(&path, what).map_or(Found::Nothing, |(png, size)| Found::Picture { png, size }),
+                };
+                if done.send((object, path, what, found)).is_err() {
+                    return;
                 }
             }
         });
-        Self { tx, rx }
+        Self { jobs, rx }
     }
 
+    /// Before the pictures of files in folders.
     pub fn ask(&self, object: u32, path: &Path, what: What) {
-        let _ = self.tx.send((object, path.into(), what));
+        if let Some(q) = self.jobs.0.lock().unwrap().as_mut() {
+            let at = q.iter().position(|j| matches!(j.2, What::Entry(_))).unwrap_or(q.len());
+            q.insert(at, (object, path.into(), what));
+        }
+        self.jobs.1.notify_one();
     }
 
-    pub fn ready(&self) -> impl Iterator<Item = (u32, What, Found)> + '_ {
+    /// The pictures a folder wants now, in this order, in place of those it wanted before.
+    pub fn want(&self, object: u32, entries: Vec<(usize, PathBuf)>) {
+        if let Some(q) = self.jobs.0.lock().unwrap().as_mut() {
+            q.retain(|j| j.0 != object || !matches!(j.2, What::Entry(_)));
+            q.extend(entries.into_iter().map(|(i, path)| (object, path, What::Entry(i))));
+        }
+        self.jobs.1.notify_one();
+    }
+
+    pub fn ready(&self) -> impl Iterator<Item = (u32, PathBuf, What, Found)> + '_ {
         self.rx.try_iter()
+    }
+}
+
+impl Drop for Loader {
+    fn drop(&mut self) {
+        *self.jobs.0.lock().unwrap() = None;
+        self.jobs.1.notify_one();
     }
 }
 
@@ -317,10 +377,12 @@ mod tests {
         for f in ["b.png", "A.txt", ".hidden"] {
             std::fs::write(dir.join(f), "").unwrap();
         }
-        let found = list(&dir);
+        let found = list(&dir, 9);
+        let few = list(&dir, 2);
         std::fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(found.iter().map(|e| (e.name.as_str(), e.kind)).collect::<Vec<_>>(), [("zoo", Kind::Folder), ("A.txt", Kind::Document), ("b.png", Kind::Image)]);
-        assert_eq!(list(&dir), []);
+        assert_eq!((few.entries.len(), few.total, found.total), (2, 3, 3), "it says that there are more");
+        assert_eq!(found.entries.iter().map(|e| (e.name.as_str(), e.kind)).collect::<Vec<_>>(), [("zoo", Kind::Folder), ("A.txt", Kind::Document), ("b.png", Kind::Image)]);
+        assert!(!list(&dir, 9).readable);
     }
 
     #[test]

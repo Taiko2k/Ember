@@ -60,6 +60,11 @@ type Shared = Arc<Mutex<Option<Incoming>>>;
 struct Outgoing {
     /// The files the next press on the window drags out.
     armed: Option<(Vec<PathBuf>, Action)>,
+    /// Our own drag, with the files it carries.
+    source: Option<(WlDataSource, Arc<Vec<PathBuf>>)>,
+    /// The pointer is on the window; and how often it was felt there.
+    over: bool,
+    felt: u64,
 }
 
 struct Window {
@@ -86,8 +91,6 @@ struct State {
     incoming: Shared,
     out: Arc<Mutex<Outgoing>>,
     window: Arc<Mutex<Option<Window>>>,
-    /// Our own drag, with the files it carries.
-    source: Option<(WlDataSource, Arc<Vec<PathBuf>>)>,
     size: (i32, i32),
 }
 
@@ -98,9 +101,61 @@ pub struct Dnd {
     g: Arc<Globals>,
     out: Arc<Mutex<Outgoing>>,
     window: Arc<Mutex<Option<Window>>>,
+    tx: Sink,
+}
+
+/// For whoever moves the pointer: the bridge's calls and this connection are two ways to the
+/// compositor, and what is asked on one may not have been done yet when the other goes on. Waits
+/// for the compositor.
+#[derive(Clone)]
+pub struct Pad {
+    conn: Connection,
+    out: Arc<Mutex<Outgoing>>,
+    tx: Sink,
+}
+
+impl Pad {
+    /// Counts the pointer's movements on the window.
+    pub fn felt(&self) -> u64 {
+        self.out.lock().unwrap().felt
+    }
+
+    /// The pointer is on the window, and has moved there since `before`.
+    pub fn feels(&self, before: u64, wait: Duration) -> bool {
+        let end = Instant::now() + wait;
+        loop {
+            let o = self.out.lock().unwrap();
+            if o.over && o.felt != before {
+                return true;
+            }
+            drop(o);
+            if Instant::now() > end {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// Ends our own drag without a drop, wherever the pointer is: a drag without a source has
+    /// nothing to give. The compositor knows when this returns.
+    pub fn cancel(&self) {
+        let mut o = self.out.lock().unwrap();
+        o.armed = None;
+        let Some((source, _)) = o.source.take() else { return };
+        source.destroy();
+        (self.tx)(Event::Ended { dropped: false });
+        drop(o);
+        if let Err(e) = self.conn.roundtrip() {
+            log::warn!("[dnd] {e}");
+        }
+    }
 }
 
 impl Dnd {
+    pub fn pad(&self) -> Pad {
+        Pad { conn: self.conn.clone(), out: self.out.clone(), tx: self.tx.clone() }
+    }
+
     pub fn connect(tx: impl Fn(Event) + Send + Sync + 'static) -> Result<Self> {
         let conn = Connection::connect_to_env().context("no Wayland display")?;
         let (globals, mut queue) = registry_queue_init::<State>(&conn)?;
@@ -115,6 +170,7 @@ impl Dnd {
         let device = g.manager.get_data_device(&seat, &qh, ());
         let (out, window) = (Arc::<Mutex<Outgoing>>::default(), Arc::<Mutex<Option<Window>>>::default());
         let tx: Sink = Arc::new(tx);
+        let ended = tx.clone();
         let mut state = State {
             tx: tx.clone(),
             g: g.clone(),
@@ -125,7 +181,6 @@ impl Dnd {
             incoming: Shared::default(),
             out: out.clone(),
             window: window.clone(),
-            source: None,
             size: SIZE,
         };
         queue.roundtrip(&mut state)?;
@@ -138,7 +193,7 @@ impl Dnd {
             log::warn!("[dnd] connection ended: {error}");
             tx(Event::Gone);
         })?;
-        Ok(Self { conn, qh, g, out, window })
+        Ok(Self { conn, qh, g, out, window, tx: ended })
     }
 
     fn flush(&self) {
@@ -209,7 +264,7 @@ impl State {
         let Some(at) = self.offers.iter().position(|o| o.offer == offer) else { return };
         let drag = self.offers.remove(at);
         // Our own drag, still over its start: releasing here must drop nothing.
-        if self.source.is_some() {
+        if self.out.lock().unwrap().source.is_some() {
             drag.offer.accept(serial, None);
             *self.incoming.lock().unwrap() = None;
             drag.offer.destroy();
@@ -252,7 +307,8 @@ impl State {
     }
 
     fn start(&mut self, serial: u32, qh: &QueueHandle<Self>) {
-        let Some((files, action)) = self.out.lock().unwrap().armed.take() else { return };
+        let mut out = self.out.lock().unwrap();
+        let Some((files, action)) = out.armed.take() else { return };
         let window = self.window.lock().unwrap();
         let Some(w) = window.as_ref() else { return };
         let source = self.g.manager.create_data_source(qh, ());
@@ -264,16 +320,18 @@ impl State {
             Action::Move => DndAction::Move,
         });
         self.device.start_drag(Some(&source), &w.surface, None, serial);
-        self.source = Some((source, Arc::new(files)));
+        out.source = Some((source, Arc::new(files)));
         (self.tx)(Event::Started);
     }
 
     fn ended(&mut self, source: &WlDataSource, dropped: bool) {
-        if self.source.as_ref().is_some_and(|(s, _)| s == source) {
-            self.source = None;
+        let mut out = self.out.lock().unwrap();
+        // Else it was cancelled, and is gone.
+        if out.source.as_ref().is_some_and(|(s, _)| s == source) {
+            out.source = None;
             (self.tx)(Event::Ended { dropped });
+            source.destroy();
         }
-        source.destroy();
     }
 }
 
@@ -396,8 +454,9 @@ impl Dispatch<WlDataSource, ()> for State {
     fn event(s: &mut Self, source: &WlDataSource, event: wl_data_source::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         match event {
             wl_data_source::Event::Send { mime_type, fd } => {
-                if let Some((_, files)) = s.source.as_ref().filter(|(o, _)| o == source) {
-                    send(mime_type, fd, files.clone());
+                let files = s.out.lock().unwrap().source.as_ref().filter(|(o, _)| o == source).map(|s| s.1.clone());
+                if let Some(files) = files {
+                    send(mime_type, fd, files);
                 }
             }
             wl_data_source::Event::Cancelled => s.ended(source, false),
@@ -409,8 +468,14 @@ impl Dispatch<WlDataSource, ()> for State {
 
 impl Dispatch<WlPointer, ()> for State {
     fn event(s: &mut Self, _: &WlPointer, event: wl_pointer::Event, _: &(), _: &Connection, qh: &QueueHandle<Self>) {
-        if let wl_pointer::Event::Button { serial, state: WEnum::Value(ButtonState::Pressed), .. } = event {
-            s.start(serial, qh);
+        match event {
+            wl_pointer::Event::Button { serial, state: WEnum::Value(ButtonState::Pressed), .. } => s.start(serial, qh),
+            wl_pointer::Event::Enter { .. } | wl_pointer::Event::Motion { .. } => {
+                let mut out = s.out.lock().unwrap();
+                (out.over, out.felt) = (true, out.felt + 1);
+            }
+            wl_pointer::Event::Leave { .. } => s.out.lock().unwrap().over = false,
+            _ => {}
         }
     }
 }

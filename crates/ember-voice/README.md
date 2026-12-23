@@ -48,6 +48,9 @@ Events: `Ready{load_ms}` (model loaded), `Recording{level}` (0..1, log-scaled RM
   (needs hipcc, hipblas, rocblas; HIP_PATH defaults to /opt/rocm). Runtime links libhipblas/librocblas/libamdhip64 from /opt/rocm/lib.
   Vulkan: `cargo build --release -p ember-voice --no-default-features --features vulkan`. In the host these are
   the `voice-hip` / `voice-vulkan` features; `tools/build-host.sh` picks one.
+- Loading: the models are loaded when the first recording begins, while it is captured, and freed after
+  `VoiceConfig::unload_after` (5 minutes) without one. `None` loads them at once and keeps them. With large-v3-turbo
+  that frees about 2.2 GB of graphics memory.
 - Runtime fallback: if the model fails to initialise with `Device::Gpu`, the worker logs it, retries with
   `Device::Cpu` and emits `VoiceEvent::Notice("Speech runs on the CPU (GPU backend unavailable): slower")`
   (not an `Error`). The host shows it once with the next dictation.

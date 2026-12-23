@@ -1,0 +1,18 @@
+id = "discord-video"
+name = "Discord video"
+protocol = 1
+run = ["python3", "main.py"]
+needs = ["ffmpeg", "ffprobe"]
+network = []
+
+[[menu]]
+id = "convert"
+label = "Convert"
+icon = "convert.svg"
+kinds = ["video"]
+title = "Convert to"
+choices = [
+    { id = "discord", label = "Discord, 20 MB" },
+    { id = "nitro-basic", label = "Discord Nitro Basic, 50 MB" },
+    { id = "small", label = "Discord small, 10 MB" },
+]

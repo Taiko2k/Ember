@@ -3,7 +3,6 @@
 
 use std::collections::VecDeque;
 
-use ember_dnd::Action;
 use glam::{Quat, Vec2, Vec3};
 
 /// One em of the design: every size of the object is a multiple of it, m.
@@ -15,6 +14,21 @@ pub const NODE_DROP_EM: f32 = 1.9;
 pub const NODE_RADIUS_EM: f32 = 0.75;
 /// The nodes are this far left and right of the middle, em: copy, move.
 pub const NODE_SIDE_EM: f32 = 2.4;
+
+/// The three-dot button on the right edge: its radius, and its centre above the lower edge, em.
+pub const DOTS_RADIUS_EM: f32 = 1.3;
+const DOTS_UP_EM: f32 = 3.5;
+
+/// Where a wire starts or ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Node {
+    /// Of a file: what is dragged from here is copied, or moved.
+    Copy,
+    Move,
+    /// Of a gizmo; its place among the inputs.
+    Input(usize),
+    Output,
+}
 
 /// A hand this close to an object's surface can grip it, m.
 const GRIP_REACH: f32 = 0.12;
@@ -35,6 +49,10 @@ const PUSH_TAU: f32 = 0.05;
 const TIP_TAU: f32 = 0.03;
 /// Held further away than this, turning the hand does not throw it: only moving the hand does.
 const ARM: f32 = 0.5;
+
+/// Close enough to the three-dot button, for a hand and for a laser, m.
+const DOTS_REACH: f32 = 0.03;
+const DOTS_HIT: f32 = 0.015;
 
 /// Flying to the hand: the distance shrinks to a third in this time, s.
 const FLY_TAU: f32 = 0.09;
@@ -85,6 +103,14 @@ pub struct Body {
     /// Half the size of its sheets, m.
     pub half: Vec2,
     pub state: State,
+    /// From the middle sheet to the front one, m.
+    pub gap: f32,
+    /// The nodes of a gizmo, from the centre, m. Without them it has the two of a file.
+    pub ports: Option<Vec<(Node, Vec2)>>,
+    /// It vanishes at this time.
+    leaves: Option<f64>,
+    /// On its way to the hand that has just taken it: this far off, in the hand's frame.
+    lag: Vec3,
     /// The held object's last positions and turns, for a throw.
     trail: VecDeque<(f64, Vec3, Quat)>,
 }
@@ -110,7 +136,7 @@ pub fn facing(pos: Vec3, head: Vec3) -> Quat {
 
 impl Body {
     pub fn new(pos: Vec3, rot: Quat, half: Vec2, state: State) -> Self {
-        Self { pos, rot, half, state, trail: VecDeque::new() }
+        Self { pos, rot, half, state, gap: GAP_EM * EM, ports: None, leaves: None, lag: Vec3::ZERO, trail: VecDeque::new() }
     }
 
     /// Can be gripped and its node dragged.
@@ -137,7 +163,18 @@ impl Body {
     pub fn grip(&mut self, hand: usize, at: Pose) {
         let inv = at.1.inverse();
         self.state = State::Held { hand, pos: inv * (self.pos - at.0), rot: (inv * self.rot).normalize(), push: 0.0, pushed: 0.0 };
+        self.lag = Vec3::ZERO;
         self.trail.clear();
+    }
+
+    /// Taken from where it is to the hand, however far that is.
+    pub fn fetch(&mut self, hand: usize, at: Pose, eye: Vec3) {
+        let from = self.pos;
+        self.pos = at.0 + at.1 * AT_HAND;
+        self.rot = facing(self.pos, eye);
+        self.grip(hand, at);
+        self.lag = at.1.inverse() * (from - self.pos);
+        self.pos = from;
     }
 
     /// One notch along the laser: away from the hand, or back until it is in the hand.
@@ -172,6 +209,14 @@ impl Body {
         self.trail.clear();
     }
 
+    /// Thrown, it comes to rest close by.
+    pub fn stay(&mut self) {
+        if let State::Flying { vel, drag, limit, .. } = &mut self.state {
+            (*drag, *limit) = (DRAG[0], f32::INFINITY);
+            *vel = vel.clamp_length_max(3.0);
+        }
+    }
+
     fn speed(&self) -> Option<(Vec3, Vec3)> {
         let (first, last) = (self.trail.front()?, self.trail.back()?);
         let dt = (last.0 - first.0) as f32;
@@ -189,8 +234,16 @@ impl Body {
         }
     }
 
+    /// It vanishes a little later, such as once it has flown somewhere.
+    pub fn leave(&mut self, at: f64) {
+        self.leaves = Some(at);
+    }
+
     /// One frame. `floor`: the height it can't fall below, if there is one.
     pub fn step(&mut self, now: f64, dt: f32, hands: [Option<Pose>; 2], head: Option<Vec3>, floor: Option<f32>) {
+        if self.leaves.is_some_and(|t| now >= t) {
+            self.vanish(now);
+        }
         match self.state {
             State::Transient { tip: Some(tip), .. } => {
                 let left = (-dt / TIP_TAU).exp();
@@ -219,7 +272,8 @@ impl Body {
                 if let Some((p, r)) = hands[hand] {
                     let pushed = push + (pushed - push) * (-dt / PUSH_TAU).exp();
                     self.state = State::Held { hand, pos, rot, push, pushed };
-                    self.pos = p + r * (pos + Vec3::NEG_Z * pushed);
+                    self.lag *= (-dt / FLY_TAU).exp();
+                    self.pos = p + r * (pos + Vec3::NEG_Z * pushed + self.lag);
                     self.rot = (r * rot).normalize();
                     let thrown = if self.ahead() > ARM { p } else { p + r * pos };
                     self.trail.push_back((now, thrown, self.rot));
@@ -255,16 +309,57 @@ impl Body {
         if (self.rot.inverse() * (eye - self.pos)).z < 0.0 { self.rot * Quat::from_rotation_y(std::f32::consts::PI) } else { self.rot }
     }
 
-    /// Copy left, move right, as the viewer at `eye` sees it.
-    pub fn node(&self, action: Action, eye: Vec3) -> Vec3 {
-        let side = if action == Action::Copy { -NODE_SIDE_EM } else { NODE_SIDE_EM };
-        self.pos + self.shown_rot(eye) * Vec3::new(side * EM, -self.half.y - NODE_DROP_EM * EM, 0.0)
+    /// Its nodes, from the centre. Of a file: copy left, move right.
+    pub fn ports(&self) -> Vec<(Node, Vec2)> {
+        let file = |(node, side)| (node, Vec2::new(side * EM, -self.half.y - NODE_DROP_EM * EM));
+        self.ports.clone().unwrap_or_else(|| [(Node::Copy, -NODE_SIDE_EM), (Node::Move, NODE_SIDE_EM)].map(file).into())
+    }
+
+    /// Where a node is, as the viewer at `eye` sees it; its centre, if it doesn't have that one.
+    pub fn node(&self, node: Node, eye: Vec3) -> Vec3 {
+        let at = self.ports().into_iter().find(|p| p.0 == node).map_or(Vec2::ZERO, |p| p.1);
+        self.place(at.extend(0.0), eye)
+    }
+
+    /// The centre of the three-dot button, on the right as the viewer at `eye` sees it.
+    pub fn dots(&self, eye: Vec3) -> Vec3 {
+        self.place(self.dots_at(), eye)
+    }
+
+    /// The same for [`Self::place`].
+    pub fn dots_at(&self) -> Vec3 {
+        Vec3::new(self.half.x, -self.half.y + (DOTS_UP_EM * EM).min(self.half.y), self.gap)
+    }
+
+    /// A point given from the centre, x right, y up and z towards the viewer at `eye`.
+    pub fn place(&self, at: Vec3, eye: Vec3) -> Vec3 {
+        self.pos + self.shown_rot(eye) * at
+    }
+
+    /// Where a hand touches or its laser meets a panel beside the object, whose centre is at
+    /// `center` like in [`Self::place`]: the distance, and the point from its centre in m.
+    pub fn beside(&self, at: Pose, center: Vec3, half: Vec2, eye: Vec3) -> Option<(f32, Vec2)> {
+        let inv = self.shown_rot(eye).inverse();
+        let (o, d) = (inv * (at.0 - self.pos) - center, inv * at.1 * Vec3::NEG_Z);
+        let t = if o.z.abs() <= TOUCH && (o.truncate().abs() - half).max_element() <= 0.0 { 0.0 } else { Some(-o.z / d.z).filter(|t| t.is_finite() && *t > 0.0)? };
+        let on = (o + d * t).truncate();
+        ((on.abs() - half).max_element() <= 0.0).then_some((t, on))
+    }
+
+    /// Distance to the three-dot button, if a press of a hand there would be on it.
+    pub fn on_dots(&self, at: Pose, limit: f32, eye: Vec3) -> Option<f32> {
+        let to = self.dots(eye) - at.0;
+        if to.length() <= DOTS_REACH {
+            return Some(to.length());
+        }
+        let t = to.dot(at.1 * Vec3::NEG_Z);
+        (t > 0.0 && t < limit && (at.1 * Vec3::NEG_Z * t).distance(to) <= DOTS_HIT * (1.0 + 0.5 * t)).then_some(t)
     }
 
     /// Distance from a point to the object's box (0 inside).
-    fn distance(&self, p: Vec3) -> f32 {
+    pub fn distance(&self, p: Vec3) -> f32 {
         let l = self.rot.inverse() * (p - self.pos);
-        (l.abs() - self.half.extend(GAP_EM * EM)).max(Vec3::ZERO).length()
+        (l.abs() - self.half.extend(self.gap)).max(Vec3::ZERO).length()
     }
 
     /// The point of its middle sheet a hand touches or its laser meets, from the centre in m
@@ -306,24 +401,29 @@ pub fn laser_target<'a>(bodies: impl Iterator<Item = (u32, &'a Body)>, at: Pose,
 
 /// The node a press of `hand` would take, and its distance: one close to the hand, else one on its
 /// laser. Never the node of an object in the same hand.
-pub fn node_target<'a>(bodies: impl Iterator<Item = (u32, &'a Body)> + Clone, hand: usize, at: Pose, limit: f32, eye: Vec3) -> Option<((u32, Action), f32)> {
-    let nodes = bodies
-        .filter(|(_, b)| b.real() && b.holder() != Some(hand))
-        .flat_map(|(id, b)| [Action::Copy, Action::Move].map(|a| ((id, a), b.node(a, eye))));
-    let near = nodes.clone().map(|(id, n)| (id, n.distance(at.0))).filter(|n| n.1 <= NODE_REACH).min_by(|a, b| a.1.total_cmp(&b.1));
+pub fn node_target<'a>(bodies: impl Iterator<Item = (u32, &'a Body)> + Clone, hand: usize, at: Pose, limit: f32, eye: Vec3) -> Option<((u32, Node), f32)> {
+    let bodies = bodies.filter(|(_, b)| b.holder() != Some(hand));
+    let near = nodes(bodies.clone(), eye).map(|(id, n)| (id, n.distance(at.0))).filter(|n| n.1 <= NODE_REACH).min_by(|a, b| a.1.total_cmp(&b.1));
+    near.or_else(|| node_on_laser(bodies, at, limit, eye))
+}
+
+fn nodes<'a>(bodies: impl Iterator<Item = (u32, &'a Body)>, eye: Vec3) -> impl Iterator<Item = ((u32, Node), Vec3)> {
+    bodies.filter(|(_, b)| b.real()).flat_map(move |(id, b)| b.ports().into_iter().map(move |(n, at)| ((id, n), b.place(at.extend(0.0), eye))))
+}
+
+/// The first node on a laser, nearer than `limit`, and its distance.
+pub fn node_on_laser<'a>(bodies: impl Iterator<Item = (u32, &'a Body)>, at: Pose, limit: f32, eye: Vec3) -> Option<((u32, Node), f32)> {
     let dir = at.1 * Vec3::NEG_Z;
-    near.or_else(|| {
-        nodes
-            .map(|(id, n)| (id, (n - at.0).dot(dir), n))
-            // A little larger further away, where aiming is harder.
-            .filter(|&(_, t, n)| t > 0.0 && t < limit && (at.0 + dir * t).distance(n) <= NODE_HIT * (1.0 + 0.5 * t))
-            // Of the two on one object the one the laser is closer to, else the first one.
-            .min_by(|a, b| {
-                let off = |n: &(_, f32, Vec3)| (at.0 + dir * n.1).distance(n.2);
-                if a.0.0 == b.0.0 { off(a).total_cmp(&off(b)) } else { a.1.total_cmp(&b.1) }
-            })
-            .map(|(id, t, _)| (id, t))
-    })
+    nodes(bodies, eye)
+        .map(|(id, n)| (id, (n - at.0).dot(dir), n))
+        // A little larger further away, where aiming is harder.
+        .filter(|&(_, t, n)| t > 0.0 && t < limit && (at.0 + dir * t).distance(n) <= NODE_HIT * (1.0 + 0.5 * t))
+        // Of several on one object the one the laser is closer to, else the first one.
+        .min_by(|a, b| {
+            let off = |n: &(_, f32, Vec3)| (at.0 + dir * n.1).distance(n.2);
+            if a.0.0 == b.0.0 { off(a).total_cmp(&off(b)) } else { a.1.total_cmp(&b.1) }
+        })
+        .map(|(id, t, _)| (id, t))
 }
 
 #[cfg(test)]
@@ -511,7 +611,7 @@ mod tests {
         let eye = Vec3::ZERO;
         let node_target = |bodies, hand, at, limit| node_target(bodies, hand, at, limit, eye);
         let bodies = [(7, &b)];
-        for a in [Action::Copy, Action::Move] {
+        for a in [Node::Copy, Node::Move] {
             let n = b.node(a, eye);
             assert_eq!(node_target(bodies.into_iter(), 1, (n + Vec3::Y * -0.02, Quat::IDENTITY), 9.0).map(|t| t.0), Some((7, a)), "touched");
             assert_eq!(node_target(bodies.into_iter(), 1, hand(n.x, n.y, 0.0), 9.0).map(|t| t.0), Some((7, a)), "pointed at");
@@ -521,7 +621,7 @@ mod tests {
             assert_eq!(node_target(bodies.into_iter(), 1, hand(n.x * 0.8, n.y, 6.0), 9.0).map(|t| t.0), Some((7, a)));
         }
         let behind = Vec3::NEG_Z * 2.0;
-        assert!(b.node(Action::Copy, eye).x < 0.0 && b.node(Action::Copy, behind).x > 0.0, "left for the viewer");
+        assert!(b.node(Node::Copy, eye).x < 0.0 && b.node(Node::Copy, behind).x > 0.0, "left for the viewer");
     }
 
     #[test]
