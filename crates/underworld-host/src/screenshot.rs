@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use ash::vk;
 
+use crate::input::hints::{Button, Hints, Way};
 use crate::gfx::composite::EyeCompositor;
 use crate::gfx::device::VkContext;
 use crate::gfx::image::{image_barrier, write_png};
@@ -60,6 +61,13 @@ pub struct Hold {
 }
 
 impl Hold {
+    pub fn hints(shortcut: bool, out: &mut Hints) {
+        out.add(Button::Menu, Way::Press, "Hide");
+        if shortcut {
+            out.add(Button::Menu, Way::Hold, "Screenshot");
+        }
+    }
+
     pub fn press(&mut self, hand: usize, now: Instant, shortcut: bool) -> Option<Out> {
         let slot = self.down.get_mut(hand)?;
         *slot = Some(Press { at: now, shortcut, fired: false });

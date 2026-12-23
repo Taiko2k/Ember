@@ -6,9 +6,11 @@
 #![cfg_attr(not(any(test, feature = "test-gizmo")), allow(dead_code))]
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use super::look::Kind;
 use super::menu::Choice;
+use crate::input::hints::{Button, Hints, Way};
 
 /// How long a node flashes, s.
 pub const FLASH_S: f64 = 1.2;
@@ -131,6 +133,22 @@ pub trait Maker {
     fn designs(&self) -> Vec<Design>;
     fn ask(&mut self, ask: Ask);
     fn poll(&mut self) -> Option<Say>;
+
+    /// For the control legend: what the buttons do with one of its gizmos, where that differs from
+    /// what its design says ([`Gizmo::hints`]). What is claimed here comes first. Only asked while
+    /// a legend is out, but in each frame then.
+    fn hints(&self, _object: u32, _gizmo: &str, _at: At, _out: &mut Hints) {}
+}
+
+/// Where a gizmo is for the hand that the hints are for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum At {
+    /// The laser is on it, but not on its menu or a node.
+    Pointed,
+    Held,
+    /// It stays in the hand without the grip, until that is pressed again. No gizmo does yet.
+    #[cfg_attr(not(test), allow(dead_code))]
+    Locked,
 }
 
 #[derive(Clone, Debug)]
@@ -195,12 +213,27 @@ pub struct Gizmo {
     pub results: usize,
     /// Those of the last run.
     pub last: Vec<u32>,
+    /// What the control legend shows.
+    pub legend: Arc<crate::legend::Sheet>,
 }
 
 impl Gizmo {
     pub fn new(maker: usize, design: Design) -> Self {
         let inputs = design.inputs.iter().map(|d| Input { design: d.clone(), value: Value::None, choices: Vec::new(), chosen: None, from: None, flash: 0.0 }).collect();
-        Self { maker, design, inputs, goal: Goal::Middle, needs: None, busy: None, jobs: Vec::new(), results: 0, last: Vec::new() }
+        Self { maker, design, inputs, goal: Goal::Middle, needs: None, busy: None, jobs: Vec::new(), results: 0, last: Vec::new(), legend: Default::default() }
+    }
+
+    /// What its design says about the buttons.
+    pub fn hints(&self, at: At, out: &mut Hints) {
+        if at == At::Pointed {
+            return;
+        }
+        if at == At::Locked {
+            out.add(Button::Grip, Way::Press, "Put down");
+        }
+        if let (Some(run), None) = (&self.design.run, &self.needs) {
+            out.press(run.clone());
+        }
     }
 
     /// The inputs that show, by their place.

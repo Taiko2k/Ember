@@ -232,6 +232,9 @@ impl XrRuntime {
     ) -> Result<[HandState; 2]> {
         self.input.sync(&self.session, &self.space, f.time, ev)
     }
+    pub fn pads(&self) -> [Option<crate::legend::Pad>; 2] {
+        [0, 1].map(|h| crate::legend::Pad::of_profile(&self.input.profiles[h], self.input.menu_bound[h]))
+    }
     pub fn set_input_block(&mut self, _on: bool) {}
     pub fn pulse(&mut self, hand: usize, strength: f32, ms: u32) {
         self.input.pulse(&self.session, hand, strength, ms)

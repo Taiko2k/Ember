@@ -31,6 +31,7 @@ use glam::{Quat, Vec2, Vec3};
 
 use super::placement::WinPanel;
 use super::resize::Source;
+use crate::input::hints::{Button, Hints, Way};
 use crate::xr::surface;
 
 /// Something for the frame loop to do.
@@ -213,6 +214,25 @@ impl WindowGrab {
     #[cfg(test)]
     pub fn moving(&self, hand: usize) -> bool {
         self.grabs[hand].as_ref().is_some_and(|g| g.phase == Phase::Moving)
+    }
+
+    /// While `hand` carries a window.
+    pub fn held_hints(&self, hand: usize, out: &mut Hints) {
+        let Some(g) = &self.grabs[hand] else { return };
+        let docks = g.phase == Phase::Moving && g.drop.over && g.wrist.is_none();
+        out.release(if g.button == Source::Trigger { Button::Trigger } else { Button::Grip }, if docks { "Dock" } else { "Place" });
+        if g.phase == Phase::Moving {
+            out.add(Button::Stick, Way::UpDown, "Distance");
+            out.add(Button::Stick, Way::LeftRight, "Tilt");
+        }
+        out.block(Button::Stick);
+    }
+
+    /// The laser of a hand is on `panel`.
+    pub fn hints(panel: &WinPanel, out: &mut Hints) {
+        if panel.popup_of.is_none() {
+            out.add(Button::Grip, Way::Press, "Move");
+        }
     }
 
     /// Grip closed on `panel` at monitor px `px`, world point `world`, laser from `origin`.
@@ -950,5 +970,17 @@ mod tests {
         g.release_button(1, Source::Trigger);
         g.update(frame(&mut panels, 1, origin, dir, [None, None]));
         assert!(panels[0].rot.angle_between(tilted) < 1e-3, "the tilt is kept");
+    }
+
+    #[test]
+    fn it_says_what_the_buttons_do() {
+        use crate::input::hints::tests::of;
+        let p = panel("a", WindowInstance::Tile, Vec3::new(0.0, 1.6, -1.2));
+        let mut grab = WindowGrab::default();
+        assert_eq!(of(|h| WindowGrab::hints(&p, h)), ["Grip Press Move"]);
+        assert!(of(|h| WindowGrab::hints(&WinPanel { popup_of: Some("a".into()), ..p.clone() }, h)).is_empty());
+        assert!(grab.begin(1, &p, (500.0, 280.0), p.pos, HEAD).0);
+        assert_eq!(of(|h| { grab.held_hints(1, h); WindowGrab::hints(&p, h) }), ["Grip Release Place"]);
+        assert!(of(|h| grab.held_hints(0, h)).is_empty());
     }
 }

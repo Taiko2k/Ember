@@ -43,8 +43,7 @@ impl Meet {
 }
 
 impl Files {
-    /// Scaffolds bring theirs here.
-    #[cfg_attr(not(any(test, feature = "test-gizmo")), expect(dead_code, reason = "the scaffolds come next"))]
+    /// Underworld's own ones that work, and later those of scaffolds.
     pub fn add_maker(&mut self, maker: Box<dyn Maker>) {
         self.makers.push(maker);
     }

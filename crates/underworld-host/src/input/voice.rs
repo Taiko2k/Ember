@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use underworld_voice::{Discard, Voice, VoiceConfig, VoiceEvent};
 
+use crate::input::hints::{Button, Hints, Way};
 use crate::panels::notice::Notice;
 
 /// Key of voice's notice in [`crate::panels::notice::Notices`].
@@ -252,6 +253,22 @@ impl VoiceCtl {
     /// Recording a dictation (not an agent request).
     pub fn dictating(&self) -> bool {
         self.cur.as_ref().is_some_and(|j| j.mode == Mode::Dictate)
+    }
+
+    /// Asked first while it records: then A of either hand and the right B are taken.
+    pub fn hints(&self, hand: usize, agent: bool, out: &mut Hints) {
+        if self.active() {
+            out.add(Button::A, Way::Press, "Cancel");
+            out.block(Button::A);
+            if hand == 1 {
+                out.release(Button::B, if self.dictating() { "Type it" } else { "Send" });
+            }
+        } else if hand == 1 {
+            out.add(Button::B, Way::Hold, "Dictate");
+            if agent {
+                out.add(Button::B, Way::DoubleHold, "Ask agent");
+            }
+        }
     }
 
     /// Dictating: the text goes wherever the laser points when B is released, so the target

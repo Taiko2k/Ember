@@ -137,6 +137,10 @@ impl Runtime {
     ) -> Result<[HandState; 2]> {
         dispatch!(self, sync_input, f, ev)
     }
+    /// The controller of each hand, for the control legend.
+    pub fn pads(&self) -> [Option<crate::legend::Pad>; 2] {
+        dispatch!(self, pads)
+    }
     pub fn set_input_block(&mut self, on: bool) {
         dispatch!(self, set_input_block, on)
     }

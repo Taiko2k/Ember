@@ -12,6 +12,7 @@ use underworld_proto::windows::WindowInstance;
 use glam::{Mat4, Vec2, Vec3};
 
 use super::placement::WinPanel;
+use crate::input::hints::Hints;
 use crate::gfx::scene::ButtonDraw;
 use crate::input::actions::InputEvent;
 use crate::xr::surface;
@@ -39,6 +40,11 @@ pub struct ButtonHit {
     pub t: f32,
     /// Laser position in the window's plane (metres from its centre).
     pub local: Vec2,
+}
+
+/// The laser is on it.
+pub fn hints(hit: &ButtonHit, out: &mut Hints) {
+    out.press(if hit.kind == ButtonKind::Close { "Close" } else { "Hide" });
 }
 
 /// Laser position on `p`'s surface: (distance, plane position).

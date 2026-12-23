@@ -39,6 +39,8 @@ mod folder;
 mod follow;
 pub mod gizmo;
 mod gizmos;
+mod hints;
+mod legend;
 pub mod look;
 mod make;
 mod menu;
@@ -184,6 +186,17 @@ enum Part {
     Blank,
 }
 
+/// What a press does with an object that is held.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HeldPress {
+    /// In its menu.
+    Select,
+    Write,
+    Run,
+    /// Opens or closes it: see [`Files::toggle_picture`].
+    Toggle,
+}
+
 /// What an object is.
 enum Stuff {
     /// Of files on the disk.
@@ -271,6 +284,11 @@ impl Object {
     }
 
     fn text_dirty(&self) -> bool { self.dirty_text }
+
+    fn opens_as_text(&self) -> bool {
+        matches!(&self.files[..], [path] if self.about.kind == Kind::Code
+            || path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "txt" | "md" | "log" | "csv")))
+    }
 
     fn show_save(&self) -> bool {
         self.can_edit() && self.text_dirty() && self.text_origin.is_some()
@@ -491,6 +509,8 @@ impl Files {
             files.add_maker(fake);
             files
         };
+        let mut files = files;
+        files.add_maker(Box::new(legend::Legends));
         if desktop {
             target::tidy_later(files.cache.join("targets"));
         }
@@ -1724,15 +1744,24 @@ impl Files {
 
     /// A, X or the trigger of a hand that holds an object: selects in its menu, if that is open.
     pub fn press_held(&mut self, hand: usize) {
-        let held = self.objects.iter().find(|(_, o)| o.body.holder() == Some(hand)).map(|(id, _)| *id);
-        match held.filter(|id| self.menu.as_ref().is_some_and(|m| m.0 == *id)) {
-            Some(id) => self.menu_key(hand, id, Key::Select),
-            None => match held.and_then(|id| Some((id, &self.objects.get(&id)?.stuff))) {
-                Some((id, Stuff::Text(_))) => self.write(hand, id),
-                Some((id, Stuff::Gizmo(_))) => self.activate(hand, id),
-                _ => self.toggle_picture(hand),
-            },
+        match self.held_press(hand) {
+            Some((id, HeldPress::Select)) => self.menu_key(hand, id, Key::Select),
+            Some((id, HeldPress::Write)) => self.write(hand, id),
+            Some((id, HeldPress::Run)) => self.activate(hand, id),
+            Some((_, HeldPress::Toggle)) => self.toggle_picture(hand),
+            None => {}
         }
+    }
+
+    /// Which object that is for, and what it does. The hints say the same.
+    fn held_press(&self, hand: usize) -> Option<(u32, HeldPress)> {
+        let (id, o) = self.objects.iter().find(|(_, o)| o.body.holder() == Some(hand))?;
+        Some((*id, match o.stuff {
+            _ if self.menu.as_ref().is_some_and(|m| m.0 == *id) => HeldPress::Select,
+            Stuff::Text(_) => HeldPress::Write,
+            Stuff::Gizmo(_) => HeldPress::Run,
+            _ => HeldPress::Toggle,
+        }))
     }
 
     /// The full picture or the files of a folder, or the object again.
@@ -1741,9 +1770,7 @@ impl Files {
         let known = matches!(o.stuff, Stuff::Folder(_));
         let folder = o.is_folder() || known;
         self.temp.used(&o.files);
-        if !folder && let [path] = o.files.as_slice()
-            && (o.about.kind == Kind::Code || path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "txt" | "md" | "log" | "csv")))
-        {
+        if !folder && o.opens_as_text() && let [path] = o.files.as_slice() {
             if o.expanded && o.text_dirty() {
                 o.tell("Save your changes before closing", true, self.now, PROBLEM_S);
                 return;
@@ -3249,5 +3276,137 @@ mod tests {
         r.run(&[], 60);
         assert_eq!((r.files.objects.len(), asks.try_iter().last()), (1, Some(Ask::Gone { object: id })));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // ---- what the control legend is told (hints.rs)
+
+    use crate::input::hints::{Button, Hints, LONGEST, Way, tests::told};
+
+    impl Rig {
+        /// The right hand points there.
+        fn laser(&mut self, at: Vec3) {
+            assert!(self.files.point(1, front(at), 9.0).is_some());
+        }
+
+        /// Of the right hand, without B.
+        fn hints(&self) -> Vec<String> {
+            let mut hints = Hints::default();
+            self.files.hints(1, false, &mut hints);
+            hints.press("Behind");
+            assert!(hints.list().iter().all(|h| h.text.chars().count() <= LONGEST), "{:?}", hints.list());
+            told(&hints).into_iter().filter(|h| !h.starts_with("B ")).collect()
+        }
+
+        fn back_hint(&self, hand: usize) -> Vec<String> {
+            let mut hints = Hints::default();
+            self.files.hints(hand, false, &mut hints);
+            hints.add(Button::B, Way::Hold, "Dictate");
+            told(&hints).into_iter().filter(|h| h.starts_with("B ")).collect()
+        }
+    }
+
+    const HELD: [&str; 5] = ["Grip Release Let go", "Stick Right Menu", "Stick Up Further", "Stick Down Closer", "Stick HoldDown Drag copy"];
+
+    #[test]
+    fn a_file_says_what_the_buttons_do_with_it() {
+        let mut r = Rig::with_object();
+        assert_eq!(r.hints(), ["Trigger Press Behind", "A Press Behind"], "not pointed at");
+        r.laser(r.files.objects[&1].body.pos);
+        assert_eq!(r.hints(), ["Grip Press Grab"], "and nothing behind it gets the press");
+        assert_eq!([r.back_hint(0), r.back_hint(1)], [vec!["B Hold Dictate"], vec!["B Press Dismiss"]]);
+
+        assert!(r.files.grip_down(1, Some(HAND)));
+        r.run(&[], 5);
+        assert_eq!(r.hints(), HELD, "no small picture yet: a press does nothing");
+        r.files.solo = Some(Solo { hand: 1, object: 1, node: Node::Copy, waits: None });
+        assert_eq!(r.hints(), ["Trigger Press Drop", "A Press Drop", "Stick Right Move instead", "Stick Up Cancel", "Grip Release Let go"]);
+        r.files.solo = None;
+
+        r.files.open_menu(1, 1);
+        assert_eq!(r.hints(), ["Trigger Press Choose", "A Press Choose", "Stick UpDown Choose", "Stick Left Back", "Grip Release Let go"]);
+    }
+
+    /// The press and the text for it come from two functions: they must agree.
+    #[test]
+    fn a_press_opens_what_says_so() {
+        let (mut r, dir) = open_folder("hinted", 30);
+        let id = *r.files.objects.keys().next().unwrap();
+        let mut image = Rig::with_object();
+        for (r, id, known) in [(&mut r, id, true), (&mut image, 1, false)] {
+            if !r.files.holding(1) {
+                r.laser(r.files.objects[&id].body.pos);
+                assert!(r.files.grip_down(1, Some(HAND)));
+            }
+            for _ in 0..2 {
+                let (says, was) = (r.hints(), r.files.objects[&id].expanded);
+                r.files.press_held(1);
+                assert_eq!(r.files.objects[&id].expanded != was, known);
+                let wanted = if was { "Trigger Press Close" } else { "Trigger Press Open" };
+                assert_eq!(says.iter().any(|h| h == wanted), known, "{says:?}");
+            }
+        }
+        assert!(r.files.objects[&id].expanded);
+        assert!(r.hints().contains(&"Stick UpDown Scroll".into()) && !r.hints().contains(&"Stick Up Further".into()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A new feature: nothing but its maker knows of it.
+    struct Kites;
+
+    impl gizmo::Maker for Kites {
+        fn designs(&self) -> Vec<gizmo::Design> {
+            let kite = |id: &str| gizmo::Design { id: id.into(), label: "Kite".into(), icon: "file:archive".into(), inputs: Vec::new(), output: false, run: Some("Fly it".into()), menu: Vec::new() };
+            vec![kite("test.kite"), kite("test.stunt-kite")]
+        }
+
+        fn ask(&mut self, _: Ask) {}
+
+        fn poll(&mut self) -> Option<gizmo::Say> {
+            None
+        }
+
+        fn hints(&self, _: u32, gizmo: &str, at: gizmo::At, out: &mut Hints) {
+            if gizmo == "test.stunt-kite" && at == gizmo::At::Held {
+                out.add(Button::Stick, Way::LeftRight, "Loop");
+                out.add(Button::A, Way::Press, "Cut the line");
+            }
+        }
+    }
+
+    #[test]
+    fn a_new_gizmo_shows_in_the_legend_without_any_change_there() {
+        let mut r = Rig::new();
+        r.files.add_maker(Box::new(Kites));
+        for (id, wanted) in [
+            ("test.kite", vec!["Trigger Press Fly it", "A Press Fly it"]),
+            ("test.stunt-kite", vec!["Stick LeftRight Loop", "A Press Cut the line", "Trigger Press Fly it"]),
+        ] {
+            let object = r.taken(id, Vec3::new(0.0, 1.2, -1.0));
+            r.laser(r.body(object).pos);
+            assert!(r.files.grip_down(1, Some(HAND)));
+            let mut legend = crate::legend::Legend::default();
+            r.files.hints(1, false, &mut legend.hints[1]);
+            legend.rest();
+            let shown: Vec<_> = legend.step([None; 2], [0; 2], 0.0)[1].hints.iter().map(|h| format!("{:?} {:?} {}", h.button, h.way, h.text)).filter(|h| !h.starts_with("B ")).collect();
+            assert_eq!(shown[..wanted.len()], wanted);
+            assert_eq!(shown.iter().any(|h| h == "Stick Right Menu"), id == "test.kite", "its own claim comes first");
+            r.files.objects.clear();
+        }
+        // Locked to a hand, as the design says it.
+        let g = Gizmo::new(0, gizmo::Maker::designs(&Kites).remove(0));
+        assert_eq!(crate::input::hints::tests::of(|h| g.hints(gizmo::At::Locked, h)), ["Grip Press Put down", "Trigger Press Fly it", "A Press Fly it"]);
+    }
+
+    #[test]
+    fn nodes_and_buttons_of_a_gizmo_say_what_they_do() {
+        let (mut r, _asks, id) = mill();
+        r.until(|f| matches!(&f.objects[&id].stuff, Stuff::Gizmo(g) if !g.inputs[2].choices.is_empty()));
+        for (node, wanted) in [(Node::Input(0), "Trigger Press What fits?"), (Node::Input(1), "Trigger Press Write"), (Node::Input(2), "Trigger Press Choose"), (Node::Output, "Trigger Hold Set target")] {
+            r.laser(r.at_node(id, node));
+            assert_eq!(r.hints()[0], wanted, "{node:?}");
+        }
+        let at = r.files.aim_button(0, 0).unwrap();
+        r.laser(at);
+        assert_eq!(r.hints(), ["Grip Press Grab", "Trigger Press Grind", "A Press Grind"]);
     }
 }
