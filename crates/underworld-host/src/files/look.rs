@@ -131,7 +131,7 @@ impl Kind {
 /// The picture of a kind, by its image id.
 pub fn icon_svg(id: &str) -> Option<String> {
     if let Some(pad) = id.strip_prefix("file:pad-") {
-        return legend::pad_svg(pad);
+        return legend::pads::svg(pad);
     }
     let path = match id.strip_prefix("file:")? {
         "document" => "M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6",

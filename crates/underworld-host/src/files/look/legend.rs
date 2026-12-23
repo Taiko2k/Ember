@@ -6,82 +6,49 @@ use std::sync::Arc;
 use underworld_proto::display::{Border, Image, Primitive, Rect, Rgba};
 use glam::Vec2;
 
+pub mod pads;
+
 use super::{AMBER, CYAN, DARK, Look, PALE, WHITE, disc, plate, vertical};
 use crate::input::hints::{Button, Hint, Way};
-use crate::legend::{Model, Part, Sheet, Side};
+use crate::legend::{Part, Sheet, Side};
 
-/// A controller, px, and the side of the square its drawing is in.
-const PAD: Vec2 = Vec2::new(96.0, 220.0);
-/// From the middle, for the right hand: the controller, the names, the marks and the texts.
-const FROM: f32 = 4.0;
-const NAMES: f32 = FROM + PAD.x + 16.0;
-const MARKS: f32 = NAMES + 42.0;
-const TEXTS: f32 = MARKS + 22.0;
-const ROOM: f32 = 92.0;
-const EDGE: f32 = 12.0;
-const TOP: f32 = 10.0;
-const FOOT: f32 = 24.0;
-/// Height of the rows, with the controllers in the middle of it.
-const BODY: f32 = 244.0;
-const DOWN: f32 = (BODY - PAD.y) * 0.5;
-pub const SIZE: Vec2 = Vec2::new(2.0 * (TEXTS + ROOM + EDGE), TOP + BODY + FOOT);
+/// From the middle, for the right hand: the texts, the marks, the names and the controller. So the
+/// buttons on its inner side are next to their names, and the strap of the Index is out of the way.
+const TEXTS: f32 = 8.0;
+const ROOM: f32 = 94.0;
+const MARKS: f32 = TEXTS + ROOM + 17.0;
+const NAMES: f32 = MARKS + 17.0;
+const NAME_ROOM: f32 = 46.0;
+/// The lines slant between the names and the controller.
+const FROM: f32 = NAMES + NAME_ROOM + 30.0;
+/// For how many more there are, behind the text of the only line.
+const COUNT: f32 = 24.0;
+const EDGE: f32 = 14.0;
+const TOP: f32 = 12.0;
+const FOOT: f32 = 32.0;
+/// As many lines as any controller keeps, and what is between its buttons.
+const LINES: usize = 14;
+const BODY: f32 = LINES as f32 * LINE + 6.0 * 8.0;
+/// Rather low, as the buttons are in the upper half of the controllers.
+const DOWN: f32 = (BODY - pads::SIZE.y) * 0.8;
+pub const SIZE: Vec2 = Vec2::new(2.0 * (FROM + pads::SIZE.x + EDGE), TOP + BODY + FOOT);
 
 const BUTTONS: [Button; 6] = [Button::Trigger, Button::Grip, Button::Stick, Button::A, Button::B, Button::Menu];
 
-const LINE: f32 = 15.0;
-const TEXT: f32 = 12.5;
-const NAME: f32 = 10.5;
+const LINE: f32 = 17.0;
+const TEXT: f32 = 13.5;
+const NAME: f32 = 12.0;
+const KEY: f32 = 11.5;
 
-/// Where a button is on the controller of the right hand, px, and its radius. The left one is the
-/// mirror image.
-fn place(model: Model, part: Part) -> (Vec2, f32) {
-    let (x, y, r) = match (model, part) {
-        (Model::Wand, Part::Menu) => (48.0, 78.0, 4.5),
-        (Model::Wand, Part::Stick) => (48.0, 106.0, 14.0),
-        (Model::Wand, Part::Trigger) => (67.0, 138.0, 4.0),
-        (Model::Wand, Part::Grip) => (36.0, 170.0, 4.0),
-        (Model::Generic, Part::Menu) => (48.0, 44.0, 4.5),
-        (Model::Generic, Part::Stick) => (48.0, 70.0, 12.0),
-        (_, Part::Trigger) => (50.0, 17.0, 4.0),
-        (Model::Index, Part::Grip) => (48.0, 150.0, 4.0),
-        (_, Part::Grip) => (28.0, 142.0, 4.0),
-        (Model::Index, Part::High) => (35.0, 41.0, 7.0),
-        (Model::Index, Part::Low) => (33.0, 59.0, 7.0),
-        (Model::Index, Part::Stick) => (62.0, 80.0, 9.5),
-        (Model::Index, Part::Menu) => (48.0, 103.0, 4.5),
-        (_, Part::High) => (36.0, 43.0, 7.0),
-        (_, Part::Low) => (28.0, 60.0, 7.0),
-        (_, Part::Stick) => (61.0, 77.0, 11.0),
-        (_, Part::Menu) => (40.0, 91.0, 4.5),
-    };
-    (Vec2::new(x, y), r)
-}
-
-/// The outline of a controller, by the end of its image id: `index-left`.
-pub fn pad_svg(id: &str) -> Option<String> {
-    let (model, hand) = id.split_once('-')?;
-    let path = match model {
-        "index" => "M22 37Q22 26 34 26H62Q74 26 74 37V97Q74 110 62 112H34Q22 110 22 97ZM35 26C35 9 57 4 62 26M43.500 66a5.500 5.500 0 00-11 0V88a5.500 5.500 0 0011 0ZM28 111C32 140 32 170 34 198Q35 210 48 210Q61 210 62 198C64 170 64 140 68 111M38 128h20q3 0 3 3l-2 50q0 3-3 3H40q-3 0-3-3l-2-50q0-3 3-3ZM74 42C100 62 98 158 62 198",
-        "touch" => "M11 62a37 36 0 0174 0a37 36 0 01-74 0ZM33 29C33 6 62 2 68 32M25 90C29 130 30 160 31 196Q32 208 48 208Q64 208 65 196C66 160 68 130 72 90M27 124q7 0 7 7v22q0 7-7 7",
-        "wand" => "M18 36a30 26 0 0160 0a30 26 0 01-60 0ZM34 38a14 10 0 0128 0a14 10 0 01-28 0ZM33 59C32 90 30 110 32 130L35 200Q36 210 48 210Q60 210 61 200L64 130C66 110 64 90 63 59M64 126Q76 132 63 152M33 160h5v20h-4",
-        "generic" => "M18 58a30 30 0 0160 0V78a30 30 0 01-60 0ZM34 32C34 8 60 6 64 33M27 100C30 135 30 160 31 196Q32 208 48 208Q64 208 65 196C66 160 66 135 69 100M28 124q7 0 7 7v22q0 7-6 7",
-        _ => return None,
-    };
-    let turn = if hand == "left" { "translate(220 0) scale(-1 1) " } else { "" };
-    let x = (PAD.y - PAD.x) * 0.5;
-    Some(format!(
-        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 220 220'><path transform='{turn}translate({x} 0)' d='{path}' fill='none' stroke='#fff' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/></svg>"
-    ))
-}
-
-fn drawing(model: Model, left: bool) -> String {
-    let model = match model {
-        Model::Index => "index",
-        Model::Touch => "touch",
-        Model::Wand => "wand",
-        Model::Generic => "generic",
-    };
-    format!("file:pad-{model}-{}", if left { "left" } else { "right" })
+/// Where everything of one hand goes, px. Drawn as it is, and what the tests look at.
+struct Plan {
+    /// From the button to the name, for those that do something.
+    leads: Vec<(Part, Vec<Vec2>)>,
+    controls: Vec<(Part, Rect)>,
+    names: Vec<(Part, Rect)>,
+    /// None: how many more there are.
+    marks: Vec<Option<(Way, Vec2)>>,
+    texts: Vec<(String, Rect)>,
 }
 
 fn line(from: Vec2, to: Vec2, width: f32, color: Rgba) -> Primitive {
@@ -131,134 +98,130 @@ impl Look {
             self.legend_side(side, hand, origin, out);
         }
         // The key to the signs; the arrows need none.
-        let y = origin.y + SIZE.y - FOOT + 4.0;
+        let y = origin.y + SIZE.y - FOOT * 0.5;
         let signs = [(Way::Press, "press"), (Way::Hold, "hold"), (Way::DoubleHold, "double-tap, hold"), (Way::Release, "let go")];
-        let wide: Vec<f32> = signs.iter().map(|s| 14.0 + self.width(s.1, 10.0, 500)).collect();
-        let mut x = origin.x + (SIZE.x - wide.iter().sum::<f32>() - 22.0 * 3.0) * 0.5;
+        let wide: Vec<f32> = signs.iter().map(|s| 15.0 + self.width(s.1, KEY, 500)).collect();
+        let mut x = origin.x + (SIZE.x - wide.iter().sum::<f32>() - 28.0 * 3.0) * 0.5;
         for ((way, text), wide) in signs.into_iter().zip(wide) {
-            mark(way, Vec2::new(x, y + 7.0), AMBER.with_alpha(0.8), out);
-            self.text(text, 10.0, 500, PALE.with_alpha(0.8), x + 12.0, y, 120.0, out);
-            x += wide + 22.0;
+            mark(way, Vec2::new(x, y), AMBER.with_alpha(0.8), out);
+            self.text(text, KEY, 500, PALE.with_alpha(0.8), x + 15.0, y - KEY * 0.6, 140.0, out);
+            x += wide + 28.0;
         }
     }
 
-    fn legend_side(&mut self, side: &Side, hand: usize, origin: Vec2, out: &mut Vec<Primitive>) {
+    fn plan(&mut self, side: &Side, hand: usize, origin: Vec2) -> Plan {
         let (pad, left) = (side.pad, hand == 0);
         // From the middle outwards, for either hand.
         let at = |x: f32, y: f32| origin + Vec2::new(SIZE.x * 0.5 + if left { -x } else { x }, TOP + y);
-        let middle = at(FROM + PAD.x * 0.5, BODY * 0.5);
-        let square = Rect::new(middle.x - PAD.y * 0.5, middle.y - PAD.y * 0.5, PAD.y, PAD.y);
-        out.push(Primitive::Image(Image { id: drawing(pad.model, left), rect: square, tint: Some(PALE.with_alpha(0.75)) }));
-        let letter = at(FROM + PAD.x * 0.5, DOWN + 189.0);
-        self.centered(if left { "L" } else { "R" }, 11.0, 700, PALE.with_alpha(0.6), letter.x - 10.0, letter.y, 20.0, out);
-
+        let on = |x: f32, y: f32| at(FROM + x, DOWN + y);
         let parts = pad.parts();
-        // Hints of a part, and lines for it. What is more than the usual takes the free room.
-        let mut free = (BODY / LINE) as usize - parts.iter().map(|p| pad.lines(hand, *p)).sum::<usize>().min((BODY / LINE) as usize);
+        let mut plan = Plan { leads: Vec::new(), controls: Vec::new(), names: Vec::new(), marks: Vec::new(), texts: Vec::new() };
+        let kept: Vec<usize> = parts.iter().map(|p| pad.lines(hand, *p)).collect();
+        // What is more than the usual takes the free lines.
+        let mut free = LINES.saturating_sub(kept.iter().sum());
         let rows: Vec<(Vec<&Hint>, usize)> = parts
             .iter()
-            .map(|part| {
-                let mut hints: Vec<&Hint> = side.hints.iter().filter(|n| pad.part(hand, n.button) == Some(*part)).collect();
-                let kept = pad.lines(hand, *part);
-                let more = hints.len().saturating_sub(kept).min(free);
+            .zip(&kept)
+            .map(|(part, kept)| {
+                let hints: Vec<&Hint> = side.hints.iter().filter(|n| pad.part(hand, n.button) == Some(*part)).collect();
+                let more = hints.len().saturating_sub(*kept).min(free);
                 free -= more;
-                hints.truncate(kept + more);
                 (hints, kept + more)
             })
             .collect();
         let gap = (BODY - rows.iter().map(|r| r.1).sum::<usize>() as f32 * LINE) / parts.len() as f32;
         let mut y = gap * 0.5;
         for (&part, (hints, lines)) in parts.iter().zip(rows) {
-            let (on, down) = (!hints.is_empty(), BUTTONS.iter().any(|b| side.is_down(*b) && pad.part(hand, *b) == Some(part)));
-            let color = if down { AMBER } else if on { CYAN } else { PALE.with_alpha(0.28) };
-            let (spot, r) = place(pad.model, part);
-            let spot = spot + Vec2::Y * DOWN;
-            let button = at(FROM + spot.x, spot.y);
-            let first = y + LINE * 0.5;
-            if on {
-                // Level over the controller, so that it passes by the other buttons.
-                let bend = at(FROM + PAD.x, spot.y);
-                let faint = color.with_alpha(0.45);
-                let begin = at(FROM + spot.x + r, spot.y);
-                out.push(line(begin, bend, 1.0, faint));
-                out.push(line(bend, at(NAMES - 4.0, first), 1.0, faint));
+            let control = pads::control(pad.model, part);
+            let (spot, first) = (on(control.at.x, control.at.y), y + LINE * 0.5);
+            plan.controls.push((part, Rect::new(spot.x - control.half.x, spot.y - control.half.y, control.half.x * 2.0, control.half.y * 2.0)));
+            let wide = self.width(pad.name(hand, part), NAME, 700);
+            // Next to the line, so on the outer end of their column.
+            let inner = at(NAMES + NAME_ROOM - if left { 0.0 } else { wide }, first - NAME * 0.6);
+            plan.names.push((part, Rect::new(inner.x, inner.y, wide, NAME * 1.2)));
+            if !hints.is_empty() {
+                let mut lead: Vec<Vec2> = control.way.iter().map(|p| on(p.0, p.1)).collect();
+                if control.half.x == control.half.y && part != Part::Trigger {
+                    // From the rim of a round one.
+                    lead.insert(0, spot + (lead[0] - spot).normalize() * (control.half.x + 1.0));
+                }
+                lead.push(at(NAMES + NAME_ROOM + 5.0, first));
+                plan.leads.push((part, lead));
             }
-            out.push(disc(button.x, button.y, r, if down { AMBER } else { DARK }, Some(Border { width: 1.6, color }), None));
-            let name = pad.name(hand, part);
-            if matches!(part, Part::Low | Part::High) {
-                self.centered(name, 9.0, 700, if down { DARK } else if on { WHITE } else { color }, button.x - 8.0, button.y - 5.9, 16.0, out);
-            }
-            let ink = if on { WHITE } else { color };
-            self.outwards(name, NAME, 700, ink, at(NAMES, first - 6.5), left, out);
-            for (i, n) in hints.iter().enumerate() {
+            // The last line says how many there is no room for; a single one does so behind its text.
+            let shown = if hints.len() > lines { (lines - 1).max(1) } else { hints.len() };
+            let more = hints.len() - shown;
+            let single = more > 0 && lines == 1;
+            let room = if single { ROOM - COUNT } else { ROOM };
+            let more_line = (more > 0 && !single).then(|| (None, format!("+{more} more")));
+            let all = hints[..shown].iter().map(|h| (Some(h.way), h.text.to_string()));
+            for (i, (way, text)) in all.chain(more_line).enumerate() {
                 let row = first + i as f32 * LINE;
-                mark(n.way, at(MARKS + 8.0, row), AMBER, out);
-                self.outwards(&n.text, TEXT, 600, WHITE, at(TEXTS, row - 8.0), left, out);
+                let wide = self.width(&text, TEXT, 600).min(room);
+                let from = at(TEXTS + ROOM - if left { 0.0 } else { wide }, row - TEXT * 0.6);
+                plan.marks.push(way.map(|w| (w, at(MARKS, row))));
+                plan.texts.push((text, Rect::new(from.x, from.y, wide, TEXT * 1.2)));
+            }
+            if single {
+                let (text, r) = (format!("+{more}"), plan.texts[plan.texts.len() - 1].1);
+                let wide = self.width(&text, TEXT, 600);
+                plan.marks.push(None);
+                plan.texts.push((text, Rect::new(if left { r.right() + 5.0 } else { r.x - 5.0 - wide }, r.y, wide, r.h)));
             }
             y += lines as f32 * LINE + gap;
         }
+        plan
     }
 
-    /// A text that begins at `at`, or ends there on the left side.
-    #[allow(clippy::too_many_arguments)]
-    fn outwards(&mut self, text: &str, size: f32, weight: u16, color: Rgba, at: Vec2, left: bool, out: &mut Vec<Primitive>) {
-        let used = if left { self.width(text, size, weight).min(ROOM) } else { 0.0 };
-        self.text(text, size, weight, color, at.x - used, at.y, ROOM + 1.0, out);
+    fn legend_side(&mut self, side: &Side, hand: usize, origin: Vec2, out: &mut Vec<Primitive>) {
+        let (pad, left) = (side.pad, hand == 0);
+        let plan = self.plan(side, hand, origin);
+        let from = SIZE.x * 0.5 + if left { -FROM - pads::SIZE.x } else { FROM } - (pads::SQUARE - pads::SIZE.x) * 0.5;
+        let square = Rect::new(origin.x + from, origin.y + TOP + DOWN, pads::SQUARE, pads::SQUARE);
+        let mut image = |id, tint| out.push(Primitive::Image(Image { id, rect: square, tint }));
+        image(pads::id(pad.model, left, ""), None);
+        let color = |part| {
+            let down = BUTTONS.iter().any(|b| side.is_down(*b) && pad.part(hand, *b) == Some(part));
+            let on = plan.leads.iter().any(|l| l.0 == part);
+            (if down { AMBER } else if on { CYAN } else { PALE.with_alpha(0.45) }, on, down)
+        };
+        for (part, name) in [(Part::Trigger, "-trigger"), (Part::Grip, "-grip")] {
+            image(pads::id(pad.model, left, name), Some(color(part).0));
+        }
+        let mut letter = pads::letter(pad.model);
+        if left {
+            letter.x = pads::SIZE.x - letter.x;
+        }
+        let x = square.x + (pads::SQUARE - pads::SIZE.x) * 0.5 + letter.x;
+        self.centered(if left { "L" } else { "R" }, 12.0, 700, PALE.with_alpha(0.7), x - 10.0, square.y + letter.y - 7.2, 20.0, out);
+        for (part, lead) in &plan.leads {
+            for pair in lead.windows(2) {
+                out.push(line(pair[0], pair[1], 1.2, color(*part).0.with_alpha(0.65)));
+            }
+        }
+        for &(part, r) in &plan.controls {
+            let (color, on, down) = color(part);
+            if matches!(part, Part::Trigger | Part::Grip) {
+                continue;
+            }
+            let (x, y) = (r.x + r.w * 0.5, r.y + r.h * 0.5);
+            out.push(disc(x, y, r.w * 0.5, if down { AMBER } else { DARK }, Some(Border { width: 1.6, color }), None));
+            if matches!(part, Part::Low | Part::High) {
+                self.centered(pad.name(hand, part), 9.0, 700, if down { DARK } else if on { WHITE } else { color }, x - 8.0, y - 5.4, 16.0, out);
+            }
+        }
+        for &(part, r) in &plan.names {
+            let (color, on, _) = color(part);
+            self.text(pad.name(hand, part), NAME, 700, if on { WHITE } else { color }, r.x, r.y, NAME_ROOM + 4.0, out);
+        }
+        for (mark_, (text, r)) in plan.marks.iter().zip(&plan.texts) {
+            if let Some((way, at)) = mark_ {
+                mark(*way, *at, AMBER, out);
+            }
+            self.text(text, TEXT, 600, if mark_.is_some() { WHITE } else { PALE.with_alpha(0.7) }, r.x, r.y, r.w + 1.0, out);
+        }
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::input::hints::LONGEST;
-    use crate::legend::Pad;
-    use underworld_proto::display::DisplayList;
-    use underworld_ui::Fonts;
-
-    #[test]
-    fn every_controller_has_a_drawing_with_its_buttons_apart() {
-        for name in ["index", "touch", "generic", "steamvr:vive_controller"] {
-            let pad = Pad::named(name).unwrap();
-            for left in [true, false] {
-                assert!(super::super::icon_svg(&drawing(pad.model, left)).is_some(), "{name}");
-            }
-            let spots: Vec<_> = pad.parts().iter().map(|p| place(pad.model, *p)).collect();
-            for (i, a) in spots.iter().enumerate() {
-                assert!(a.0.x - a.1 > 0.0 && a.0.x + a.1 < PAD.x && a.0.y + a.1 < PAD.y);
-                for b in &spots[..i] {
-                    assert!(a.0.distance(b.0) > a.1 + b.1, "{name}: {a:?} {b:?}");
-                    assert!(a.0.y > b.0.y, "{name}: from top to bottom, or the lines cross");
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn full_lines_fit_and_no_button_moves_when_they_go() {
-        let (mut look, hash) = (Look::new(), Fonts::embedded().table_info().hash);
-        assert!(look.width("Copy instead", TEXT, 600) < ROOM && look.width("Move instead", TEXT, 600) < ROOM && look.width("Drag to move", TEXT, 600) < ROOM);
-        for name in ["index", "touch", "generic", "simple", "steamvr:knuckles", "steamvr:oculus_touch", "steamvr:vive_controller"] {
-            let pad = Pad::named(name).unwrap();
-            let note = |button, way| Hint { button, way, text: "m".repeat(LONGEST).into() };
-            let mut notes = vec![note(Button::Trigger, Way::Press), note(Button::Grip, Way::Release), note(Button::A, Way::Press)];
-            notes.extend([Way::Up, Way::Down, Way::HoldDown, Way::Right].map(|w| note(Button::Stick, w)));
-            notes.extend([Way::Press, Way::Hold, Way::DoubleHold].map(|w| note(Button::B, w)));
-            notes.extend([Way::Press, Way::Hold].map(|w| note(Button::Menu, w)));
-            let mut names = Vec::new();
-            for notes in [notes, Vec::new()] {
-                let side = Side { pad, hints: notes, down: 1 << Button::Trigger as u8 };
-                let mut list = DisplayList::new(SIZE.to_array(), 2.0);
-                look.legend(&Arc::new([side.clone(), side]), Vec2::ZERO, &mut list.prims);
-                list.font_table_hash = Some(hash);
-                crate::panels::module_panels::validate(&list, hash).unwrap();
-                let runs: Vec<_> = list.prims.iter().filter_map(|p| if let Primitive::Text(r) = p { Some(r) } else { None }).collect();
-                for r in &runs {
-                    let end = r.origin[0] + r.glyphs.last().map_or(0.0, |g| g.x);
-                    assert!(r.origin[0] >= 0.0 && end < SIZE.x && r.origin[1] < SIZE.y, "{name}: {end}");
-                }
-                names.push(runs.iter().filter(|r| r.size == NAME && r.weight == 700).map(|r| r.origin).collect::<Vec<_>>());
-            }
-            assert_eq!(names[0], names[1], "{name}");
-        }
-    }
-}
+mod tests;

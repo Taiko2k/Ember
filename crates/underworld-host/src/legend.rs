@@ -93,15 +93,15 @@ impl Pad {
         })
     }
 
-    /// The buttons it has, from top to bottom.
+    /// The buttons it has, from top to bottom in the legend.
     pub fn parts(self) -> &'static [Part] {
         use Part::*;
         match (self.model, self.bound) {
-            (Model::Index | Model::Touch, _) => &[Trigger, High, Low, Stick, Menu, Grip],
-            (Model::Wand, _) => &[Menu, Stick, Trigger, Grip],
+            (Model::Index | Model::Touch, _) => &[Trigger, Stick, High, Low, Menu, Grip],
+            (Model::Wand, _) => &[Trigger, Menu, Stick, Grip],
             (_, Bound::Simple) => &[Trigger, Menu],
             (_, Bound::Few) => &[Trigger, Stick, Grip],
-            _ => &[Trigger, Menu, Stick, Grip],
+            _ => &[Trigger, Stick, Menu, Grip],
         }
     }
 
