@@ -8,7 +8,7 @@
 use serde::Deserialize;
 use serde_json::json;
 use underworld_proto::{Button, Command, CommandId, CommandKind, Hand, ObjectKind, ObjectRef, Output, PanelDesc, PanelId, PanelUpdate, Placement, PointerKind, Pose, SoundCue};
-use underworld_proto::display::{Fill, Rgba, Shadow};
+use underworld_proto::display::{DisplayList, Fill, GlyphRun, Primitive, Rgba, Shadow};
 use underworld_proto::object::ObjectUpdate;
 use underworld_ui::{AlignItemsReexport as Align, Div, Fonts, Id, PanelSize, TextStyle, Theme, Ui, shorten};
 
@@ -623,6 +623,28 @@ impl Default for Preview {
     }
 }
 
+/// So far from the letters their shadow goes, px, and how dark it is there.
+const SHADE: [(f32, f32); 4] = [(1.2, 0.30), (2.6, 0.16), (4.6, 0.07), (7.0, 0.035)];
+
+/// Puts a soft shadow in the shape of the letters behind all text. A box behind a line would show
+/// its ends where no panel hides them.
+fn shade(mut list: DisplayList, color: Rgba) -> DisplayList {
+    let prims = std::mem::take(&mut list.prims);
+    for p in prims {
+        if let Primitive::Text(run) = &p {
+            for (far, dark) in SHADE.iter().rev() {
+                for turn in 0..12 {
+                    let (y, x) = (turn as f32 / 12.0 * std::f32::consts::TAU).sin_cos();
+                    let origin = [run.origin[0] + x * far, run.origin[1] + y * far + 1.0];
+                    list.prims.push(Primitive::Text(GlyphRun { origin, color: color.with_alpha(*dark), ..run.clone() }));
+                }
+            }
+        }
+        list.prims.push(p);
+    }
+    list
+}
+
 impl Preview {
     pub fn set_theme(&mut self, toml: &str) {
         let changed = if toml.trim().is_empty() { self.ui.set_theme(Theme::default()) } else { self.ui.reload_theme(toml).unwrap_or(false) };
@@ -646,7 +668,8 @@ impl Preview {
         let Some(f) = &self.file else { return };
         let ui = &mut self.ui;
         ui.clear();
-        // That of the status row, but darker: these letters are smaller, and may be over a bright window.
+        // That of the status row, but darker, as this may be over a bright window. The letters have
+        // their own, see [`shade`].
         let halo = ui.theme().shadow("status").map(|h| Shadow { blur: 10.0, spread: 3.0, color: h.color.with_alpha(0.85), ..h });
         // All along the edge next to the icons.
         let side = Align::FLEX_END;
@@ -689,16 +712,14 @@ impl Preview {
         let own = picture.filter(|p| p.0.id != f.icon).map_or(LARGE_PICTURE[0], |p| p.1);
         let room = own.max(LARGE_TEXT);
         for line in crate::pages::two_lines(&f.name, (room / 14.0) as usize).iter().filter(|l| !l.is_empty()) {
-            let row = ui.add(text, float(Div::new()));
-            ui.label(row, line, "row_title");
+            ui.label(text, line, "row_title");
         }
         // Until the length of a film is known, its place is kept.
         let length = f.length.as_deref().unwrap_or(if f.film { "–:––" } else { "" });
         let day = f.date.split(',').next().filter(|_| !f.film && own >= 420.0).unwrap_or_default();
         let facts: Vec<&str> = [&f.label, length, &f.size, day].into_iter().filter(|s| !s.is_empty()).collect();
-        let row = ui.add(text, float(Div::new()));
-        let style = TextStyle { color: ui.color("secondary"), ..ui.text_style("help") };
-        ui.label_styled(row, &facts.join("  ·  "), style, 0.0, false);
+        let style = TextStyle { color: ui.text_style("row_title").color.with_alpha(0.86), weight: 500, ..ui.text_style("help") };
+        ui.label_styled(text, &facts.join("  ·  "), style, 0.0, false);
     }
 
     /// `anchor`: the left edge of the rail's buttons, at the top. `beside`: how much of the space to
@@ -723,6 +744,8 @@ impl Preview {
         let pose = Self::pose(anchor, beside);
         let placement = Placement::Anchor(pose);
         let display = self.ui.update().cloned().or_else(|| self.sent.is_none().then(|| self.ui.current().cloned()).flatten());
+        let shadow = self.ui.theme().shadow("status").map(|h| h.color);
+        let display = display.map(|d| if let Some(c) = shadow { shade(d, c) } else { d });
         match display {
             Some(display) if self.sent.is_none() => {
                 out.panels.push(PanelUpdate::Set { id: PREVIEW, desc: PanelDesc { width_m: LARGE[0] * MM, placement, display, interactive: false, accepts: Vec::new() } });
@@ -857,6 +880,21 @@ mod tests {
         p.set_file("{}").unwrap();
         p.output(anchor, 0.0, &mut out);
         assert!(matches!(out.panels[..], [PanelUpdate::Remove { id: PREVIEW }]));
+    }
+
+    #[test]
+    fn the_shadow_of_the_preview_has_the_shape_of_its_letters() {
+        let mut p = Preview::default();
+        p.set_file(&json!({ "name": "Some notes.txt", "icon": "file:document", "tint": "#FFFFFF", "label": "TXT", "size": "6 bytes" }).to_string()).unwrap();
+        let mut out = Output::default();
+        p.output(Pose { pos: [0.0; 3], rot: [0.0, 0.0, 0.0, 1.0] }, 0.0, &mut out);
+        let [PanelUpdate::Set { desc, .. }] = &out.panels[..] else { panic!() };
+        let runs: Vec<_> = desc.display.prims.iter().filter_map(|p| if let Primitive::Text(r) = p { Some(r) } else { None }).collect();
+        let (letters, shadow): (Vec<&GlyphRun>, Vec<&GlyphRun>) = runs.iter().partition(|r| r.color.0[3] > 128);
+        assert!(!letters.is_empty() && shadow.len() == letters.len() * SHADE.len() * 12);
+        assert!(shadow.iter().all(|s| letters.iter().any(|l| l.glyphs == s.glyphs && (l.origin[0] - s.origin[0]).abs() < 8.0)));
+        // Only the icon still has a round one.
+        assert!(desc.display.prims.iter().all(|p| !matches!(p, Primitive::Rect { rect, shadow: Some(_), .. } if rect.w != LARGE_ICON)));
     }
 
     #[test]
