@@ -345,6 +345,28 @@ fn a_window_is_asked_for_its_folder_first() {
 }
 
 #[test]
+fn a_folder_on_the_page_is_a_target_that_glows() {
+    let mut r = Range::new("gun-page");
+    r.load(Node::Move);
+    r.pick_up();
+    r.aim(None, Behind::Panel);
+    assert_eq!(r.files.gun_page(H), None);
+    let (cats, from) = (r.dir.join("cats"), r.dir.join("from"));
+    let gun = r.gun;
+    let on = |r: &mut Range, p: &Path| r.files.gun(gun).unwrap().aim.as_mut().unwrap().spot = Spot::Page(p.into());
+    on(&mut r, &from);
+    assert_eq!(r.files.gun_page(H), None, "it comes from there");
+    on(&mut r, &cats);
+    assert_eq!(r.files.gun_page(H), Some((gun, true, cats)));
+    r.files.press_held(H);
+    r.wait("cats", 1);
+    // An object is no page.
+    let dogs = r.dogs;
+    r.aim(Some(dogs), Behind::Panel);
+    assert_eq!(r.files.gun_page(H), None);
+}
+
+#[test]
 fn its_pictures_are_there_and_go_with_it() {
     let mut r = Range::new("gun-pictures");
     r.load(Node::Copy);

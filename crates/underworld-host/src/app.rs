@@ -914,6 +914,9 @@ fn run_inner(
             let first_win = win_panels.first().map(|p| p.px_to_world((p.source[0] + 0.3 * p.source[2], p.source[1] + 0.4 * p.source[3])));
             let target = named.or(first_win).or(mpanels.first_center()).unwrap_or(c);
             let origin = c + r * Vec3::new(0.25, -0.35, 0.6);
+            // The laser of a gun starts beside the hand.
+            let beside = files.gun_ray(1).map_or(Vec3::ZERO, |(from, way)| (from - origin).reject_from_normalized(way));
+            let target = target - beside;
             hands[1].aim = Some(crate::xr::math::to_posef(origin, Quat::from_rotation_arc(Vec3::NEG_Z, (target - origin).normalize())));
         }
         fake_stick = fake_stick.filter(|s| s.1 > frame_no);
@@ -1453,7 +1456,8 @@ fn run_inner(
             for (from, to, node) in files.bolts() {
                 let Some(d) = (to - from).try_normalize() else { continue };
                 let rot = Quat::from_rotation_arc(Vec3::NEG_Z, d);
-                let bright = wire_color(node) * 2.0 + Vec3::splat(0.4);
+                // Not white: windows often are.
+                let bright = wire_color(node) * 1.3;
                 // Thicker than a laser.
                 for side in [Vec3::ZERO, Vec3::X, Vec3::NEG_X, Vec3::Y, Vec3::NEG_Y] {
                     let middle = (from + to) * 0.5 + rot * side * 0.003;

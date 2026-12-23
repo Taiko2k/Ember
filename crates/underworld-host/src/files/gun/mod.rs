@@ -287,6 +287,17 @@ impl Files {
     /// hand. Called every frame.
     fn preview_ready(&mut self, _file: Option<PathBuf>) {}
 
+    /// What a shot now does on that page, for its glow: the gun, whether it moves, and the folder.
+    #[allow(dead_code, reason = "for the file manager page, which comes with its own branch")]
+    pub(super) fn gun_page(&self, hand: usize) -> Option<(u32, bool, PathBuf)> {
+        let id = self.gun_in(hand)?;
+        let on_page = matches!(self.objects[&id].gun()?.aim.as_ref()?.spot, Spot::Page(_));
+        match self.gun_target(id).ok()? {
+            Target::Folder(p) if on_page => Some((id, self.gun_node(id) == Node::Move, p)),
+            _ => None,
+        }
+    }
+
     // ---- in the hand
 
     /// The gun that a hand has.
@@ -727,8 +738,15 @@ pub(super) fn sheets(o: &mut Object, face: GunFace, look: &mut Look, eye: Vec3, 
         (Some(_), Some((_, d))) if o.body.holder().is_some() => (pos + rot * d.middle, rot * Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)),
         _ => (o.body.pos, o.body.shown_rot(eye)),
     };
-    let lists = look.gun(&face, gun.drawn.as_ref());
+    let flat = face.flat.is_some();
+    let mut lists = look.gun(&face, gun.drawn.as_ref().filter(|d| d.flat.is_some() == flat));
+    let mut poses = [screen(&model.picture_screen), screen(&model.name_screen), frame];
+    if flat {
+        // Sheets are drawn in their order: a picture of the gun comes behind its screens.
+        lists.rotate_right(1);
+        poses.rotate_right(1);
+    }
     o.gun_mut().unwrap().drawn = Some(face);
-    (lists, [screen(&model.picture_screen), screen(&model.name_screen), frame])
+    (lists, poses)
 }
 
