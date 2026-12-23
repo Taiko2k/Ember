@@ -56,6 +56,7 @@ mod player;
 mod playing;
 mod preview;
 mod shown;
+mod spacing;
 mod target;
 // Not in use yet. Remove the attribute with the first use.
 #[cfg_attr(not(test), expect(dead_code))]
@@ -478,6 +479,8 @@ pub struct Files {
     keyboard_rays: [Option<(Pose, f32)>; 2],
     /// What a held object is close to.
     meets: [Option<Meet>; 2],
+    /// Resting objects make room for each other.
+    spacing: spacing::Spacing,
     /// The reason that stands beside a wire's end, with its scale.
     tag: Option<(Side, f32)>,
     /// The open menu and its object.
@@ -571,6 +574,7 @@ impl Files {
             ends: [None; 2],
             keyboard_rays: [None; 2],
             meets: [None, None],
+            spacing: Default::default(),
             tag: None,
             menu: None,
             repeat: [0.0; 2],
@@ -1171,6 +1175,7 @@ impl Files {
         if self.writing.is_some_and(|id| !self.objects.get(&id).is_some_and(|o| o.body.real())) {
             self.writing = None;
         }
+        self.space_out(dt, floor);
         self.before = (self.on_part, self.over);
         self.caught_before = std::mem::take(&mut self.caught);
         self.point_at_nothing();
@@ -3546,6 +3551,69 @@ mod tests {
         r.files.move_drop(b, to, r.now);
         r.until(|f| !f.objects.contains_key(&a) && !f.objects.contains_key(&b));
         assert!(dir.join("to/b.png").exists() && r.dismissals().is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // ---- making room
+
+    /// Seconds with the hand far away from everything.
+    fn wait(r: &mut Rig, seconds: f32) {
+        for _ in 0..(seconds * 90.0) as i32 {
+            r.now += 1.0 / 90.0;
+            r.files.frame(r.now, 1.0 / 90.0, [None; 2], HEAD, None);
+        }
+    }
+
+    #[test]
+    fn resting_objects_make_room_but_not_under_a_laser() {
+        let mut r = Rig::new();
+        r.run(&[], 1);
+        let at = Vec3::new(0.0, 1.3, -0.7);
+        let (a, b) = (r.taken(gizmos::FOLDER, at), r.taken(gizmos::FOLDER, at + Vec3::X * 0.04));
+        wait(&mut r, 0.9);
+        assert_eq!((r.body(a).pos, r.body(b).pos), (at, at + Vec3::X * 0.04), "a moment to look at it");
+        // A laser stays on the first one, on its left edge.
+        let left = at - Vec3::X * (r.body(a).half.x - 0.01);
+        for _ in 0..900 {
+            r.files.point(0, front(left), 9.0);
+            assert_eq!(r.files.over[0], Some(a));
+            wait(&mut r, 0.012);
+        }
+        assert_eq!(r.body(a).pos, at);
+        assert!(r.files.apart(a, b) > 0.03 && r.files.apart(b, a) > 0.03);
+        // Then there is room, and no reason to move.
+        let was = r.body(b).pos;
+        wait(&mut r, 5.0);
+        assert_eq!((r.body(a).pos, r.body(b).pos), (at, was));
+        // The same with an open menu.
+        r.files.objects.get_mut(&b).unwrap().body.pos = at;
+        r.files.open_menu(0, a);
+        wait(&mut r, 6.0);
+        assert!(r.files.menu.is_some() && r.body(a).pos == at && r.body(b).pos != at);
+    }
+
+    #[test]
+    fn a_held_one_pushes_nobody_and_what_is_joined_stays_joined() {
+        let (mut r, _asks, id) = mill();
+        let dir = place("room");
+        let gizmo = r.body(id).pos;
+        let b = r.real(vec![dir.join("b.png")], gizmo + Vec3::X * (r.body(id).half.x + 0.05));
+        let hold = |r: &mut Rig| r.files.objects.get_mut(&b).unwrap().body.grip(1, HAND);
+        hold(&mut r);
+        r.run(&[], 400);
+        assert_eq!(r.body(id).pos, gizmo);
+        r.files.grip_up(1);
+        assert_eq!(inputs(&r, id)[0], "b.png");
+        // A third one on top: the two go together.
+        let c = r.taken(gizmos::FOLDER, gizmo - Vec3::X * 0.05);
+        let shape = r.body(b).pos - r.body(id).pos;
+        wait(&mut r, 15.0);
+        assert!(r.body(id).pos.distance(gizmo) > 0.01, "it moved");
+        assert!((r.body(b).pos - r.body(id).pos).abs_diff_eq(shape, 1e-5));
+        assert!(r.files.apart(c, id) > 0.03 && r.files.apart(c, b) > 0.03);
+        hold(&mut r);
+        r.run(&[], 5);
+        assert_eq!(inputs(&r, id)[0], "b.png");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -224,6 +224,8 @@ found, with GNOME Files. In the headset:
 - [ ] Rename: hold B and say a name while pointing at a window: it goes into the box and not into the window, and the extension stays. Underworld's keyboard types into the box. Rename changes the name on the object, in the file manager and in an open folder. A name that is taken is refused.
 - [ ] Move the desk's mouse a little, then drag from a ring to a window: it still copies.
 - [ ] With six objects out, one of them an open folder, everything stays smooth.
+- [ ] Let go of several objects in one place and take the hands away: after a second they part slowly, up, down and to the sides, and stop. Is the speed right, and the space between them? One under the laser, or with its menu open, stays where it is.
+- [ ] Bring a file to a gizmo that lies among others: nothing slips away from the file, and once joined the two move together and stay connected.
 - [ ] Scrolling, text selection and moving windows work as before.
 
 ### Audio and video files

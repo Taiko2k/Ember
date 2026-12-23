@@ -323,6 +323,35 @@ impl Body {
         if (self.rot.inverse() * (eye - self.pos)).z < 0.0 { self.rot * Quat::from_rotation_y(std::f32::consts::PI) } else { self.rot }
     }
 
+    /// How far it reaches to either side with its nodes and its button, and its lower end from the
+    /// centre, m.
+    pub fn outline(&self) -> (f32, f32) {
+        let radius = NODE_RADIUS_EM * EM;
+        let sheet = (self.half.x + DOTS_RADIUS_EM * EM, -self.half.y);
+        match &self.ports {
+            Some(ports) => ports.iter().fold(sheet, |(side, low), (_, at)| (side.max(at.x.abs() + radius), low.min(at.y - radius))),
+            None => (sheet.0, sheet.1 - NODE_DROP_EM * EM - radius),
+        }
+    }
+
+    /// Where it is, or will come to rest by itself. None: that is not for it to say, or it will
+    /// be gone.
+    pub fn end(&self, head: Vec3) -> Option<Pose> {
+        if self.leaves.is_some() {
+            return None;
+        }
+        match self.state {
+            State::Resting => Some((self.pos, self.rot)),
+            State::Arriving { to } => Some((to, self.rot)),
+            State::Flying { vel, spin, drag, limit } => {
+                let to = self.pos + vel / drag;
+                // The spin slows down twice as fast.
+                (head.distance(to) <= limit).then(|| (to, (Quat::from_scaled_axis(spin / (2.0 * drag)) * self.rot).normalize()))
+            }
+            State::Held { .. } | State::Transient { .. } | State::Vanishing { .. } => None,
+        }
+    }
+
     /// Its nodes, from the centre. Of a file: copy left, move right.
     pub fn ports(&self) -> Vec<(Node, Vec2)> {
         let file = |(node, side)| (node, Vec2::new(side * EM, -self.half.y - NODE_DROP_EM * EM));
