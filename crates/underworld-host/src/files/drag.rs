@@ -327,7 +327,8 @@ impl Files {
                 self.undo(n);
             }
             None if click => self.click_node(n.hand, n.object, n.node),
-            None if self.browser_target(n.hand).is_some() => {
+            // A gun may point at the page by now, but its shot was made at a window.
+            None if n.node != Node::Shot && self.browser_target(n.hand).is_some() => {
                 let (id, node, folder) = (n.object, n.node, self.browser_target(n.hand).unwrap());
                 self.undo(n);
                 self.wire_to_page(id, node, folder);
