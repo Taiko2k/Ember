@@ -41,6 +41,9 @@ def outside(part):
     else:
         env.update(EMBER_KDE_NO_REFRESH="1", CARGO_TARGET_DIR=os.path.dirname(BIN), XDG_CURRENT_DESKTOP="KDE")
         subprocess.run([ROOT + "/tools/install-kde.sh"], env=env, check=True, stdout=subprocess.DEVNULL)
+        with open(env["XDG_DATA_HOME"] + "/applications/org.ember.probe.desktop", "w") as f:  # the desk's mouse
+            f.write(f"[Desktop Entry]\nType=Application\nName=Probe\nExec={BIN}/examples/wl-probe\nX-KDE-Wayland-Interfaces="
+                    "zkde_screencast_unstable_v1,org_kde_kwin_fake_input,kde_output_management_v2,kde_output_device_registry_v2\n")
     env.update(GTK_A11Y="none", GDK_DEBUG="no-portals", TEST_TMP=tmp, WAYLAND_DISPLAY="ember-test", GDK_BACKEND="wayland",
                RUST_LOG=env.get("RUST_LOG", "info"))
     try:
@@ -53,6 +56,9 @@ def outside(part):
 
 
 if "TEST_TMP" not in os.environ:
+    for package, helper in (("ember-dnd", "dnd-probe"), ("ember-kde", "wl-probe")):
+        subprocess.run(["cargo", "build", "-q", "--release", "-p", package, "--example", helper], cwd=ROOT, check=True,
+                       env={**os.environ, "CARGO_TARGET_DIR": os.path.dirname(BIN)})
     with ThreadPoolExecutor() as pool:
         sys.exit(max(pool.map(outside, PARTS or ALL)))
 
@@ -404,7 +410,9 @@ def host_main():
     press("stick:0,1")
     time.sleep(0.6)
     capture("2-expanded")
-    press("a")
+    m = len(lines("host"))
+    press("down", "up")
+    check("the trigger closes it again", said(m, "compact"))
     time.sleep(0.4)
     capture("3-compact")
     press("ungrip")
@@ -413,6 +421,16 @@ def host_main():
     print("-- from the node into a window")
     n, b = len(lines("host")), len(lines("B"))
     aim("node:0")
+    # As when the desk's mouse has been moved: the pointer is no longer VR's.
+    time.sleep(0.3)
+    if PART == "gnome":
+        shell("Main.extensionManager.lookup('ember@ember.local').stateObj._returnPointer()")
+    else:
+        mouse = spawn("mouse", [BIN + "/examples/wl-probe"], stdin=subprocess.PIPE)
+        time.sleep(0.3)
+        mouse.stdin.write("move 300 300\n")
+        mouse.stdin.flush()
+    time.sleep(0.3)
     press("down")
     check("the node starts a drag", said(n, "dragging from"))
     aim("B", 0.4, 0.5)
@@ -430,6 +448,13 @@ def host_main():
     time.sleep(0.2)
     press("up")
     check("in the air nothing is dropped, and the object stays", said(n, "not dropped"))
+
+    time.sleep(1.1)  # one more line of numbers
+    log = lines("host")
+    first = next(i for i, g in enumerate(log) if "is there" in g)
+    count = lambda part: [int(g.split(" layers ")[1].split()[0]) for g in part if "] 1s: " in g]
+    before, after = count(log[:first]), count(log[first:])
+    check("objects are no layers of the runtime's", before and after and after[-1] <= before[-1], f"{before} {after}")
 
     print("-- a folder")
     # Out of the way: thrown, once it is in the hand again.

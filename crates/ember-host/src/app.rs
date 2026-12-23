@@ -344,6 +344,7 @@ fn run_inner(
     let mut layout_checked = false;
     let mut windows = Windows::new(color_format, args.kernel, args.oversample);
     let mut mpanels = ModulePanels::new(color_format);
+    mpanels.files_in_scene = projection_layers;
     let mut win_panels: Vec<WinPanel> = Vec::new();
     let mut fallback_layout: (u64, WindowLayout) = (u64::MAX, WindowLayout::default());
     let mut owner_rot = Quat::IDENTITY;
@@ -1557,6 +1558,12 @@ fn run_inner(
             if swallow_select[hand] || keyboard_input_blocked[hand] {
                 return false;
             }
+            // The trigger does the same as A for a held file object.
+            if files.holding(hand) {
+                files.toggle_picture(hand);
+                swallow_select[hand] = true;
+                return false;
+            }
             if orb_hit[hand].is_none() {
                 return true;
             }
@@ -2601,13 +2608,20 @@ fn run_inner(
                     mpanels.occluders(&mut scene.occluders, OCCLUDER_BEHIND);
                 }
                 let eyes = [to_vec3(views[0].pose.position), to_vec3(views[1].pose.position)];
+                let objects = if visible { mpanels.objects(layers::eye_midpoint(&views)) } else { Vec::new() };
+                lasers.prepare_objects(cmd, &objects);
                 pass(&laser_color, &laser_depth, false, &|| {
                     lasers.record_occluders(cmd, eye_extent, &scene);
                     if let (true, true, Some(o)) = (visible, anchor.is_some() && agent.is_some(), orb.as_ref()) {
                         o.draw(cmd, eye_extent, &vps, eyes);
                     }
+                    lasers.record_frames(cmd, &scene);
+                    if let Err(e) = lasers.record_objects(cmd, eye_extent, &objects) {
+                        log::error!("[files] drawing the objects: {e:#}");
+                    }
                     lasers.record_pointers(cmd, &scene);
                 });
+                lasers.finish_objects(cmd, &objects);
                 device.cmd_write_timestamp2(cmd, vk::PipelineStageFlags2::BOTTOM_OF_PIPE, query_pool, 3);
                 if eyes_now {
                     let ls = build_layers(over_game, &env_color, rt.as_ref().filter(|x| x.caps().depth).map(|_| &env_depth), &laser_color, &windows, shown_panels, &mpanels, visible, layers::eye_midpoint(&views));
@@ -2652,6 +2666,8 @@ fn run_inner(
                             u.cam_pos[i] = pos.extend(1.0);
                         }
                         lasers.update_uniforms(&u);
+                        let objects = if visible { mpanels.objects(pos) } else { Vec::new() };
+                        lasers.prepare_objects(cmd, &objects);
                         rig.record_passes(
                             &device,
                             cmd,
@@ -2668,9 +2684,14 @@ fn run_inner(
                                 if let (true, true, Some(o)) = (visible, anchor.is_some() && agent.is_some(), orb.as_ref()) {
                                     o.draw(cmd, ext, &[vp, vp], [pos, pos]);
                                 }
+                                lasers.record_frames(cmd, &scene);
+                                if let Err(e) = lasers.record_objects(cmd, ext, &objects) {
+                                    log::error!("[files] drawing the objects: {e:#}");
+                                }
                                 lasers.record_pointers(cmd, &scene);
                             },
                         );
+                        lasers.finish_objects(cmd, &objects);
                         let ls = build_layers(over_game, &rig.env_color, rt.as_ref().filter(|x| x.caps().depth).map(|_| &rig.env_depth), &rig.laser_color, &windows, shown_panels, &mpanels, visible, pos);
                         rig.compositor.record(cmd, [vp, vp], &layers::for_composite(&ls))?;
                         device.end_command_buffer(cmd)?;

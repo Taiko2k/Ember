@@ -21,6 +21,7 @@ use ember_proto::{ModuleId, PanelId, Placement};
 use ember_ui::render::Renderer;
 
 use super::windows::{FOOTPRINT_HYSTERESIS, fits, roomy};
+use crate::gfx::scene::ObjectDraw;
 use crate::gfx::device::VkContext;
 use crate::gfx::ui::{UiGfx, glass_view};
 use crate::modules::retained::Retained;
@@ -147,6 +148,9 @@ pub struct ModulePanels {
     pub window_shadows: Vec<super::window_shadow::Host>,
     /// Panels of file objects that are not opaque.
     pub file_opacity: std::collections::HashMap<PanelId, f32>,
+    /// File objects are drawn into the lasers layer ([`Self::objects`]) instead of being layers of
+    /// their own: there can be many, and each layer costs the runtime time in every frame.
+    pub files_in_scene: bool,
     format: vk::Format,
     drawing: Vec<Key>,
     font_hash: u64,
@@ -213,6 +217,7 @@ impl ModulePanels {
             window_shadows: Vec::new(),
             file_opacity: Default::default(),
             map: BTreeMap::new(),
+            files_in_scene: false,
             format,
             drawing: Vec::new(),
             font_hash: ember_ui::Fonts::embedded().table_info().hash,
@@ -396,7 +401,8 @@ impl ModulePanels {
             let cap = if shadow { roomy(need) } else { need };
             let mut replacement = if recreate {
                 Some(Chain::new(
-                    f,
+                    // A picture we read ourselves must not be the runtime's.
+                    if self.files_in_scene && k.0 == crate::files::MODULE { &Factory::Local } else { f },
                     vkc,
                     self.format,
                     cap,
@@ -517,11 +523,43 @@ impl ModulePanels {
                 0
             };
             if key.0 == crate::files::MODULE {
-                out.push(s.layer(crate::files::family(key.1), false));
+                if !self.files_in_scene {
+                    out.push(s.layer(crate::files::family(key.1), false));
+                }
                 continue;
             }
             out.push(s.layer(family, family != 0));
         }
+    }
+
+    /// The sheets of the file objects for the lasers layer, far to near.
+    pub fn objects(&self, head: Vec3) -> Vec<ObjectDraw> {
+        if !self.files_in_scene {
+            return Vec::new();
+        }
+        // An object is as near as its nearest sheet; its own sheets go from back to front.
+        let mut near = BTreeMap::new();
+        for (key, s) in self.visible().filter(|(key, _)| key.0 == crate::files::MODULE) {
+            let d = near.entry(crate::files::family(key.1)).or_insert(f32::INFINITY);
+            *d = s.pos.distance(head).min(*d);
+        }
+        let mut sheets: Vec<_> = self
+            .visible()
+            .filter(|(key, _)| key.0 == crate::files::MODULE)
+            .filter_map(|(key, s)| {
+                let i = s.chain.acquired.or(s.chain.last)?;
+                let Layer::Panel { size, used, .. } = s.layer(0, false) else { return None };
+                let draw = ObjectDraw {
+                    image: s.chain.images[i],
+                    view: s.chain.views[i],
+                    model: Mat4::from_scale_rotation_translation(Vec3::new(size.0 / 2.0, size.1 / 2.0, 1.0), s.rot, s.pos),
+                    uv: [used.0 as f32 / s.chain.extent.width as f32, used.1 as f32 / s.chain.extent.height as f32],
+                };
+                Some((near[&crate::files::family(key.1)], draw))
+            })
+            .collect();
+        sheets.sort_by(|a, b| b.0.total_cmp(&a.0));
+        sheets.into_iter().map(|s| s.1).collect()
     }
 
     /// The window shadows: before the windows in `out`, since equal members of a family keep

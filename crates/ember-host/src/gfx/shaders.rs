@@ -18,6 +18,8 @@ pub const BUILTIN: &[(&str, &str)] = &[
     ("panel_curve.glsl", include_str!("../../shaders/panel_curve.glsl")),
     ("scene.vert", include_str!("../../shaders/scene.vert")),
     ("scene.frag", include_str!("../../shaders/scene.frag")),
+    ("object.vert", include_str!("../../shaders/object.vert")),
+    ("object.frag", include_str!("../../shaders/object.frag")),
     ("fullscreen.vert", include_str!("../../shaders/fullscreen.vert")),
     ("filter.glsl", include_str!("../../shaders/filter.glsl")),
     ("filter_h.frag", include_str!("../../shaders/filter_h.frag")),

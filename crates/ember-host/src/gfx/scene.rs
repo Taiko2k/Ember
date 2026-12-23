@@ -10,7 +10,7 @@ use ash::vk;
 use glam::{Mat4, Vec4};
 
 use super::device::VkContext;
-use super::image::HostBuffer;
+use super::image::{HostBuffer, barriers, transition};
 use super::shaders::{ShaderSet, module};
 
 const MODE_LASER: u32 = 2;
@@ -81,9 +81,23 @@ pub struct BorderDraw {
     pub color: Vec4,
 }
 
+/// One sheet of a file object: an image of the host's own, not a swapchain's.
+pub struct ObjectDraw {
+    pub image: vk::Image,
+    pub view: vk::ImageView,
+    /// Its pose, scaled to the half size.
+    pub model: Mat4,
+    /// The used part of the image.
+    pub uv: [f32; 2],
+}
+
+/// Sheets drawn at most in a frame.
+const MAX_SHEETS: usize = 96;
+
 struct Pipelines {
     blend: vk::Pipeline,
     occluder: vk::Pipeline,
+    object: vk::Pipeline,
 }
 
 pub struct LaserLayer {
@@ -95,6 +109,11 @@ pub struct LaserLayer {
     pool: vk::DescriptorPool,
     set: vk::DescriptorSet,
     ubo: HostBuffer,
+    /// For the sheets of file objects: `layout` with an image as set 1.
+    object_layout: vk::PipelineLayout,
+    image_layout: vk::DescriptorSetLayout,
+    image_pool: vk::DescriptorPool,
+    sampler: vk::Sampler,
     pipes: Pipelines,
 }
 
@@ -129,18 +148,44 @@ impl LaserLayer {
                 size: size_of::<PushConstants>() as u32,
             }];
             let layout = d.create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default().set_layouts(&[set_layout]).push_constant_ranges(&ranges), None)?;
-            let pipes = Self::build(d, layout, shaders, color_format, depth_format)?;
-            Ok(Self { device: d.clone(), color_format, depth_format, layout, set_layout, pool, set, ubo, pipes })
+            let bindings = [vk::DescriptorSetLayoutBinding::default()
+                .binding(0)
+                .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                .descriptor_count(1)
+                .stage_flags(vk::ShaderStageFlags::FRAGMENT)];
+            let image_layout = d.create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings), None)?;
+            let image_pool = d.create_descriptor_pool(
+                &vk::DescriptorPoolCreateInfo::default()
+                    .max_sets(MAX_SHEETS as u32)
+                    .pool_sizes(&[vk::DescriptorPoolSize { ty: vk::DescriptorType::COMBINED_IMAGE_SAMPLER, descriptor_count: MAX_SHEETS as u32 }]),
+                None,
+            )?;
+            let sampler = d.create_sampler(
+                &vk::SamplerCreateInfo::default()
+                    .mag_filter(vk::Filter::LINEAR)
+                    .min_filter(vk::Filter::LINEAR)
+                    .address_mode_u(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+                    .address_mode_v(vk::SamplerAddressMode::CLAMP_TO_EDGE),
+                None,
+            )?;
+            let object_layout =
+                d.create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default().set_layouts(&[set_layout, image_layout]).push_constant_ranges(&ranges), None)?;
+            let pipes = Self::build(d, [layout, object_layout], shaders, color_format, depth_format)?;
+            Ok(Self { device: d.clone(), color_format, depth_format, layout, set_layout, pool, set, ubo, object_layout, image_layout, image_pool, sampler, pipes })
         }
     }
 
-    fn build(d: &ash::Device, layout: vk::PipelineLayout, shaders: &ShaderSet, color: vk::Format, depth: vk::Format) -> Result<Pipelines> {
+    fn build(d: &ash::Device, [layout, object_layout]: [vk::PipelineLayout; 2], shaders: &ShaderSet, color: vk::Format, depth: vk::Format) -> Result<Pipelines> {
         let vert = module(d, shaders.get("scene.vert"))?;
         let frag = module(d, shaders.get("scene.frag"))?;
-        let stages = [
-            vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(vert).name(c"main"),
-            vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(frag).name(c"main"),
-        ];
+        let object_vert = module(d, shaders.get("object.vert"))?;
+        let object_frag = module(d, shaders.get("object.frag"))?;
+        let stages = |vert, frag| {
+            [
+                vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(vert).name(c"main"),
+                vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(frag).name(c"main"),
+            ]
+        };
         let vi = vk::PipelineVertexInputStateCreateInfo::default();
         let ia = vk::PipelineInputAssemblyStateCreateInfo::default().topology(vk::PrimitiveTopology::TRIANGLE_LIST);
         let vp = vk::PipelineViewportStateCreateInfo::default().viewport_count(1).scissor_count(1);
@@ -160,7 +205,7 @@ impl LaserLayer {
             .alpha_blend_op(vk::BlendOp::ADD)
             .color_write_mask(vk::ColorComponentFlags::RGBA)];
         let none = [vk::PipelineColorBlendAttachmentState::default().color_write_mask(vk::ColorComponentFlags::empty())];
-        let mk = |att: &[vk::PipelineColorBlendAttachmentState]| -> Result<vk::Pipeline> {
+        let mk = |stages: [vk::PipelineShaderStageCreateInfo; 2], layout, att: &[vk::PipelineColorBlendAttachmentState]| -> Result<vk::Pipeline> {
             let cb = vk::PipelineColorBlendStateCreateInfo::default().attachments(att);
             let mut rendering = vk::PipelineRenderingCreateInfo::default().view_mask(0b11).color_attachment_formats(&colors).depth_attachment_format(depth);
             let ci = vk::GraphicsPipelineCreateInfo::default()
@@ -177,10 +222,15 @@ impl LaserLayer {
                 .push_next(&mut rendering);
             Ok(unsafe { d.create_graphics_pipelines(vk::PipelineCache::null(), &[ci], None).map_err(|(_, e)| e)?[0] })
         };
-        let r = (|| Ok(Pipelines { blend: mk(&premul)?, occluder: mk(&none)? }))();
+        let r = (|| Ok(Pipelines {
+            blend: mk(stages(vert, frag), layout, &premul)?,
+            occluder: mk(stages(vert, frag), layout, &none)?,
+            object: mk(stages(object_vert, object_frag), object_layout, &premul)?,
+        }))();
         unsafe {
-            d.destroy_shader_module(vert, None);
-            d.destroy_shader_module(frag, None);
+            for m in [vert, frag, object_vert, object_frag] {
+                d.destroy_shader_module(m, None);
+            }
         }
         r
     }
@@ -188,11 +238,12 @@ impl LaserLayer {
     /// New shaders: build new pipelines; the old ones stay if that fails. The caller makes sure
     /// no frame using the old pipelines is in flight.
     pub fn rebuild(&mut self, shaders: &ShaderSet) -> Result<()> {
-        let p = Self::build(&self.device, self.layout, shaders, self.color_format, self.depth_format)?;
+        let p = Self::build(&self.device, [self.layout, self.object_layout], shaders, self.color_format, self.depth_format)?;
         let old = std::mem::replace(&mut self.pipes, p);
         unsafe {
             self.device.destroy_pipeline(old.blend, None);
             self.device.destroy_pipeline(old.occluder, None);
+            self.device.destroy_pipeline(old.object, None);
         }
         Ok(())
     }
@@ -244,14 +295,60 @@ impl LaserLayer {
         }
     }
 
-    /// Draw the pointers after windows and the orb have populated depth.
-    pub fn record_pointers(&self, cmd: vk::CommandBuffer, scene: &LaserScene) {
+    /// Before the pass that [`Self::record_objects`] is part of: makes the images readable.
+    pub fn prepare_objects(&self, cmd: vk::CommandBuffer, sheets: &[ObjectDraw]) {
+        self.move_objects(cmd, sheets, vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
+    }
+
+    /// After that pass: ready to be drawn into again.
+    pub fn finish_objects(&self, cmd: vk::CommandBuffer, sheets: &[ObjectDraw]) {
+        self.move_objects(cmd, sheets, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL, vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL);
+    }
+
+    fn move_objects(&self, cmd: vk::CommandBuffer, sheets: &[ObjectDraw], from: vk::ImageLayout, to: vk::ImageLayout) {
+        if !sheets.is_empty() {
+            let moves: Vec<_> = sheets.iter().map(|s| transition(s.image, 1, from, to)).collect();
+            unsafe { barriers(&self.device, cmd, &moves) };
+        }
+    }
+
+    /// The sheets of the file objects, back to front, behind the windows that are in front of
+    /// them. Once per submission: the host keeps one in flight.
+    pub fn record_objects(&self, cmd: vk::CommandBuffer, extent: vk::Extent2D, sheets: &[ObjectDraw]) -> Result<()> {
+        if sheets.is_empty() {
+            return Ok(());
+        }
         let d = &self.device;
         unsafe {
-            d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, self.pipes.blend);
-            d.cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::GRAPHICS, self.layout, 0, &[self.set], &[]);
+            d.reset_descriptor_pool(self.image_pool, vk::DescriptorPoolResetFlags::empty())?;
+            d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, self.pipes.object);
+            d.cmd_set_viewport(cmd, 0, &[vk::Viewport { x: 0.0, y: 0.0, width: extent.width as f32, height: extent.height as f32, min_depth: 0.0, max_depth: 1.0 }]);
+            d.cmd_set_scissor(cmd, 0, &[vk::Rect2D { offset: vk::Offset2D::default(), extent }]);
             d.cmd_set_depth_test_enable(cmd, true);
             d.cmd_set_depth_write_enable(cmd, false);
+            // The nearest ones, should there ever be too many.
+            for s in &sheets[sheets.len().saturating_sub(MAX_SHEETS)..] {
+                let set = d.allocate_descriptor_sets(&vk::DescriptorSetAllocateInfo::default().descriptor_pool(self.image_pool).set_layouts(&[self.image_layout]))?[0];
+                let info = [vk::DescriptorImageInfo { sampler: self.sampler, image_view: s.view, image_layout: vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL }];
+                d.update_descriptor_sets(
+                    &[vk::WriteDescriptorSet::default().dst_set(set).dst_binding(0).descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER).image_info(&info)],
+                    &[],
+                );
+                d.cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::GRAPHICS, self.object_layout, 0, &[self.set, set], &[]);
+                let pc = PushConstants { model: s.model, color: Vec4::new(s.uv[0], s.uv[1], 0.0, 0.0), mode: 0, _pad: [0; 3], extra: Vec4::ZERO };
+                let bytes = std::slice::from_raw_parts(&pc as *const _ as *const u8, size_of::<PushConstants>());
+                d.cmd_push_constants(cmd, self.object_layout, vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT, 0, bytes);
+                d.cmd_draw(cmd, 6, 1, 0, 0);
+            }
+        }
+        Ok(())
+    }
+
+    /// Window borders and buttons, after windows and the orb have populated depth.
+    pub fn record_frames(&self, cmd: vk::CommandBuffer, scene: &LaserScene) {
+        self.bind_blend(cmd);
+        let d = &self.device;
+        unsafe {
             for b in &scene.borders {
                 let extra = Vec4::new(b.half[0], b.half[1], b.half_angle, 0.0);
                 self.push_ex(cmd, b.model, b.color, MODE_BORDER, extra);
@@ -262,6 +359,24 @@ impl LaserLayer {
                 self.push_ex(cmd, b.model, amber, MODE_BUTTON, Vec4::new(b.glyph as f32, b.hover, 0.0, b.half));
                 d.cmd_draw(cmd, 6, 1, 0, 0);
             }
+        }
+    }
+
+    fn bind_blend(&self, cmd: vk::CommandBuffer) {
+        let d = &self.device;
+        unsafe {
+            d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, self.pipes.blend);
+            d.cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::GRAPHICS, self.layout, 0, &[self.set], &[]);
+            d.cmd_set_depth_test_enable(cmd, true);
+            d.cmd_set_depth_write_enable(cmd, false);
+        }
+    }
+
+    /// Draw the pointers after windows and the orb have populated depth.
+    pub fn record_pointers(&self, cmd: vk::CommandBuffer, scene: &LaserScene) {
+        self.bind_blend(cmd);
+        let d = &self.device;
+        unsafe {
             for (m, c) in &scene.beams {
                 self.push(cmd, *m, *c, MODE_LASER);
                 d.cmd_draw(cmd, 6, 1, 0, 0);
@@ -280,6 +395,11 @@ impl Drop for LaserLayer {
         unsafe {
             d.destroy_pipeline(self.pipes.blend, None);
             d.destroy_pipeline(self.pipes.occluder, None);
+            d.destroy_pipeline(self.pipes.object, None);
+            d.destroy_pipeline_layout(self.object_layout, None);
+            d.destroy_descriptor_pool(self.image_pool, None);
+            d.destroy_descriptor_set_layout(self.image_layout, None);
+            d.destroy_sampler(self.sampler, None);
             d.destroy_pipeline_layout(self.layout, None);
             d.destroy_descriptor_pool(self.pool, None);
             d.destroy_descriptor_set_layout(self.set_layout, None);

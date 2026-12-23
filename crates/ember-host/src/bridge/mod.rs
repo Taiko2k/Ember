@@ -533,6 +533,9 @@ impl Bridge {
                             }
                             InputCmd::Catch | InputCmd::Grab => p.call_method("DragSurface", &(true,)).and_then(|r| {
                                 let up = r.body().deserialize::<bool>()?;
+                                if !up {
+                                    log::warn!("[dbus] DragSurface: the drag window can't come up now");
+                                }
                                 if up && matches!(c, InputCmd::Grab) { p.call_method("PointerButton", &(1u32, true)) } else { Ok(r) }
                             }),
                             InputCmd::Scroll(dx, dy) => p.call_method("PointerScroll", &(dx, dy)),

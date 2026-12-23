@@ -2234,8 +2234,11 @@ impl Bridge {
 
     fn drag_surface(&mut self, up: bool, caller: u32) -> bool {
         let ours = self.drag_window().filter(|n| self.facts(*n).pid == i64::from(caller));
+        let monitor = self.monitor().map(|m| m.rect);
+        // The desk's mouse may have taken the pointer back since VR last moved it.
+        let middle = monitor.filter(|_| self.held.is_empty()).map(|m| (m.x + m.w / 2.0, m.y + m.h / 2.0));
         let (Some(n), Some(m), Some((x, y)), true) =
-            (ours, self.monitor().map(|m| m.rect), self.pointer.as_ref().map(|p| (p.x, p.y)), up && self.input_allowed())
+            (ours, monitor, self.pointer.as_ref().map(|p| (p.x, p.y)).or(middle), up && self.input_allowed())
         else {
             if self.drag_up {
                 self.drag_window_aside();

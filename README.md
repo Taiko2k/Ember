@@ -71,7 +71,7 @@ Point at a window with either controller's laser.
 | Drag a file off its window and let go | The file becomes an object at your hand |
 | Grip near a file object, or point at it and grip | Hold it; let go in a swing to throw it away (the file itself is never touched) |
 | Thumbstick forward / back while holding it | Push it away or pull it back, 75 cm per flick |
-| `A` / `X` while holding it | Show the full picture, or open a folder; again to close |
+| Trigger, or `A` / `X`, while holding it | Show the full picture, or open a folder; again to close |
 | Thumbstick left / right on an open folder | Turn its pages |
 | Trigger on its ring, or on a file in an open folder | Drag the file to a window |
 | Double-tap and hold left `Y`, away from windows | Move the playspace |

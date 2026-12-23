@@ -1062,6 +1062,9 @@ export default class EmberExtension extends Extension {
             const mon = up ? this._inputMonitor() : null;
             const w = this._dragSurface;
             const pid = w && await this._callerPid(invocation.get_sender());
+            // The desk's mouse may have taken the pointer back since VR last moved it.
+            if (mon && w && w.get_pid() === pid && this._held.size === 0 && !this._pointerOn(mon))
+                await this._fetchPointer(mon);
             if (!mon || !w || w.get_pid() !== pid || !this._pointerOn(mon)) {
                 this._lowerDragSurface();
                 return new GLib.Variant('(b)', [false]);
@@ -1297,6 +1300,21 @@ export default class EmberExtension extends Extension {
         for (const barrier of this._fence)
             barrier.destroy();
         this._fence = [];
+    }
+
+    // To the middle of the monitor; it takes the input thread a moment.
+    async _fetchPointer(mon) {
+        this._vrPointerTo(mon, mon.x + mon.width / 2, mon.y + mon.height / 2);
+        for (let i = 0; i < 15 && !this._pointerOn(mon); i++) {
+            await new Promise(done => {
+                const id = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 10, () => {
+                    this._timeouts.delete(id);
+                    done();
+                    return GLib.SOURCE_REMOVE;
+                });
+                this._timeouts.add(id);
+            });
+        }
     }
 
     _vrPointerTo(mon, x, y) {

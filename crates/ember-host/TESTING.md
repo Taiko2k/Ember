@@ -201,7 +201,9 @@ KWin at the same time, under a minute. In the headset:
 - [ ] Point at a distant one and grip: it follows the laser at its distance. Each thumbstick flick moves it 75 cm; pulled all the way back it is in your hand.
 - [ ] Let go while swinging your arm: it flies on and drops, and vanishes when it is far away. Let go gently: it stays. Is the throwing speed natural?
 - [ ] Hold it in one hand and pull the trigger of the other on its ring: a wire follows to the window, and releasing there copies the file.
-- [ ] `A`/`X` while holding a picture shows it large; holding a folder opens it. Take a file out with the other hand: into the air, and into a window.
+- [ ] The trigger or `A`/`X` while holding a picture shows it large; holding a folder opens it. Take a file out with the other hand: into the air, and into a window.
+- [ ] Move the desk's mouse a little, then drag from a ring to a window: it still copies.
+- [ ] With six objects out, one of them an open folder, everything stays smooth.
 - [ ] Scrolling, text selection and moving windows work as before.
 
 ## SteamVR headset checks
