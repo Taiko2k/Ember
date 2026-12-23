@@ -13,6 +13,7 @@
 mod clock;
 mod cover;
 mod silent;
+mod soft;
 
 use std::collections::VecDeque;
 use std::fs::File;
@@ -25,6 +26,7 @@ use std::time::Instant;
 pub use clock::{Clock, Scrub};
 pub use cover::cover;
 pub use silent::Silent;
+use soft::Soft;
 
 use crate::sound::player::ffmpeg::{self, CONTAINERS, INPUT, Running, TURN, WAIT};
 use crate::sound::player::source::{self, Trouble};
@@ -133,10 +135,14 @@ pub struct Film {
 impl Film {
     /// From its start. `largest`: of its longer side, px.
     pub fn open(path: &Path, stores: Stores, largest: u32) -> Self {
+        Self::open_soft(path, stores, largest, Soft::default())
+    }
+
+    fn open_soft(path: &Path, stores: Stores, largest: u32, soft: Soft) -> Self {
         let shared = Arc::<Shared>::default();
         let (s, path) = (shared.clone(), path.to_path_buf());
         let spawned = std::thread::Builder::new().name("film".into()).spawn(move || {
-            if let Err(e) = run(&s, path, &stores, largest) {
+            if let Err(e) = run(&s, path, &stores, largest, soft) {
                 let mut state = s.lock();
                 (state.trouble, state.ended) = (Some(e), true);
             }
@@ -236,7 +242,7 @@ impl Drop for Film {
     }
 }
 
-fn run(shared: &Shared, path: PathBuf, stores: &Stores, largest: u32) -> Result<(), Trouble> {
+fn run(shared: &Shared, path: PathBuf, stores: &Stores, largest: u32, soft: Soft) -> Result<(), Trouble> {
     let file = source::open(&path)?;
     let mut facts = look(&file, &|| shared.lock().closed)?;
     facts.size = facts.size.map(|s| fit(s, largest));
@@ -330,6 +336,13 @@ fn run(shared: &Shared, path: PathBuf, stores: &Stores, largest: u32) -> Result<
         if *filled == bytes {
             let place = *place;
             part = None;
+            let age = {
+                let s = shared.lock();
+                // Only the first round fades in.
+                if s.from.0 == 0 { s.count as f64 * facts.step() } else { f64::INFINITY }
+            };
+            // Still this thread's own.
+            soft.apply(unsafe { std::slice::from_raw_parts_mut(store.place(place), bytes) }, size.unwrap_or_default().0 as usize, age);
             let mut s = shared.lock();
             if begun == Some(s.from.0) {
                 let time = s.from.1 + s.count as f64 * facts.step();

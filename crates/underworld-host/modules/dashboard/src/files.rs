@@ -8,9 +8,9 @@
 use serde::Deserialize;
 use serde_json::json;
 use underworld_proto::{Button, Command, CommandId, CommandKind, Hand, ObjectKind, ObjectRef, Output, PanelDesc, PanelId, PanelUpdate, Placement, PointerKind, Pose, SoundCue};
-use underworld_proto::display::{Fill, Rgba};
+use underworld_proto::display::{Fill, Rgba, Shadow};
 use underworld_proto::object::ObjectUpdate;
-use underworld_ui::{AlignItemsReexport as Align, Div, Fonts, Id, PanelSize, Theme, Ui, shorten};
+use underworld_ui::{AlignItemsReexport as Align, Div, Fonts, Id, PanelSize, TextStyle, Theme, Ui, shorten};
 
 use crate::model::MainFrame;
 
@@ -51,11 +51,20 @@ const FASTER: f32 = 1.8;
 const FASTEST: f32 = 12.0;
 const PAUSE_NS: u64 = 120_000_000;
 
-/// The preview: its panel, which never changes its size, and the most a picture may take, px.
+/// The preview floats: there is no plate behind it. Its panel never changes its size, px. The picture
+/// stands on a line that is always at the same height, with the name and the facts below, so these
+/// stay where they are whatever the file is.
 const LARGE: [f32; 2] = [610.0, 710.0];
-const LARGE_PICTURE: [f32; 2] = [560.0, 540.0];
-const LARGE_PAD: f32 = 18.0;
+const LARGE_PICTURE: [f32; 2] = [560.0, 460.0];
+/// From the panel's right edge and its top.
+const LARGE_PAD: [f32; 2] = [25.0, 18.0];
 const LARGE_ICON: f32 = 150.0;
+/// Between picture, line and name: once above the line, once below.
+const LARGE_STEP: f32 = 12.0;
+/// Of the corners, for each px of the picture's longer side: the host cuts those of a film too.
+const LARGE_CORNER: f32 = 0.022;
+/// The text may be this wide beside a narrow picture.
+const LARGE_TEXT: f32 = 380.0;
 /// It is turned to the user about its right edge, rad.
 const LARGE_YAW: f32 = 0.35;
 /// Between the rail, or the open drawer, and the preview, m.
@@ -591,6 +600,8 @@ struct File {
     icon: String,
     tint: String,
     image: Option<Image>,
+    /// It may still get a picture.
+    pending: bool,
     /// A video: the host plays it in the picture's place. How far it is (0 to 1), and how long.
     film: bool,
     part: f32,
@@ -601,7 +612,6 @@ struct File {
 pub struct Preview {
     ui: Ui,
     file: Option<File>,
-    over_game: bool,
     rebuild: bool,
     sent: Option<Pose>,
 }
@@ -609,7 +619,7 @@ pub struct Preview {
 impl Default for Preview {
     fn default() -> Self {
         let ui = Ui::new(Theme::default(), Fonts::embedded(), PanelSize::Fit);
-        Self { ui, file: None, over_game: false, rebuild: true, sent: None }
+        Self { ui, file: None, rebuild: true, sent: None }
     }
 }
 
@@ -617,10 +627,6 @@ impl Preview {
     pub fn set_theme(&mut self, toml: &str) {
         let changed = if toml.trim().is_empty() { self.ui.set_theme(Theme::default()) } else { self.ui.reload_theme(toml).unwrap_or(false) };
         self.rebuild |= changed;
-    }
-
-    pub fn set_over_game(&mut self, over: bool) {
-        (self.over_game, self.rebuild) = (over, true);
     }
 
     pub fn resend(&mut self) {
@@ -638,42 +644,61 @@ impl Preview {
     fn build(&mut self) {
         self.rebuild = false;
         let Some(f) = &self.file else { return };
-        let smoke = if self.over_game { 1.0 } else { 0.0 };
         let ui = &mut self.ui;
         ui.clear();
-        let root = ui.root();
-        // At the right edge, next to the icons, however wide the picture is.
-        let panel = ui.add(root, Div::new().size(LARGE[0], LARGE[1]).col().items(Align::FLEX_END));
+        // That of the status row, but darker: these letters are smaller, and may be over a bright window.
+        let halo = ui.theme().shadow("status").map(|h| Shadow { blur: 10.0, spread: 3.0, color: h.color.with_alpha(0.85), ..h });
+        // All along the edge next to the icons.
+        let side = Align::FLEX_END;
+        let (root, [pad, top]) = (ui.root(), LARGE_PAD);
+        let panel = ui.add(root, Div::new().size(LARGE[0], LARGE[1]).col().items(Align::FLEX_END).pad_ltrb(0.0, top, pad, 0.0));
+        let column = ui.add(panel, Div::new().w(LARGE_PICTURE[0]).col().items(side).no_shrink());
+        let area = ui.add(column, Div::new().size(LARGE_PICTURE[0], LARGE_PICTURE[1]).no_shrink().col().items(side));
+        ui.add(area, Div::new().grow(1.0));
         let picture = f.image.as_ref().filter(|i| i.w > 0.0 && i.h > 0.0).map(|i| {
             let k = (LARGE_PICTURE[0] / i.w).min(LARGE_PICTURE[1] / i.h);
             (i, i.w * k, i.h * k)
         });
-        let w = picture.map_or(0.0, |p| p.1).max(400.0);
-        let card = ui.add(panel, Div::new().col().items(Align::CENTER).w(w + 2.0 * LARGE_PAD).no_shrink().pad(LARGE_PAD).gap(8.0).card(ui.theme(), smoke));
-        match picture {
-            Some((image, w, h)) => {
-                // Images are fitted into the middle of a square.
-                let long = w.max(h);
-                let frame = ui.add(card, Div::new().size(w, h).no_shrink().clip().radius(if f.film { 0.0 } else { ui.dim("radius.md") }));
-                let middle = ui.add(frame, Div::new().abs(Some((w - long) * 0.5), Some((h - long) * 0.5), None, None).size(long, long));
-                ui.icon(middle, &image.id, long, image.hidden.then_some("#00000000"));
-                if f.film {
-                    // Always there, so that nothing moves when it starts.
-                    let color = |c: &str| Fill::Solid(Rgba::from_hex(c).unwrap());
-                    let line = ui.add(card, Div::new().size(w, 3.0).no_shrink().fill(color("#FFFFFF24")));
-                    ui.add(line, Div::new().size(w * f.part.clamp(0.0, 1.0), 3.0).fill(color(COPIES)));
-                }
+        if let Some((image, w, h)) = picture {
+            // Images are fitted into the middle of a square.
+            let long = w.max(h);
+            let frame = ui.add(area, Div::new().size(w, h).no_shrink().clip().radius(long * LARGE_CORNER));
+            let middle = ui.add(frame, Div::new().abs(Some((w - long) * 0.5), Some((h - long) * 0.5), None, None).size(long, long));
+            ui.icon(middle, &image.id, long, image.hidden.then_some("#00000000"));
+        } else {
+            let mut spot = Div::new().size(LARGE_ICON, LARGE_ICON).no_shrink().radius(LARGE_ICON * 0.5);
+            if let Some(h) = halo {
+                spot = spot.shadow(Shadow { blur: 24.0, spread: -22.0, ..h });
             }
-            None => {
-                let frame = ui.add(card, Div::new().size(w, LARGE_ICON + 60.0).no_shrink().center());
-                ui.icon(frame, &f.icon, LARGE_ICON, Some(&f.tint));
-            }
+            let spot = ui.add(area, spot);
+            // One that is still being read shows nothing, instead of an icon for a moment.
+            ui.icon(spot, &f.icon, LARGE_ICON, Some(if f.pending { "#00000000" } else { &f.tint }));
         }
-        for line in crate::pages::two_lines(&f.name, (w / 11.5) as usize).iter().filter(|l| !l.is_empty()) {
-            ui.label(card, line, "card_title");
+        // Always there, so that nothing moves when a film starts.
+        let w = picture.map_or(0.0, |p| p.1);
+        let line = ui.add(column, Div::new().size(w, 3.0).no_shrink().margin_xy(0.0, LARGE_STEP));
+        let float = |d: Div| if let Some(h) = halo { d.shadow(h).radius(8.0) } else { d };
+        if f.film && f.part > 0.0 {
+            let color = |c: &str| Fill::Solid(Rgba::from_hex(c).unwrap());
+            ui.set_fill(line, Some(color("#FFFFFF38")));
+            ui.add(line, float(Div::new().abs(Some(0.0), Some(0.0), None, None).size(w, 3.0)));
+            ui.add(line, Div::new().size(w * f.part.min(1.0), 3.0).fill(color(COPIES)));
         }
-        let about: Vec<&str> = [&f.label, &f.size, f.length.as_deref().unwrap_or_default(), &f.date].into_iter().filter(|s| !s.is_empty()).collect();
-        ui.label(card, &about.join("  ·  "), "help");
+        let text = ui.add(column, Div::new().col().items(side).no_shrink().gap(LARGE_STEP / 3.0));
+        // A film without a still picture gets no narrower text when it starts.
+        let own = picture.filter(|p| p.0.id != f.icon).map_or(LARGE_PICTURE[0], |p| p.1);
+        let room = own.max(LARGE_TEXT);
+        for line in crate::pages::two_lines(&f.name, (room / 14.0) as usize).iter().filter(|l| !l.is_empty()) {
+            let row = ui.add(text, float(Div::new()));
+            ui.label(row, line, "row_title");
+        }
+        // Until the length of a film is known, its place is kept.
+        let length = f.length.as_deref().unwrap_or(if f.film { "–:––" } else { "" });
+        let day = f.date.split(',').next().filter(|_| !f.film && own >= 420.0).unwrap_or_default();
+        let facts: Vec<&str> = [&f.label, length, &f.size, day].into_iter().filter(|s| !s.is_empty()).collect();
+        let row = ui.add(text, float(Div::new()));
+        let style = TextStyle { color: ui.color("secondary"), ..ui.text_style("help") };
+        ui.label_styled(row, &facts.join("  ·  "), style, 0.0, false);
     }
 
     /// `anchor`: the left edge of the rail's buttons, at the top. `beside`: how much of the space to
