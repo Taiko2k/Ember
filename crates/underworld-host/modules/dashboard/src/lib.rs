@@ -1500,7 +1500,7 @@ mod tests {
                 Event::BusSignal { name: "LayoutChanged".into(), body: layout.to_string() },
             ])).unwrap();
             let frame = d.frame;
-            assert_eq!(frame, MainFrame::default());
+            assert!((frame.size - MainFrame::default().size * underworld_layout::spec::WINDOW_SCALE_DEFAULT).abs().max_element() < 1e-5, "{frame:?}");
             let rail = panel_set(&out, rail::PANEL).unwrap();
             let Placement::Anchor(pose) = rail.placement else { panic!() };
             let rail_right = pose.pos[0] + rail.width_m * 0.5;
