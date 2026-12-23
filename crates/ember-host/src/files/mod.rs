@@ -13,6 +13,10 @@
 //!   over: from the left node a copy, from the right, red one a move. The object stays. The app
 //!   does the moving; the object then stands for the file at its new place ([`follow`]).
 //!
+//! One hand is enough: the thumbstick of the hand that holds an object, held back for a moment,
+//! starts the drag from its copy node; right and left choose between the nodes, a click of the
+//! trigger drops, and forward cancels ([`Solo`]).
+//!
 //! A folder opens like a picture expands, and a press on a file in it takes that file out: it is
 //! dragged like from a node, and let go in the air it is an object of its own.
 //!
@@ -55,6 +59,13 @@ const PEEK_READ: f64 = 0.4;
 /// A flick of the thumbstick starts at the first deflection; the next one needs it back at the second.
 const FLICK: [f32; 2] = [0.65, 0.35];
 
+/// The thumbstick is held back this long to start a drag with one hand, s; the node lights up
+/// before that. Let go sooner, it was a flick.
+const SOLO_HOLD: f64 = 0.4;
+const SOLO_HINT: f64 = 0.15;
+/// Longest wait for the end of the drag that the other node's takes over from, s.
+const SOLO_SWITCH: f64 = 0.5;
+
 type Pose = (Vec3, Quat);
 
 /// A desktop drag that may bring files.
@@ -78,6 +89,16 @@ struct NodeDrag {
     action: Action,
     /// The file that is taken out of an open folder with it.
     out: Option<u32>,
+}
+
+/// A drag from a node by the hand that holds the object, or held it: no button is down for it.
+struct Solo {
+    hand: usize,
+    object: u32,
+    action: Action,
+    /// Not begun yet, since then. An app is told at the start whether it is a copy or a move, so
+    /// the other choice takes a new drag, after the end of the one before.
+    waits: Option<f64>,
 }
 
 struct Object {
@@ -165,8 +186,13 @@ pub struct Files {
     next: u32,
     pull: Option<Pull>,
     node: Option<NodeDrag>,
-    /// The object whose move is still in our own drag.
+    /// The object whose move is about to be, or is, in our own drag.
+    armed: Option<u32>,
     sent: Option<u32>,
+    solo: Option<Solo>,
+    /// The thumbstick has been held back since then.
+    back: [Option<f64>; 2],
+    now: f64,
     /// What a grip, and a press, of each hand would take.
     grip: [Option<u32>; 2],
     on_node: [Option<(u32, Action)>; 2],
@@ -196,7 +222,11 @@ impl Files {
             next: 1,
             pull: None,
             node: None,
+            armed: None,
             sent: None,
+            solo: None,
+            back: [None; 2],
+            now: 0.0,
             grip: [None; 2],
             on_node: [None; 2],
             on_tile: [None; 2],
@@ -278,6 +308,13 @@ impl Files {
     /// The button is up, over a window or in the air.
     pub fn released(&mut self, now: f64, on_window: bool, hand: Option<Pose>) {
         if let Some(n) = self.node.take() {
+            if self.solo.as_ref().is_some_and(|s| s.waits.is_none()) {
+                self.solo = None;
+            }
+            // Should nobody tell how it ended, the files are watched all the same.
+            if let Some(m) = self.objects.get_mut(&n.object).filter(|_| n.action == Action::Move).and_then(|o| o.moving.as_mut()) {
+                m.ended(true, now);
+            }
             if let Some(o) = n.out.and_then(|id| self.objects.get_mut(&id)) {
                 if on_window { o.body.vanish(now) } else { o.body.settle(hand) }
             }
@@ -327,7 +364,11 @@ impl Files {
                 }
                 self.feel.push(Feel::Click(p.hand));
             }
+            Event::Started => self.sent = self.armed.take(),
             Event::Ended { dropped } => {
+                if let Some(s) = self.solo.as_mut().filter(|s| s.waits.is_some()) {
+                    s.waits = Some(f64::NEG_INFINITY);
+                }
                 let sent = self.sent.take();
                 if let Some(m) = sent.and_then(|id| self.objects.get_mut(&id)).and_then(|o| o.moving.as_mut()) {
                     m.ended(dropped, now);
@@ -348,7 +389,7 @@ impl Files {
                     p.entered = Some(files);
                 }
             }
-            Event::Left | Event::Started => {}
+            Event::Left => {}
         }
     }
 
@@ -423,6 +464,7 @@ impl Files {
 
     /// Once per frame, before the hands are asked about.
     pub fn frame(&mut self, now: f64, dt: f32, hands: [Option<Pose>; 2], head: Option<Vec3>, floor: Option<f32>) {
+        self.now = now;
         while let Ok(e) = self.events.try_recv() {
             self.on_event(e, now, hands, head);
         }
@@ -467,6 +509,9 @@ impl Files {
             }
             !gone
         });
+        if self.solo.as_ref().is_some_and(|s| !self.objects.get(&s.object).is_some_and(|o| o.body.real())) {
+            self.solo = None;
+        }
         (self.grip, self.on_node, self.on_tile) = ([None; 2], [None; 2], [None; 2]);
     }
 
@@ -495,9 +540,36 @@ impl Files {
         self.objects.values().any(|o| o.body.holder() == Some(hand))
     }
 
+    /// The hand has a drag that no button is held for.
+    pub fn solo(&self, hand: usize) -> bool {
+        self.solo.as_ref().is_some_and(|s| s.hand == hand)
+    }
+
+    /// And that drag is to go on. If not, it has to end without a drop.
+    pub fn solo_runs(&self, hand: usize) -> bool {
+        self.solo.as_ref().is_some_and(|s| s.hand == hand && s.waits.is_none())
+    }
+
+    /// The hand whose drag is to begin now.
+    pub fn solo_due(&self, now: f64) -> Option<usize> {
+        self.solo.as_ref().filter(|s| s.waits.is_some_and(|t| now - t > SOLO_SWITCH)).map(|s| s.hand)
+    }
+
+    /// Like [`Self::start_drag`].
+    pub fn start_solo(&mut self) -> bool {
+        let Some(s) = &mut self.solo else { return false };
+        s.waits = None;
+        let (hand, object, action) = (s.hand, s.object, s.action);
+        let started = self.drag_node(hand, object, action);
+        if !started {
+            self.solo = None;
+        }
+        started
+    }
+
     /// The hand holds, points at or drags from an object.
     pub fn engaged(&self, hand: usize) -> bool {
-        self.holding(hand) || self.grip[hand].is_some() || self.on_node[hand].is_some() || self.on_tile[hand].is_some() || self.node.as_ref().is_some_and(|n| n.hand == hand)
+        self.solo(hand) || self.holding(hand) || self.grip[hand].is_some() || self.on_node[hand].is_some() || self.on_tile[hand].is_some() || self.node.as_ref().is_some_and(|n| n.hand == hand)
     }
 
     /// The grip button went down; true if it took an object.
@@ -531,7 +603,8 @@ impl Files {
 
     /// The thumbstick of a hand (x right, y forward). Holding an object, each flick forward or
     /// back moves it by a notch; left and right turn the pages of an open folder it holds or
-    /// points at. True: the stick is ours.
+    /// points at. Held back for longer, it starts a drag with this hand alone, and then chooses
+    /// the node (right, left) or cancels (forward). True: the stick is ours.
     pub fn stick(&mut self, hand: usize, stick: (f32, f32)) -> bool {
         let axis = |v: f32, was: i8| match v {
             v if v.abs() >= FLICK[0] => v.signum() as i8,
@@ -541,11 +614,47 @@ impl Files {
         let was = self.flicked[hand];
         let now = (axis(stick.0, was.0), axis(stick.1, was.1));
         self.flicked[hand] = now;
+        if let Some(s) = self.solo.as_mut().filter(|s| s.hand == hand) {
+            let want = match now.0 {
+                1 => Action::Move,
+                -1 => Action::Copy,
+                _ => s.action,
+            };
+            if now.1 == 1 && was.1 != 1 {
+                self.solo = None;
+                self.feel.push(Feel::Click(hand));
+                log::info!("[files] drag cancelled");
+            } else if now.0 != was.0 && want != s.action {
+                s.action = want;
+                s.waits = s.waits.or(Some(self.now));
+                self.feel.push(Feel::Click(hand));
+            }
+            return true;
+        }
         let held = self.objects.iter().find(|(_, o)| o.body.holder() == Some(hand)).map(|(id, _)| *id);
+        if held.is_none() || now.1 != -1 {
+            // Let go of soon enough: a flick.
+            if self.back[hand].take().is_some()
+                && let Some(o) = held.and_then(|id| self.objects.get_mut(&id))
+                && o.body.push(false)
+            {
+                self.feel.push(Feel::Click(hand));
+            }
+        } else if was.1 != -1 && stick.1.abs() >= stick.0.abs() {
+            self.back[hand] = Some(self.now);
+        } else if self.back[hand].is_some_and(|t| self.now - t >= SOLO_HOLD)
+            && self.enabled()
+            && self.solo.is_none()
+            && let Some(object) = held
+        {
+            self.back[hand] = None;
+            self.solo = Some(Solo { hand, object, action: Action::Copy, waits: Some(f64::NEG_INFINITY) });
+            return true;
+        }
         let Some(id) = held.or(self.on_tile[hand].map(|t| t.0)) else { return false };
         let Some(o) = self.objects.get_mut(&id) else { return false };
         // The stronger direction counts, so that a flick never does two things.
-        if held.is_some() && now.1 != was.1 && now.1 != 0 && stick.1.abs() >= stick.0.abs() && o.body.push(now.1 > 0) {
+        if held.is_some() && now.1 != was.1 && now.1 == 1 && stick.1.abs() >= stick.0.abs() && o.body.push(true) {
             self.feel.push(Feel::Click(hand));
         }
         if now.0 != was.0 && now.0 != 0 && stick.0.abs() > stick.1.abs() && o.expanded {
@@ -588,13 +697,16 @@ impl Files {
         if let Some((id, tile)) = self.on_tile[hand] {
             return self.take_out(hand, id, tile, now);
         }
-        let Some((id, action)) = self.on_node[hand] else { return false };
+        self.on_node[hand].is_some_and(|(id, action)| self.drag_node(hand, id, action))
+    }
+
+    fn drag_node(&mut self, hand: usize, id: u32, action: Action) -> bool {
         let Some(o) = self.objects.get_mut(&id) else { return false };
         let Some(d) = self.dnd.as_ref().filter(|_| self.open) else { return false };
-        self.sent = None;
+        self.armed = None;
         if action == Action::Move {
             o.moving = Some(follow::Move::begin(&o.files));
-            self.sent = Some(id);
+            self.armed = Some(id);
         }
         d.arm(o.files.clone(), action);
         self.end_pull(0.0);
@@ -612,6 +724,7 @@ impl Files {
         if let Some(d) = self.dnd.as_ref().filter(|_| self.open) {
             d.arm(files.clone(), Action::Copy);
         }
+        self.armed = None;
         self.end_pull(0.0);
         let out = self.add(files, from, Some(self.eye), State::Transient { hand, tip: None }, now);
         self.node = Some(NodeDrag { hand, object: id, action: Action::Copy, out: Some(out) });
@@ -622,8 +735,10 @@ impl Files {
 
     /// Where the wire of a hand's node drag starts, and what the drag is for.
     pub fn wire(&self, hand: usize) -> Option<(Vec3, Action)> {
-        let n = self.node.as_ref().filter(|n| n.hand == hand && n.out.is_none())?;
-        Some((self.objects.get(&n.object)?.body.node(n.action, self.eye), n.action))
+        // Also while one drag takes over from the other.
+        let solo = self.solo.as_ref().filter(|s| s.hand == hand).map(|s| (s.object, s.action));
+        let (id, action) = solo.or_else(|| self.node.as_ref().filter(|n| n.hand == hand && n.out.is_none()).map(|n| (n.object, n.action)))?;
+        Some((self.objects.get(&id)?.body.node(action, self.eye), action))
     }
 
     /// The dashboard was hidden or lost the controllers: nothing stays in a hand.
@@ -631,6 +746,7 @@ impl Files {
         for hand in 0..2 {
             self.gripping[hand] = false;
         }
+        (self.solo, self.back) = (None, [None; 2]);
         for o in self.objects.values_mut().filter(|o| o.body.holder().is_some()) {
             o.body.state = State::Resting;
         }
@@ -656,8 +772,17 @@ impl Files {
     pub fn sync(&mut self, retained: &mut Retained, eye: Vec3, now: f64) -> HashMap<PanelId, f32> {
         let mut out = Output::default();
         let mut opacity = HashMap::new();
-        for (&id, o) in &mut self.objects {
-            let node_lit = [Action::Copy, Action::Move].map(|a| self.on_node.contains(&Some((id, a))) || self.node.as_ref().is_some_and(|n| n.object == id && n.action == a && n.out.is_none()));
+        // The node that a drag comes from, or soon will.
+        let source = |id: u32, o: &Object, a: Action| {
+            if let Some(s) = self.solo.as_ref().filter(|s| s.object == id) {
+                return s.action == a;
+            }
+            let hint = o.body.holder().and_then(|h| self.back[h]).is_some_and(|t| self.now - t >= SOLO_HINT);
+            self.node.as_ref().is_some_and(|n| n.object == id && n.action == a && n.out.is_none()) || a == Action::Copy && hint && self.dnd.is_some() && self.open
+        };
+        let sources: Vec<[bool; 2]> = self.objects.iter().map(|(id, o)| [Action::Copy, Action::Move].map(|a| source(*id, o, a))).collect();
+        for ((&id, o), from) in self.objects.iter_mut().zip(sources) {
+            let node_lit = [(Action::Copy, from[0]), (Action::Move, from[1])].map(|(a, from)| from || self.on_node.contains(&Some((id, a))));
             let view = o.view(self.grip.contains(&Some(id)), node_lit, self.on_tile.iter().flatten().find(|t| t.0 == id).map(|t| t.1));
             let fresh = (o.drawn.as_ref() != Some(&view)).then(|| self.look.sheets(&view));
             let alpha = o.body.presence(now) * if matches!(o.body.state, State::Transient { .. }) { TRANSIENT_OPACITY } else { 1.0 };
@@ -855,6 +980,52 @@ mod tests {
         r.run(&[], 60);
         let way = r.files.held_ahead(1).unwrap() - before;
         assert!((way - 2.0 * object::NOTCH).abs() < 1e-3, "two flicks: {way}");
+        // Back only counts once the stick is let go of, as it may be held for a drag.
+        r.files.stick(1, (0.0, 0.0));
+        r.files.stick(1, (0.0, -1.0));
+        r.run(&[], 10);
+        assert!((r.files.held_ahead(1).unwrap() - before - way).abs() < 1e-3);
+        r.files.stick(1, (0.0, 0.0));
+        r.run(&[], 60);
+        assert!((r.files.held_ahead(1).unwrap() - before - object::NOTCH).abs() < 1e-3);
+    }
+
+    #[test]
+    fn one_hand_chooses_the_node_with_the_stick() {
+        let mut r = Rig::with_object();
+        r.files.grip[1] = Some(1);
+        assert!(r.files.grip_down(1, Some(HAND)));
+        let solo = |action, waits| Some(Solo { hand: 1, object: 1, action, waits });
+        r.files.solo = solo(Action::Copy, None);
+        r.files.node = Some(NodeDrag { hand: 1, object: 1, action: Action::Copy, out: None });
+        // The stick is on its way from the hold over the corner to the right.
+        r.files.flicked[1] = (0, -1);
+        for s in [(0.3, -0.9), (0.7, -0.7), (0.9, 0.1), (0.0, 0.0)] {
+            assert!(r.files.stick(1, s));
+        }
+        assert!(r.files.solo(1) && !r.files.solo_runs(1), "the copy ends first");
+        assert_eq!(r.files.wire(1).unwrap().1, Action::Move);
+        assert_eq!(r.files.solo_due(r.now), None);
+        r.files.released(r.now, false, None);
+        r.run(&[Event::Ended { dropped: false }], 1);
+        assert_eq!(r.files.solo_due(r.now), Some(1));
+
+        // The object may be put down meanwhile, and a click drops.
+        r.files.solo = solo(Action::Move, None);
+        r.files.node = Some(NodeDrag { hand: 1, object: 1, action: Action::Move, out: None });
+        r.files.grip_up(1);
+        r.run(&[], 5);
+        assert!(r.files.solo_runs(1) && !r.files.holding(1) && r.files.wire(1).is_some());
+        r.files.released(r.now, true, None);
+        assert!(!r.files.solo(1) && r.files.wire(1).is_none());
+
+        r.files.solo = solo(Action::Copy, None);
+        assert!(r.files.stick(1, (0.0, 1.0)), "forward cancels");
+        assert!(!r.files.solo(1));
+        r.files.solo = solo(Action::Copy, None);
+        r.files.objects.get_mut(&1).unwrap().body.vanish(r.now);
+        r.run(&[], 1);
+        assert!(!r.files.solo(1), "nothing left to drag");
     }
 
     #[test]

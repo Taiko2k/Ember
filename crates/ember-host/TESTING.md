@@ -202,6 +202,7 @@ KWin at the same time, under a minute. In the headset:
 - [ ] Let go while swinging your arm: it flies on and drops, and vanishes when it is far away. Let go gently: it stays, or glides a hand's width or two and stops. A quick flick sends it straight off until it vanishes. Is the throwing speed natural?
 - [ ] Hold it in one hand and pull the trigger of the other on its left ring: a wire follows to the window, and releasing there copies the file.
 - [ ] Do the same from the red ring onto another folder: a red wire, and the file is moved. The object stays, and copying from it afterwards works. Also with Dolphin, and with a large file to another drive: the object stays until the file is there, then vanishes.
+- [ ] With one hand: hold an object and the thumbstick back. The left ring lights up, then the wire appears. Tap right and left: the ring and the wire change. Click the trigger over a folder: it drops there. Try letting go of the object first, and tapping forward to cancel. A short flick back still pulls the object closer. Are the 0.4 s right?
 - [ ] The two rings are easy to tell apart and to hit, from near and far, and their icons are readable.
 - [ ] The trigger or `A`/`X` while holding a picture shows it large; holding a folder opens it. Take a file out with the other hand: into the air, and into a window.
 - [ ] Move the desk's mouse a little, then drag from a ring to a window: it still copies.

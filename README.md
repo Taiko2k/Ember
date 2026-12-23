@@ -74,6 +74,7 @@ Point at a window with either controller's laser.
 | Trigger, or `A` / `X`, while holding it | Show the full picture, or open a folder; again to close |
 | Thumbstick left / right on an open folder | Turn its pages |
 | Trigger on its left ring, or on a file in an open folder | Drag the file to a window to copy it |
+| Hold the thumbstick back while holding it | The same with one hand: starts a copy; tap right for a move, left for a copy, forward to cancel. Point at a window and click the trigger to drop. You can let go of the object meanwhile |
 | Trigger on its red ring | Drag the file to a window to move it (if the app can move files) |
 | Double-tap and hold left `Y`, away from windows | Move the playspace |
 

@@ -47,7 +47,7 @@ def outside(part):
     env.update(GTK_A11Y="none", GDK_DEBUG="no-portals", TEST_TMP=tmp, WAYLAND_DISPLAY="ember-test", GDK_BACKEND="wayland",
                RUST_LOG=env.get("RUST_LOG", "info"))
     try:
-        return subprocess.run(["timeout", "-k", "3", "55", "dbus-run-session", "--", sys.executable, os.path.abspath(__file__), part],
+        return subprocess.run(["timeout", "-k", "3", "75", "dbus-run-session", "--", sys.executable, os.path.abspath(__file__), part],
                               env=env, stderr=open(tmp + "/err", "w"), stdout=open(tmp + "/out", "w")).returncode
     finally:
         print(f"== {part}\n" + open(tmp + "/out").read() + (f"logs: {tmp}" if KEEP else ""), flush=True)
@@ -473,6 +473,46 @@ def host_main():
     press("up")
     got = wait("the drop in B", 3, lambda: since("B", b, "DROP"))
     check("and hands out its new path", got and "/Moved/picture.png" in got[0], str(got))
+
+    print("-- with one hand")
+    def drop_in_b(what, path):
+        b = len(lines("B"))
+        aim("B", 0.4, 0.5)
+        time.sleep(0.25)
+        aim("B", 0.45, 0.5)
+        press("down", "up")
+        got = wait(what, 3, lambda: since("B", b, what))
+        return got and path in got[0], str(got)
+    n = len(lines("host"))
+    aim("file:0")
+    press("grip", "stick:0,-1,60")
+    check("holding the stick back starts a copy", (got := said(n, "dragging from")) and "to move" not in got, str(got))
+    aim("B", 0.4, 0.4)
+    time.sleep(0.3)
+    capture("5-one-hand")
+    check("a click of the trigger drops it", *drop_in_b("DROP", "/Moved/picture.png"))
+    check("and does nothing else", said(n, "copied") and not [g for g in lines("host")[n:] if "expanded" in g])
+    n = len(lines("host"))
+    press("stick:0,-1,60")
+    said(n, "dragging from")
+    aim("B", 0.4, 0.4)
+    press("stick:1,0")
+    check("right makes it a move", said(n, "to move"))
+    press("ungrip")
+    said(n, "placed")
+    time.sleep(0.2)
+    check("which goes on when the object is let go", *drop_in_b("MOVE", "/Moved/picture.png"))
+    check("and the object follows the file", said(n, "followed"))
+    n, b = len(lines("host")), len(lines("B"))
+    aim("file:0")
+    press("grip", "stick:0,-1,60")
+    said(n, "dragging from")
+    aim("B", 0.4, 0.4)
+    time.sleep(0.3)
+    press("stick:0,1")
+    check("forward cancels", said(n, "cancelled") and said(n, "not dropped") and lines("B")[b:] == [], str(lines("B")[b:]))
+    press("ungrip")
+    time.sleep(0.3)
 
     time.sleep(1.1)  # one more line of numbers
     log = lines("host")

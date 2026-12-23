@@ -447,6 +447,8 @@ fn run_inner(
         crate::panels::audio::Audio::spawn(o, i)
     };
     let mut swallow_select = [false; 2];
+    // A drag from a file object holds the left button for this hand; the trigger is up.
+    let mut solo_drag: Option<usize> = None;
     let mut last_orb_hit: [bool; 2] = [false; 2];
     let mut last_hover_obj: [Option<(Key, String)>; 2] = [None, None];
     let mut dev_actions: Vec<(usize, Action)> = Vec::new();
@@ -663,7 +665,11 @@ fn run_inner(
                     let pair = |press: InputEvent, release: InputEvent| vec![(frame_no + 1, press), (frame_no + 6, release)];
                     if args.fake_aim && let Some((_, y)) = button.split_once("stick:") {
                         // A flick of the thumbstick.
-                        fake_stick = y.split_once(',').and_then(|(x, y)| Some(((x.parse().ok()?, y.parse().ok()?), frame_no + 6)));
+                        fake_stick = y.split_once(',').and_then(|(x, y)| {
+                            // For a moment, or for the given number of frames.
+                            let (y, frames) = y.split_once(',').unwrap_or((y, "6"));
+                            Some(((x.parse().ok()?, y.parse().ok()?), frame_no + frames.parse::<u64>().ok()?))
+                        });
                         reply.send(Ok(()));
                         continue;
                     }
@@ -686,7 +692,7 @@ fn run_inner(
                     };
                     match (args.fake_aim, evs) {
                         (false, _) => reply.send(Err("needs --fake-aim".into())),
-                        (_, None) => reply.send(Err(format!("unknown button {button} (left | right | a | down | up | grip | ungrip | stick:X,Y)"))),
+                        (_, None) => reply.send(Err(format!("unknown button {button} (left | right | a | down | up | grip | ungrip | stick:X,Y[,FRAMES])"))),
                         (_, Some(e)) => {
                             log::info!("[dev] {button} click with the fake right ray");
                             fake_events.extend(e);
@@ -1222,7 +1228,7 @@ fn run_inner(
             let origin = to_vec3(aim.position);
             let dir = to_quat(aim.orientation) * Vec3::NEG_Z;
             // A hand that holds a file object points at nothing else.
-            if let Some(ahead) = files.held_ahead(h) {
+            if let Some(ahead) = files.held_ahead(h).filter(|_| !files.solo(h)) {
                 if ahead > 0.3 {
                     let rot = Quat::from_rotation_arc(Vec3::NEG_Z, dir);
                     pointers[h].beam = Some((origin, dir, ahead, LASER_AMBER_HIT.truncate()));
@@ -1256,7 +1262,7 @@ fn run_inner(
                 }
             }
             // A window button beats whatever is behind it, but not what is in front of it.
-            if visible && focused && windows_shown {
+            if visible && focused && windows_shown && !files.solo(h) {
                 if let Some(b) = buttons::pick(shown_panels, |k| buttons.pickable(k, hide_buttons), origin, dir).filter(|b| b.t < len) {
                     len = b.t;
                     raw[h] = None;
@@ -1264,7 +1270,7 @@ fn run_inner(
                     bhit[h] = Some(b);
                 }
             }
-            if focused && windows_shown && !win_grab.holding(h) {
+            if focused && windows_shown && !win_grab.holding(h) && !files.solo(h) {
                 if let Some((t, target)) = window_controls.pick(shown_panels, &layout_json, resize_preview.as_ref(), origin, dir).filter(|(t, _)| *t < len) {
                     len = t;
                     raw[h] = None;
@@ -1273,7 +1279,7 @@ fn run_inner(
                     control_hit[h] = Some(target);
                 }
             }
-            if let (true, Some(o)) = (visible && anchor.is_some() && agent.is_some(), orb.as_ref()) {
+            if let (true, Some(o)) = (visible && anchor.is_some() && agent.is_some() && !files.solo(h), orb.as_ref()) {
                 if let Some(hit) = o.hit(origin, dir).filter(|hit| hit.distance < len) {
                     len = hit.distance;
                     raw[h] = None;
@@ -1293,7 +1299,7 @@ fn run_inner(
                 (raw[h], mhit[h], orb_hit[h], bhit[h], control_hit[h]) = (None, None, None, None, None);
             }
             // A file object is in front of what is behind it, but not in the way of a drag.
-            let dragging = pressed_by == Some(h) || right_down_by == Some(h) || mod_pressed[h].is_some() || resizer.is_dragging() || window_controls.dragging_hand() == Some(h) || win_grab.holding(h);
+            let dragging = files.solo(h) || pressed_by == Some(h) || right_down_by == Some(h) || mod_pressed[h].is_some() || resizer.is_dragging() || window_controls.dragging_hand() == Some(h) || win_grab.holding(h);
             let mut on_file = false;
             if visible && focused && !dragging && grip_panel[h].is_none() {
                 if let Some(p) = files.point(h, (origin, to_quat(aim.orientation)), len) {
@@ -1386,6 +1392,35 @@ fn run_inner(
         if let Some(h) = resizer.dragging_hand() {
             resizer.laser(rays[h].and_then(|(origin, dir)| resizer.laser_in_frame(origin, dir)));
         }
+        // The thumbstick's drags: cancelled, or to begin (again, from the other node).
+        if let Some(h) = solo_drag.filter(|h| !files.solo_runs(*h)) {
+            solo_drag = None;
+            if let (true, Some(tx)) = (pressed_by == Some(h), &pointer_tx) {
+                // Let go over Ember's own window, it drops nothing.
+                if !caught {
+                    let _ = tx.send(InputCmd::Catch);
+                }
+                let _ = tx.send(InputCmd::Button(1, false));
+                files.released(now, false, None);
+                hold.cancel(now, "file drag taken back");
+                (pressed_by, caught, last_motion) = (None, false, None);
+            }
+        }
+        if let Some(h) = files.solo_due(now)
+            && visible
+            && focused
+            && pressed_by.is_none()
+            && right_down_by.is_none()
+            && !voice.as_ref().is_some_and(|v| v.active())
+            && files.start_solo()
+        {
+            if let Some(tx) = &pointer_tx {
+                let _ = tx.send(InputCmd::Grab);
+            }
+            hold.cancel(now, "drag from a file object");
+            (pressed_by, active_hand, caught, last_motion, solo_drag) = (Some(h), h, true, None, Some(h));
+            peek = Peek::default();
+        }
         for ev in std::mem::take(&mut input_events) {
             let (hand, src, pressed) = match ev {
                 InputEvent::Select { hand, pressed } => (hand, Some(Source::Trigger), pressed),
@@ -1403,6 +1438,9 @@ fn run_inner(
                     if src.is_some() && !pressed {
                         files.grip_up(hand);
                     }
+                    continue;
+                }
+                if files.solo(hand) {
                     continue;
                 }
                 if src.is_some() && pressed && free && files.grip_down(hand, frames.hands[hand]) {
@@ -1560,6 +1598,8 @@ fn run_inner(
                     v.cancel();
                 }
                 swallow_select[hand] = true;
+            } else if files.solo(hand) {
+                // Its click drops, like the trigger's.
             } else if files.holding(hand) {
                 files.toggle_picture(hand);
                 swallow_select[hand] = true;
@@ -1573,7 +1613,7 @@ fn run_inner(
             }
         }
         // A also fires Select. Handle A first so it can stop the agent without starting a drag.
-        input_events.retain(|e| {
+        input_events.retain_mut(|e| {
             let InputEvent::Select { hand, pressed } = *e else { return true };
             if !pressed {
                 if let Some(o) = orb.as_mut() {
@@ -1583,6 +1623,12 @@ fn run_inner(
             }
             if swallow_select[hand] || keyboard_input_blocked[hand] {
                 return false;
+            }
+            // A drag that no button is held for: the press is what lets go.
+            if files.solo(hand) {
+                swallow_select[hand] = true;
+                *e = InputEvent::Select { hand, pressed: false };
+                return files.solo_runs(hand) && pressed_by == Some(hand);
             }
             // The trigger does the same as A for a held file object.
             if files.holding(hand) {
