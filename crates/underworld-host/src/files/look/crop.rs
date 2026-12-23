@@ -32,6 +32,7 @@ const DOTS: f32 = 22.0;
 /// How close to a corner, and to an edge, a hand has to be, px; with a laser, half as much again for
 /// each metre.
 const NEAR: [f32; 2] = [26.0, 17.0];
+const SEAM: f32 = 0.35;
 /// Length and thickness of what is drawn of a handle, px.
 const BAR: [f32; 2] = [26.0, 5.0];
 
@@ -203,8 +204,9 @@ impl Look {
             for r in [
                 Rect::new(p.x, p.y, p.w, k.y - p.y),
                 Rect::new(p.x, k.bottom(), p.w, p.bottom() - k.bottom()),
-                Rect::new(p.x, k.y, k.x - p.x, k.h),
-                Rect::new(k.right(), k.y, p.right() - k.right(), k.h),
+                // A little over the others: else the picture shines through between them.
+                Rect::new(p.x, k.y - SEAM, k.x - p.x, k.h + 2.0 * SEAM),
+                Rect::new(k.right(), k.y - SEAM, p.right() - k.right(), k.h + 2.0 * SEAM),
             ] {
                 if r.w > 0.01 && r.h > 0.01 {
                     out.push(solid(r, 0.0, DARK.with_alpha(0.72)));
@@ -220,6 +222,8 @@ impl Look {
             if CONTROLS[i] == Control::Switch {
                 self.switch(&p.label, state, at, out);
             } else {
+                // What it is all for stands out.
+                let state = PillState { chosen: state.chosen || CONTROLS[i] == Control::Run, ..state };
                 self.pill(&Pill { state, ..p.clone() }, at, out);
             }
         }

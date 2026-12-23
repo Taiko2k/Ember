@@ -448,11 +448,11 @@ impl Files {
     pub(super) fn crop_item(&mut self, id: u32) {
         let Some((maker, design)) = self.makers.iter().enumerate().find_map(|(k, m)| Some((k, m.designs().into_iter().find(|d| d.id == CROP)?))) else { return };
         let body = &self.objects[&id].body;
-        let (from, half, hand) = (body.pos, body.half.x, body.holder().unwrap_or(1));
-        // Towards the middle of the body, as results do.
+        let (from, half, hand) = (body.pos, body.half.x, body.holder());
+        // Towards the middle of the body, as results do; from one that nobody holds, where its menu was.
         let to_eye = (self.eye - from) * Vec3::new(1.0, 0.0, 1.0);
         let right = Vec3::Y.cross(to_eye).normalize_or(Vec3::X);
-        let to = from + if hand == 0 { right } else { -right } * (half + HALF + GAP).min(REACH * 0.6);
+        let to = from + if hand != Some(1) { right } else { -right } * (half + HALF + GAP).min(REACH * 0.6);
         let new = self.bring(Stuff::Gizmo(Box::new(Gizmo::new(maker, design))), from, None);
         let body = &mut self.objects.get_mut(&new).unwrap().body;
         (body.state, body.rot) = (State::Arriving { to }, object::facing(to, self.eye));

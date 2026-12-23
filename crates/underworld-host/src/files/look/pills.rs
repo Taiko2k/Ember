@@ -56,7 +56,7 @@ impl Look {
         let (size, up) = if p.below.is_some() { (11.5, 5.5) } else { (12.5, 0.0) };
         self.centered(&p.label, size, 700, ink, at.x + 3.0, at.y + (at.h - size * 1.3) * 0.5 - up, at.w - 6.0, out);
         if let Some(below) = &p.below {
-            self.centered(below, 8.4, 500, PALE.with_alpha(0.75), at.x + 3.0, at.y + at.h * 0.5 + 1.5, at.w - 6.0, out);
+            self.centered(below, 9.4, 600, PALE.with_alpha(0.85), at.x + 3.0, at.y + at.h * 0.5 + 1.0, at.w - 6.0, out);
         }
     }
 

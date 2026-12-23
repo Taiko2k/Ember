@@ -226,6 +226,13 @@ found, with GNOME Files. In the headset:
 - [ ] With six objects out, one of them an open folder, everything stays smooth.
 - [ ] Scrolling, text selection and moving windows work as before.
 
+The crop gizmo without a desktop: a host with `--features test-gizmo` and `--headless --fake-bridge --fake-aim` brings
+objects for the files in `TEST_FILES` (separated by `:`). `aim dots:0`, `aim menu:0,3` and a click open the gizmo;
+`aim crop:1,X,Y` is a place in its picture (0 to 1), `aim button:1,N` one of its settings. In the headset:
+
+- [ ] Pull corners and edges with the laser, by hand, and with one hand while the other holds the gizmo. Nothing jumps.
+- [ ] Are the pills large enough for the laser at arm's length?
+
 ## SteamVR headset checks
 
 These checks need a headset and an already running SteamVR session. Build from
