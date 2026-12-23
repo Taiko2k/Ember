@@ -8,7 +8,6 @@ use glam::Vec2;
 
 use super::super::gizmo::{Bar, Board, Doing};
 use super::super::object::EM;
-use super::pills::{Pill, PillState};
 use super::{AMBER, CYAN, DARK, Look, PALE, PX, RED, WHITE, plate, vertical};
 
 const WIDTH: f32 = 420.0;
@@ -184,10 +183,14 @@ impl Look {
         }
         for (i, ((s, c), r)) in b.pills().zip(&p.pills).enumerate() {
             let (r, chosen, dim) = (moved(*r), s.chosen.as_ref() == Some(&c.id), s.dim.contains(&c.id));
-            let lit = lit == Some(i + 1);
-            // A dim one can be chosen here: it only makes no difference now.
-            let state = PillState { chosen, lit, dim: dim && !chosen && !lit };
-            self.pill(&Pill { label: c.label.clone(), state, ..Pill::default() }, r, out);
+            let (fill, edge, ink) = match () {
+                () if lit == Some(i + 1) => (AMBER.with_alpha(0.26), (1.6, AMBER), WHITE),
+                () if chosen => (CYAN.with_alpha(0.26), (1.6, CYAN), WHITE),
+                () if dim => (WHITE.with_alpha(0.03), (1.0, WHITE.with_alpha(0.13)), PALE.with_alpha(0.45)),
+                () => (WHITE.with_alpha(0.08), (1.0, WHITE.with_alpha(0.3)), WHITE),
+            };
+            out.push(rounded(r, 8.0, fill, Some(edge)));
+            self.centered(&c.label, 11.5, if chosen { 700 } else { 600 }, ink, r.x + 1.0, r.y + 9.0, r.w - 2.0, out);
         }
         let r = moved(p.run);
         let (fill, edge, ink) = match (lit == Some(0), b.ready) {
