@@ -9,8 +9,7 @@ use underworld_proto::{Output, PanelDesc, PanelId, PanelUpdate, Placement};
 
 use super::desk::{After, Did};
 use super::look::Look;
-use super::look::player::{self as strip, Button, Card};
-use super::object::EM;
+use super::look::player::{Button, Card};
 use super::player::Show;
 use super::{Feel, Files, Object, PANELS, Part, Pose, STRIP, look, proto_pose};
 use crate::film::Stores;
@@ -58,16 +57,16 @@ impl Object {
 
     /// What of its controls a hand touches or points at, and how far away.
     pub(super) fn on_strip(&self, at: Pose, limit: f32, eye: Vec3) -> Option<(Part, f32)> {
-        let (center, half) = self.strip_at()?;
+        let (card, (center, half)) = (self.card()?, self.strip_at()?);
         let (d, on) = self.body.beside(at, center, half, eye).filter(|h| h.0 <= limit)?;
-        Some((strip::button_at(half.x * 2.0 / EM, on).map_or(Part::Blank, Part::Player), d))
+        Some((card.button_at(on).map_or(Part::Blank, Part::Player), d))
     }
 
     /// For `underworldctl aim`: 0 is play, others are so many percent of the bar.
     pub(super) fn aim_strip(&self, i: usize) -> Option<Vec3> {
-        let (center, half) = self.strip_at()?;
+        let (center, _) = self.strip_at()?;
         let button = if i == 0 { Button::Play } else { Button::Bar };
-        Some(center + strip::place(half.x * 2.0 / EM, button, i as f32 / 100.0).extend(0.0))
+        Some(center + self.card()?.place(button, i as f32 / 100.0).extend(0.0))
     }
 }
 
@@ -76,14 +75,16 @@ impl Stage {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn draw(&mut self, id: u32, o: &mut Object, eye: Vec3, alpha: f32, lit: &[Option<(u32, Part)>; 2], look: &mut Look, out: &mut Output, opacity: &mut HashMap<PanelId, f32>) {
         let panel = PanelId(id * PANELS + STRIP);
-        let (Some(show), Some(card), Some((center, half))) = (&o.show, o.card(), o.strip_at()) else {
+        let (Some(card), Some((center, _))) = (o.card(), o.strip_at()) else {
             if o.strip.take().is_some() {
                 out.panels.push(PanelUpdate::Remove { id: panel });
             }
             return;
         };
         let lit = lit.iter().flatten().find_map(|p| if let (at, Part::Player(b)) = p { (*at == id).then_some(*b) } else { None });
-        let new = show.strip(half.x * 2.0 / EM, lit);
+        let Some(show) = &mut o.show else { return };
+        show.touch.lit = lit;
+        let new = show.strip(card);
         let rot = o.body.shown_rot(eye);
         let placement = Placement::Stage(proto_pose(o.body.place(center, eye), rot));
         if alpha < 1.0 {
@@ -182,7 +183,7 @@ impl Files {
             self.stage.bar = None;
             return None;
         };
-        let Some((center, half)) = o.strip_at() else {
+        let (Some(card), Some((center, _))) = (o.card(), o.strip_at()) else {
             self.stage.bar = None;
             return None;
         };
@@ -190,7 +191,7 @@ impl Files {
         // Off to the side it stays where it was.
         let (distance, on) = o.body.beside(at, center, Vec2::INFINITY, self.eye).unwrap_or((at.0.distance(o.body.pos), Vec2::NAN));
         if on.is_finite() && let Some(show) = &mut o.show {
-            show.drag(strip::part_at(half.x * 2.0 / EM, on));
+            show.drag(card.part_at(on));
         }
         Some(distance)
     }

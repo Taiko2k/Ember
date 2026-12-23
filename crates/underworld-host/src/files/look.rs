@@ -163,7 +163,6 @@ pub fn icon_svg(id: &str) -> Option<String> {
         "away" => "M6 6l12 12M18 6L6 18",
         "trash" => "M4 6.500h16M9 6.500V4h6v2.500M6.500 6.500l1 13.500h9l1-13.500M10.200 10.500v5.500M13.800 10.500v5.500",
         "more" => "M9 5l7 7-7 7",
-        "play" => "M8 5.500v13l10.500-6.500z",
         "dots" => "M12 5h.01M12 12h.01M12 19h.01",
         "sliders" => "M4 8h8M17 8h3M4 16h3M12 16h8M14.500 5.500v5M9.500 13.500v5",
         "check" => "M5 12.500l4.500 4.500L19 7.500",
@@ -174,14 +173,21 @@ pub fn icon_svg(id: &str) -> Option<String> {
         "out" => "M12 3v13M6.500 11L12 16.500 17.500 11M4.500 20.500h15",
         "clock" => "M20.500 12a8.500 8.500 0 11-17 0 8.500 8.500 0 0117 0zM12 7v5.500l3.500 2",
         "no" => "M20.500 12a8.500 8.500 0 11-17 0 8.500 8.500 0 0117 0zM6 6l12 12",
+        // Its centre of mass is in the middle.
+        "play" => "M7.500 4.500v15l12.500-7.500z",
+        "pause" => "M6.500 5h3v14h-3zM14.500 5h3v14h-3z",
+        "again" => "M19.500 12a7.500 7.500 0 11-2.200-5.300L19.500 9M19.500 4v5h-5",
         "rename" => "M4 20h16M5 15.500V12L14.500 3.500l3.500 3.500L8.500 15.500z",
         _ => return None,
     };
+    if matches!(id, "file:play" | "file:pause") {
+        // Those of the players are full.
+        return Some(format!("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='{path}' fill='#fff' stroke='#fff' stroke-width='2' stroke-linejoin='round'/></svg>"));
+    }
     // Those of the nodes and the menu are shown small.
-    let width = if id == "file:dots" { 3.4 } else if id == "file:check" { 2.6 } else if id == "file:sliders" { 2.1 } else if id == "file:video-large" { 1.2 } else if matches!(id, "file:copy" | "file:move" | "file:folder-small" | "file:open" | "file:away" | "file:trash" | "file:more" | "file:rename" | "file:no" | "file:into" | "file:gizmos" | "file:manager" | "file:legend" | "file:out" | "file:clock") { 2.0 } else { 1.3 };
-    let fill = if id == "file:play" { "#fff" } else { "none" };
+    let width = if id == "file:dots" { 3.4 } else if id == "file:check" { 2.6 } else if id == "file:sliders" { 2.1 } else if id == "file:video-large" { 1.2 } else if matches!(id, "file:copy" | "file:move" | "file:folder-small" | "file:open" | "file:away" | "file:trash" | "file:more" | "file:rename" | "file:no" | "file:into" | "file:gizmos" | "file:manager" | "file:legend" | "file:out" | "file:clock" | "file:again") { 2.0 } else { 1.3 };
     Some(format!(
-        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='{path}' fill='{fill}' stroke='#fff' stroke-width='{width}' stroke-linecap='round' stroke-linejoin='round'/></svg>"
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='{path}' fill='none' stroke='#fff' stroke-width='{width}' stroke-linecap='round' stroke-linejoin='round'/></svg>"
     ))
 }
 
@@ -323,8 +329,8 @@ pub fn width_m(list: &DisplayList) -> f32 {
     list.size[0] / PX * EM
 }
 
-/// Text, size, weight and room.
-type TextKey = (String, u32, u16, u32);
+/// Text, size, weight, room and whether all digits are as wide.
+type TextKey = (String, u32, u16, u32, bool);
 
 pub struct Look {
     fonts: Fonts,
@@ -522,24 +528,24 @@ impl Look {
     /// One line, cut off with an ellipsis; its width.
     #[allow(clippy::too_many_arguments)]
     fn text(&mut self, text: &str, size: f32, weight: u16, color: Rgba, x: f32, y: f32, room: f32, out: &mut Vec<Primitive>) -> f32 {
-        let (runs, width) = self.lay_out(text, size, weight, room);
+        let (runs, width) = self.lay_out(text, size, weight, room, false);
         out.extend(runs.iter().map(|run| Primitive::Text(GlyphRun { origin: [run.origin[0] + x, run.origin[1] + y], color, ..run.clone() })));
         *width
     }
 
     fn width(&mut self, text: &str, size: f32, weight: u16) -> f32 {
-        self.lay_out(text, size, weight, 1e4).1
+        self.lay_out(text, size, weight, 1e4, false).1
     }
 
     /// In the middle of the room.
     #[allow(clippy::too_many_arguments)]
     fn centered(&mut self, text: &str, size: f32, weight: u16, color: Rgba, x: f32, y: f32, room: f32, out: &mut Vec<Primitive>) {
-        let used = self.lay_out(text, size, weight, room).1;
+        let used = self.lay_out(text, size, weight, room, false).1;
         self.text(text, size, weight, color, x + (room - used) * 0.5, y, room, out);
     }
 
-    fn lay_out(&mut self, text: &str, size: f32, weight: u16, room: f32) -> &(Vec<GlyphRun>, f32) {
-        let key = (text.to_owned(), size.to_bits(), weight, room.to_bits());
+    fn lay_out(&mut self, text: &str, size: f32, weight: u16, room: f32, tabular: bool) -> &(Vec<GlyphRun>, f32) {
+        let key = (text.to_owned(), size.to_bits(), weight, room.to_bits(), tabular);
         if self.texts.len() >= TEXTS && !self.texts.contains_key(&key) {
             self.texts.clear();
         }
@@ -550,7 +556,7 @@ impl Look {
             if clean.is_empty() {
                 return (Vec::new(), 0.0);
             }
-            let style = TextStyle { family: None, size, weight, color: WHITE, tabular: false, line_height: 1.3 };
+            let style = TextStyle { family: None, size, weight, color: WHITE, tabular, line_height: 1.3 };
             let mut layout = TextLayout::new(fonts);
             let mut fits = |fonts: &mut Fonts, n: usize| {
                 let s: String = if n == clean.len() { clean.iter().collect() } else { clean[..n].iter().collect::<String>().trim_end().to_owned() + "…" };
@@ -667,7 +673,7 @@ mod tests {
         for k in [Kind::Document, Kind::Image, Kind::Video, Kind::Audio, Kind::Archive, Kind::Code, Kind::Folder] {
             assert!(icon_svg(k.icon()).is_some(), "{k:?}");
         }
-        for id in ["copy", "crop", "turn-left", "turn-right", "flip", "flop", "move", "open", "folder-small", "away", "trash", "more", "rename", "no", "dots", "sliders", "check", "video-large"] {
+        for id in ["copy", "crop", "turn-left", "turn-right", "flip", "flop", "move", "open", "folder-small", "away", "trash", "more", "rename", "no", "dots", "sliders", "check", "video-large", "play", "pause", "again"] {
             assert!(icon_svg(&format!("file:{id}")).is_some(), "{id}");
         }
     }
