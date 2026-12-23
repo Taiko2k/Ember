@@ -14,6 +14,8 @@ use super::text::{Editor, disk::Origin};
 pub enum After {
     /// What the disk says about the files of an object.
     Facts { object: u32, files: Vec<PathBuf> },
+    /// The picture in an audio file.
+    Cover { object: u32, path: PathBuf },
     OpenText { object: u32, path: PathBuf, job: u64 },
     SaveText { object: u32 },
     /// A text is written, for the drag with this number.
@@ -32,6 +34,7 @@ pub enum After {
 
 pub enum Did {
     Facts(About),
+    Cover(Option<(Vec<u8>, (u32, u32))>),
     TextOpened(Result<(Editor, Origin), String>),
     TextSaved(String, Result<Origin, String>),
     /// Where it is, and the names of files that could not be put into it.

@@ -39,6 +39,8 @@ pub struct Ring {
     quiet: AtomicU32,
     /// Nobody is reading, so there is nothing to wait for.
     pub asleep: AtomicBool,
+    /// Frames from the last one that was given out to the one that is heard at that moment.
+    pub delay: AtomicU64,
 }
 
 impl Ring {
@@ -54,6 +56,7 @@ impl Ring {
             hush: AtomicU32::new(0),
             quiet: AtomicU32::new(0),
             asleep: AtomicBool::new(true),
+            delay: AtomicU64::new(0),
         })
     }
 
@@ -123,6 +126,11 @@ pub struct Feed {
 impl Feed {
     pub fn new(ring: Arc<Ring>) -> Self {
         Self { ring, volume: 0.0 }
+    }
+
+    /// The last frame that is given out next is heard so many frames later.
+    pub fn late(&self, frames: u64) {
+        self.ring.delay.store(frames, SeqCst);
     }
 
     /// The next frames, or silence. Realtime.

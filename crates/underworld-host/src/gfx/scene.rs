@@ -89,6 +89,8 @@ pub struct ObjectDraw {
     pub model: Mat4,
     /// The used part of the image.
     pub uv: [f32; 2],
+    /// Beyond what is in the image itself.
+    pub opacity: f32,
 }
 
 /// Sheets drawn at most in a frame.
@@ -335,7 +337,7 @@ impl LaserLayer {
                     &[],
                 );
                 d.cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::GRAPHICS, self.object_layout, 0, &[self.set, set], &[]);
-                let pc = PushConstants { model: s.model, color: Vec4::new(s.uv[0], s.uv[1], 0.0, 0.0), mode: 0, _pad: [0; 3], extra: Vec4::ZERO };
+                let pc = PushConstants { model: s.model, color: Vec4::new(s.uv[0], s.uv[1], s.opacity, 0.0), mode: 0, _pad: [0; 3], extra: Vec4::ZERO };
                 let bytes = std::slice::from_raw_parts(&pc as *const _ as *const u8, size_of::<PushConstants>());
                 d.cmd_push_constants(cmd, self.object_layout, vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT, 0, bytes);
                 d.cmd_draw(cmd, 6, 1, 0, 0);

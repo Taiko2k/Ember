@@ -21,6 +21,8 @@
 //! that file out: it is dragged like from a node, and let go in the air it is an object of its own.
 //! A grip puts an object for it in the hand.
 //!
+//! An audio or video file expands into a player ([`player`], [`playing`]).
+//!
 //! There are also things that are no files yet ([`Stuff`]): a folder and a text that are only in
 //! memory until they are put somewhere, and gizmos ([`gizmo`], [`gizmos`]). They come out of the
 //! drawer below the launcher. Nothing here waits for a disk, the bus or a program: threads do
@@ -44,6 +46,8 @@ mod make;
 mod menu;
 pub mod name;
 pub mod object;
+mod player;
+mod playing;
 mod preview;
 mod shown;
 mod target;
@@ -82,9 +86,10 @@ use temp::Temp;
 
 /// Next after the window controls' id.
 pub const MODULE: ModuleId = ModuleId(u32::MAX - 3);
-/// Panels of an object: its sheets, and up to two beside it (menu, second panel).
+/// Panels of an object: its sheets, up to two beside it (menu, second panel), and the controls of
+/// a player.
 const SHEETS: u32 = 3;
-const PANELS: u32 = SHEETS + 2;
+const PANELS: u32 = SHEETS + 3;
 /// The reason beside a wire that is refused: no object has the number 0.
 const TAG: PanelId = PanelId(0);
 /// Each object is three layers for the runtime; with more objects the oldest one leaves.
@@ -180,6 +185,8 @@ enum Part {
     Button(usize),
     FolderUp,
     Save,
+    /// Of a player.
+    Player(look::player::Button),
     /// Between those.
     Blank,
 }
@@ -234,6 +241,10 @@ struct Object {
     asked_kind: Option<Kind>,
     /// An app was asked to move its files.
     moving: Option<follow::Move>,
+    /// It is open and plays, or can.
+    show: Option<Box<player::Show>>,
+    /// Its controls as they are drawn now.
+    strip: Option<look::player::Strip>,
 }
 
 impl Object {
@@ -314,7 +325,8 @@ impl Object {
             name: self.about.name.clone(),
             size: self.about.size.clone(),
             picture: full.or(self.small.as_ref()).cloned(),
-            expanded: self.expanded && (self.small.is_some() || page.is_some()),
+            expanded: self.expanded && (self.small.is_some() || page.is_some() || self.show.is_some()),
+            card: self.card(),
             page,
             lit,
             node_lit,
@@ -453,6 +465,8 @@ pub struct Files {
     repeat: [f64; 2],
     /// The text gizmo that keys and dictation go to.
     writing: Option<u32>,
+    /// What players play with, and the bar that a hand drags.
+    stage: playing::Stage,
     /// Items that others have added to the menu: nobody can yet.
     added: Vec<Item>,
     actions: Actions,
@@ -489,6 +503,10 @@ impl Files {
             let mut files = files;
             let fake = Box::new(fake::Fake::new(files.temp.clone()).0);
             files.add_maker(fake);
+            // Files to begin with, next to each other: there is nobody to drag them here.
+            for (i, f) in std::env::var_os("UNDERWORLD_TEST_FILES").iter().flat_map(std::env::split_paths).enumerate() {
+                files.add(vec![f], Vec3::new(i as f32 * 0.7 - 0.1, 1.35, -0.9), Some(Vec3::new(0.0, 1.6, 0.0)), State::Resting, 0.0, None);
+            }
             files
         };
         if desktop {
@@ -535,6 +553,7 @@ impl Files {
             menu: None,
             repeat: [0.0; 2],
             writing: None,
+            stage: Default::default(),
             added: Vec::new(),
             actions: Actions::new(),
             desk: Desk::new(),
@@ -779,6 +798,8 @@ impl Files {
             beside: [None, None],
             asked_kind: None,
             moving: None,
+            show: None,
+            strip: None,
         };
         o.reshape();
         self.objects.insert(id, o);
@@ -855,6 +876,7 @@ impl Files {
                         }
                     }
                 }
+                (After::Cover { object, path }, Did::Cover(found)) => self.cover_found(object, &path, found),
                 (After::SaveText { object }, Did::TextSaved(body, result)) => {
                     if let Some(o) = self.objects.get_mut(&object) {
                         o.saving_text = false;
@@ -1142,6 +1164,7 @@ impl Files {
             {
                 found.push(((*id, Part::Save), d));
             }
+            found.extend(o.on_strip(at, limit, self.eye).map(|(part, d)| ((*id, part), d)));
             let Some((_, m)) = self.menu.as_ref().filter(|m| m.0 == *id) else { continue };
             for (k, (side, center, _)) in o.beside(Some(m)).into_iter().enumerate().filter_map(|(k, s)| Some((k, s?))) {
                 if let Some((d, on)) = o.body.beside(at, center, side.half_m(), self.eye).filter(|h| h.0 <= limit) {
@@ -1156,6 +1179,9 @@ impl Files {
     /// Finds what `hand` can take. `limit`: how far its laser goes without the objects. Returns
     /// where the laser meets one, if it does.
     pub fn point(&mut self, hand: usize, at: Pose, limit: f32) -> Option<Pointed> {
+        if let Some(distance) = self.drag_bar(hand, at) {
+            return Some(Pointed { distance });
+        }
         let part = self.part(hand, at, limit);
         let bodies = Self::bodies(&self.objects);
         // Without a desktop to drag to, a node is only for show.
@@ -1164,7 +1190,7 @@ impl Files {
         self.grip[hand] = object::grip_target(bodies.clone(), hand, at, limit);
         let met = node.map(|((id, _), d)| (id, d)).or_else(|| object::laser_target(bodies.filter(|b| b.1.holder() != Some(hand)), at, limit));
         // The button is on the edge of its object's front sheet.
-        if let Some(((id, part), distance)) = part.filter(|(p, d)| met.is_none_or(|m| *d < m.1 && !(node.is_some() && matches!(p.1, Part::Button(_))) || p.0 == m.0 && (p.1 == Part::Dots || matches!(p.1, Part::Button(_) | Part::FolderUp) && node.is_none()))) {
+        if let Some(((id, part), distance)) = part.filter(|(p, d)| met.is_none_or(|m| *d < m.1 && !(node.is_some() && matches!(p.1, Part::Button(_))) || p.0 == m.0 && (matches!(p.1, Part::Dots | Part::Player(_)) || matches!(p.1, Part::Button(_) | Part::FolderUp) && node.is_none()))) {
             self.on_node[hand] = None;
             self.grip[hand] = (!self.objects[&id].menu_proxy).then_some(id);
             self.on_part[hand] = Some((id, part));
@@ -1176,7 +1202,7 @@ impl Files {
                 let moved = match (&mut self.menu, part) {
                     (Some((_, m)), Part::Item(i)) if m.second.is_none() => m.hover_item(i),
                     (Some((_, m)), Part::Answer(i)) => m.hover_answer(i),
-                    (_, Part::Dots | Part::Button(_) | Part::FolderUp | Part::Save) => true,
+                    (_, Part::Dots | Part::Button(_) | Part::FolderUp | Part::Save | Part::Player(_)) => true,
                     _ => false,
                 };
                 if moved {
@@ -1384,6 +1410,14 @@ impl Files {
         if let Some(id) = held.filter(|_| level && now.0 == 1 && was.0 != 1) {
             self.back[hand] = None;
             self.open_menu(hand, id);
+            return true;
+        }
+        if let Some(id) = held.filter(|id| level && now.0 == -1 && self.objects[id].show.is_some()) {
+            // Left is free there: play, or pause.
+            self.back[hand] = None;
+            if was.0 != -1 {
+                self.toggle_play(hand, id);
+            }
             return true;
         }
         if let Some(o) = held.or(self.before.1[hand]).and_then(|id| self.objects.get_mut(&id))
@@ -1605,6 +1639,7 @@ impl Files {
             (Part::Dots, _) => self.open_menu(hand, id),
             (Part::Button(i), _) => self.press_button(hand, id, i),
             (Part::Save, _) => self.save_text(hand, id),
+            (Part::Player(b), _) => self.press_player(hand, id, b),
             (Part::FolderUp, _) => {
                 if let Some(parent) = self.objects[&id].parent_folder().map(Path::to_path_buf) {
                     self.browse_folder(id, parent);
@@ -1741,6 +1776,10 @@ impl Files {
         let known = matches!(o.stuff, Stuff::Folder(_));
         let folder = o.is_folder() || known;
         self.temp.used(&o.files);
+        if !folder && player::plays(o.about.kind, &o.files) {
+            let id = *id;
+            return self.toggle_player(hand, id);
+        }
         if !folder && let [path] = o.files.as_slice()
             && (o.about.kind == Kind::Code || path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "txt" | "md" | "log" | "csv")))
         {
@@ -1872,6 +1911,7 @@ impl Files {
     pub fn let_go(&mut self, now: f64) {
         for hand in 0..2 {
             self.gripping[hand] = false;
+            self.release_bar(hand);
         }
         (self.solo, self.back, self.menu, self.writing) = (None, [None; 2], None, None);
         self.meets = [None, None];
@@ -1902,6 +1942,9 @@ impl Files {
     /// A button on the `n`th object, a gizmo (`underworldctl aim`).
     pub fn aim_button(&self, n: usize, i: usize) -> Option<Vec3> {
         let o = self.objects.values().filter(|o| o.body.real()).nth(n)?;
+        if let Some(at) = o.aim_strip(i) {
+            return Some(o.body.place(at, self.eye));
+        }
         Some(o.body.place(o.face(self.now, &|_| Glow::Idle, None)?.button_center(i)?.extend(0.0), self.eye))
     }
 
@@ -1919,6 +1962,7 @@ impl Files {
     }
 
     pub fn sync(&mut self, retained: &mut Retained, eye: Vec3, now: f64) -> HashMap<PanelId, f32> {
+        self.play(now);
         let mut out = Output::default();
         let mut opacity = HashMap::new();
         // The node that a drag comes from, or soon will.
@@ -2002,6 +2046,7 @@ impl Files {
                 });
             }
             o.drawn = Some(view);
+            self.stage.draw(id, o, eye, alpha, &self.on_part, &mut self.look, &mut out, &mut opacity);
             for (k, new) in o.beside(menu).into_iter().enumerate() {
                 let panel = PanelId(id * PANELS + SHEETS + k as u32);
                 let Some((side, center, since)) = new else {

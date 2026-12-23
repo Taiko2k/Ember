@@ -103,6 +103,13 @@ fn run(rx: pw::channel::Receiver<Msg>, ring: &Arc<Ring>) -> Result<(), pw::Error
             let requested = buf.requested() as usize;
             let Some(d) = buf.datas_mut().first_mut() else { return };
             let stride = size_of::<Frame>();
+            if let Ok(t) = stream.time() {
+                let rate = t.rate();
+                let frames = t.delay().max(0) as f64 * rate.num as f64 / rate.denom.max(1) as f64 * RATE as f64;
+                // The first of these frames is heard after that. Nothing real takes longer than two
+                // seconds.
+                feed.late((frames + requested as f64).min(2.0 * RATE as f64) as u64);
+            }
             let mut size = 0;
             if let Some(bytes) = d.data() {
                 let max = bytes.len() / stride;

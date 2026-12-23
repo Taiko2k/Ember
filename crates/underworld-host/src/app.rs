@@ -375,6 +375,8 @@ fn run_inner(
     if let (Some(l), Some(pad)) = (&link, files.pad()) {
         let _ = l.state().pad.set(pad);
     }
+    let films = crate::gfx::film::Films::new(&vkc);
+    files.films(films.stores());
     // The held laser is off the windows: the drag window is under the pointer.
     let mut caught = false;
     let mut last_drawer = String::new();
@@ -985,6 +987,7 @@ fn run_inner(
                 place_pending = true;
             } else {
                 files.let_go(now);
+                files.pause_all();
                 (caught, last_motion, peek.since) = (false, None, None);
                 if let (Some(h), Some(tx), false) = (pressed_by.take(), &pointer_tx, std::mem::take(&mut unpressed)) {
                     let _ = tx.send(InputCmd::Button(1, false));
@@ -1498,6 +1501,9 @@ fn run_inner(
                     continue;
                 }
             };
+            if src == Some(Source::Trigger) && !pressed {
+                files.release_bar(hand);
+            }
             // File objects: grip takes the whole object; the trigger drags from its node
             // or a file from a folder, and presses in its menu.
             if src != Some(Source::Trigger) {
@@ -2737,6 +2743,7 @@ fn run_inner(
         mpanels.set_views(eye_extent, views.map(|v| v.fov));
         mpanels.dashboard_curve = dashboard_module.map(|id| (id, curve_radius));
         mpanels.sync(&fact(&rt), &vkc, &retained, &frames, &mut ui, over_game, capture_now, render && visible, now_i)?;
+        mpanels.films.sync(&if projection_layers { Factory::Local } else { fact(&rt) }, &vkc, files.take_screens(), capture_now)?;
         {
             let wanted: Vec<String> = windows.icon_slots.iter().map(|s| s.icon.clone()).collect();
             let format = windows.format;
@@ -2771,6 +2778,7 @@ fn run_inner(
             if let (true, Some(fs)) = (fake_upload, fake_stream.as_ref()) {
                 record_upload(&device, cmd, fs);
             }
+            mpanels.films.record(&device, cmd);
             if !jobs.is_empty() {
                 downsampler.record(cmd, &jobs);
             }
@@ -3186,6 +3194,8 @@ fn run_inner(
     // Close the dashboard first: the extension restores windows to the desktop while the
     // virtual monitor still exists, then stops the stream; only then stop our consumer.
     drop(dash);
+    // Their programs and memory first.
+    drop(files);
     unsafe {
         device.device_wait_idle()?;
         // OpenVR must release all overlays before the Vulkan images they reference.
@@ -3205,6 +3215,7 @@ fn run_inner(
         drop(compositor);
         windows.destroy(&device);
         mpanels.destroy(&device);
+        films.close();
         for c in [env_color, env_depth, laser_color, laser_depth] {
             c.destroy(&device);
         }

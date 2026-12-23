@@ -10,6 +10,7 @@ pub mod failures;
 pub mod model_download;
 #[allow(dead_code)] // Called by the app settings command and module seed paths.
 pub mod dashboard_settings;
+pub mod film;
 pub mod module_panels;
 /// Host notices on a glass panel straight ahead ("GNOME extension not found", ...).
 pub mod notice;

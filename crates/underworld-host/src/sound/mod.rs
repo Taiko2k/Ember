@@ -21,8 +21,6 @@
 
 pub mod synth;
 mod pw_out;
-// Not in use yet. Remove the attribute with the first use.
-#[cfg_attr(not(test), expect(dead_code))]
 pub mod player;
 
 use std::sync::Arc;

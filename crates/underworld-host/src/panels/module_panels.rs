@@ -151,6 +151,8 @@ pub struct ModulePanels {
     /// File objects are drawn into the lasers layer ([`Self::objects`]) instead of being layers of
     /// their own: there can be many, and each layer costs the runtime time in every frame.
     pub files_in_scene: bool,
+    /// The moving pictures on them.
+    pub films: super::film::Films,
     format: vk::Format,
     drawing: Vec<Key>,
     font_hash: u64,
@@ -218,6 +220,7 @@ impl ModulePanels {
             file_opacity: Default::default(),
             map: BTreeMap::new(),
             files_in_scene: false,
+            films: Default::default(),
             format,
             drawing: Vec::new(),
             font_hash: underworld_ui::Fonts::embedded().table_info().hash,
@@ -506,7 +509,7 @@ impl ModulePanels {
                 s.ready = true;
             }
         }
-        Ok(())
+        self.films.release()
     }
 
     fn visible(&self) -> impl Iterator<Item = (&Key, &Surface)> {
@@ -525,6 +528,7 @@ impl ModulePanels {
             if key.0 == crate::files::MODULE {
                 if !self.files_in_scene {
                     out.push(s.layer(crate::files::family(key.1), false));
+                    out.extend(self.films.layer(key.1, crate::files::family(key.1)));
                 }
                 continue;
             }
@@ -548,15 +552,24 @@ impl ModulePanels {
             .filter(|(key, _)| key.0 == crate::files::MODULE)
             .filter_map(|(key, s)| {
                 let i = s.chain.acquired.or(s.chain.last)?;
+                let near = near[&crate::files::family(key.1)];
                 let Layer::Panel { size, used, .. } = s.layer(0, false) else { return None };
                 let draw = ObjectDraw {
                     image: s.chain.images[i],
                     view: s.chain.views[i],
                     model: Mat4::from_scale_rotation_translation(Vec3::new(size.0 / 2.0, size.1 / 2.0, 1.0), s.rot, s.pos),
                     uv: [used.0 as f32 / s.chain.extent.width as f32, used.1 as f32 / s.chain.extent.height as f32],
+                    opacity: 1.0,
                 };
-                Some((near[&crate::files::family(key.1)], draw))
+                let film = self.films.on(key.1).and_then(|(chain, f)| {
+                    let i = chain.acquired.or(chain.last)?;
+                    let model = Mat4::from_scale_rotation_translation(Vec3::new(f.size_m.x / 2.0, f.size_m.y / 2.0, 1.0), f.rot, f.pos);
+                    Some((near, ObjectDraw { image: chain.images[i], view: chain.views[i], model, uv: [1.0, 1.0], opacity: f.opacity }))
+                });
+                Some([Some((near, draw)), film])
             })
+            .flatten()
+            .flatten()
             .collect();
         sheets.sort_by(|a, b| b.0.total_cmp(&a.0));
         sheets.into_iter().map(|s| s.1).collect()
@@ -636,7 +649,8 @@ impl ModulePanels {
         }
     }
 
-    pub fn destroy(self, d: &ash::Device) {
+    pub fn destroy(mut self, d: &ash::Device) {
+        self.films.destroy(d);
         for (_, s) in self.map {
             s.chain.destroy(d);
         }

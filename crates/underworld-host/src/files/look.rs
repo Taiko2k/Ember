@@ -8,6 +8,7 @@
 mod folder;
 mod gizmo;
 mod menu;
+pub mod player;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -208,6 +209,8 @@ pub struct View {
     /// The files of an open folder.
     pub page: Option<Page>,
     pub expanded: bool,
+    /// It plays, or can.
+    pub card: Option<player::Card>,
     /// A grip would take it.
     pub lit: bool,
     /// A press would drag from this node, or does: copy, move.
@@ -260,6 +263,9 @@ impl View {
         }
         if self.text.is_some() {
             return SHEET;
+        }
+        if let Some(c) = self.card {
+            return c.sheet();
         }
         let Some((_, (w, h))) = &self.picture else { return PLAIN };
         let shape = *w as f32 / (*h).max(1) as f32;
@@ -401,6 +407,8 @@ impl Look {
         } else if let Some(f) = &v.face {
             self.face(f, Vec2::new(sheet.x, sheet.y), out);
             return;
+        } else if let Some(card) = v.card {
+            self.card(v, card, sheet, tone, out);
         } else if let Some((text, open)) = &v.text {
             out.push(plate(sheet, vertical(&[(0.0, Rgba::new(26, 31, 41, 240)), (1.0, Rgba::new(14, 17, 24, 246))]), if *open { 1.8 } else { 0.8 }, if *open { AMBER } else { tone.with_alpha(0.45) }));
             self.sheet_of_text(text, *open, sheet, out);
@@ -429,7 +437,7 @@ impl Look {
             out.push(plate(sheet, vertical(&[(0.0, Rgba::new(16, 20, 28, 90)), (1.0, Rgba::new(16, 20, 28, 190))]), 0.8, tone.with_alpha(0.45)));
             out.push(Primitive::Image(Image { id: v.kind.icon().into(), rect: Rect::new(cx - 34.0, cy - 50.0, 68.0, 68.0), tint: Some(tone) }));
         }
-        if v.expanded && v.page.is_none() {
+        if v.expanded && v.page.is_none() && v.card != Some(player::Card::Sound) {
             let mut line = Rect::new(sheet.x + 4.0, sheet.bottom() + 5.0, sheet.w * 0.5 - NODE_SIDE_EM * PX - 16.0, 25.0);
             line.w = line.w.max(40.0);
             self.caption(v, line, out);
@@ -529,6 +537,7 @@ mod tests {
             picture: picture.map(|p| ("cover:1".into(), p)),
             page: None,
             expanded,
+            card: None,
             lit: false,
             node_lit: [Glow::Idle, Glow::Dim],
             node: true,

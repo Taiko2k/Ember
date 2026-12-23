@@ -88,7 +88,7 @@ impl Chain {
                 let usage = if depth {
                     vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT
                 } else {
-                    vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_SRC
+                    vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_SRC | vk::ImageUsageFlags::TRANSFER_DST
                 };
                 let img = GpuImage::with_layers(vkc, format, extent, layers, usage)?;
                 Ok(Self { images: vec![img.image], views: vec![img.view], backing: Backing::Local(img), extent, format, layers, acquired: None, last: None, generation: 0, #[cfg(feature = "openvr")] exported: Default::default() })
