@@ -166,6 +166,11 @@ impl Drawer {
         rail_anchor
     }
 
+    /// The space to the left of the rail's buttons that it takes, m; none while it is closed.
+    pub fn beside(&self) -> f32 {
+        self.sent.map_or(0.0, |(_, size)| (size[0] + self.ui.dim("gizmo_drawer.clearance")) * MM)
+    }
+
     pub fn output(&mut self, rail_anchor: Pose, out: &mut Output) {
         if !self.open || self.gizmos.is_empty() {
             if self.sent.take().is_some() {

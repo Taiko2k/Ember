@@ -10,6 +10,7 @@
 pub mod controls;
 pub mod drag;
 pub mod games;
+pub mod files;
 pub mod gizmos;
 pub mod keyboard;
 pub mod media;
@@ -98,6 +99,8 @@ pub enum Rail {
     /// Desktop mirroring: not built yet, so it is left off the rail (`ALL`).
     #[allow(dead_code)]
     Desktop,
+    /// The file manager (files.rs).
+    Files,
     Audio,
     Monitor,
     Keyboard,
@@ -109,13 +112,14 @@ pub enum Rail {
 }
 
 impl Rail {
-    pub const ALL: [Rail; 7] = [Rail::Home, Rail::Audio, Rail::Monitor, Rail::Gizmos, Rail::Keyboard, Rail::Settings, Rail::Power];
+    pub const ALL: [Rail; 8] = [Rail::Home, Rail::Files, Rail::Audio, Rail::Monitor, Rail::Gizmos, Rail::Keyboard, Rail::Settings, Rail::Power];
     fn icon(self) -> &'static str {
         match self {
             Rail::Home => "icon:home",
             Rail::HideAll => "icon:hide-all",
             Rail::Apps => "icon:grid",
             Rail::Desktop => "icon:desktop",
+            Rail::Files => "file:manager",
             Rail::Audio => "icon:patchbay",
             Rail::Monitor => "icon:activity",
             Rail::Keyboard => "icon:keyboard",
@@ -130,6 +134,7 @@ impl Rail {
             Rail::HideAll => "Minimize all",
             Rail::Apps => "All apps",
             Rail::Desktop => "Desktop mirroring",
+            Rail::Files => "Files",
             Rail::Audio => "Audio routing",
             Rail::Monitor => "System monitor",
             Rail::Keyboard => "Keyboard",
@@ -144,6 +149,7 @@ impl Rail {
             Rail::HideAll => "rail-minimize-all",
             Rail::Apps => "rail-apps",
             Rail::Desktop => "rail-desktop",
+            Rail::Files => "rail-files",
             Rail::Audio => "rail-audio",
             Rail::Monitor => "rail-monitor",
             Rail::Keyboard => "rail-keyboard",
@@ -213,6 +219,8 @@ pub struct Dashboard {
     games: games::SubDock,
     /// The gizmo drawer to the left of the system rail (gizmos.rs).
     gizmos: gizmos::Drawer,
+    /// To the left of that (files.rs).
+    preview: files::Preview,
     press: LongPress,
     menu: Option<Menu>,
     /// The settings page.
@@ -225,7 +233,7 @@ fn info() -> ModuleInfo {
         version: env!("CARGO_PKG_VERSION").into(),
         state_version: STATE_VERSION,
         subscriptions: vec![Topic::Overlay, Topic::Bridge, Topic::Theme, Topic::Clock, Topic::Frames, Topic::Poses],
-        capabilities: vec![Capability::Bridge, Capability::Windows, Capability::Settings, Capability::Other("games".into()), Capability::Other("gizmos".into())],
+        capabilities: vec![Capability::Bridge, Capability::Windows, Capability::Settings, Capability::Other("games".into()), Capability::Other("gizmos".into()), Capability::Other("files".into())],
     }
 }
 
@@ -262,6 +270,7 @@ impl Dashboard {
             kb: keyboard::Keyboard::new(),
             games: games::SubDock::new(),
             gizmos: gizmos::Drawer::new(),
+            preview: files::Preview::default(),
             press: LongPress::default(),
             menu: None,
             extra: settings::Panels::default(),
@@ -272,6 +281,7 @@ impl Dashboard {
         self.kb.set_theme(&self.st.theme);
         self.games.set_theme(&self.st.theme);
         self.gizmos.set_theme(&self.st.theme);
+        self.preview.set_theme(&self.st.theme);
         self.status.set_theme(&self.st.theme);
         self.media.set_theme(&self.st.theme);
         self.ctl.set_theme(&self.st.theme);
@@ -308,6 +318,7 @@ impl Dashboard {
             Rail::Gizmos => self.gizmos.open,
             Rail::Home => !settings && page.is_none(),
             Rail::Apps => page == Some(pages::Page::Apps),
+            Rail::Files => page == Some(pages::Page::Files),
             Rail::Audio => page == Some(pages::Page::Audio),
             Rail::Monitor => page == Some(pages::Page::Monitor),
             _ => false,
@@ -600,12 +611,13 @@ impl Dashboard {
                 }
                 self.tip = None;
             }
-            Rail::Apps | Rail::Audio | Rail::Monitor => {
+            Rail::Apps | Rail::Files | Rail::Audio | Rail::Monitor => {
                 if self.extra.page.is_open() {
                     self.extra.page.toggle();
                 }
                 self.pages.toggle(match r {
                     Rail::Apps => pages::Page::Apps,
+                    Rail::Files => pages::Page::Files,
                     Rail::Audio => pages::Page::Audio,
                     Rail::Monitor => pages::Page::Monitor,
                     _ => unreachable!("only page buttons reach this arm"),
@@ -1000,6 +1012,16 @@ impl Module for Dashboard {
                         log_string(LOG_WARN, format!("dashboard: {e}"));
                     }
                 }
+                Event::BusSignal { name, body } if name == files::SIGNAL => {
+                    if let Err(e) = self.pages.files.set_list(body) {
+                        log_string(LOG_WARN, format!("dashboard: {e}"));
+                    }
+                }
+                Event::BusSignal { name, body } if name == files::PREVIEW_SIGNAL => {
+                    if let Err(e) = self.preview.set_file(body) {
+                        log_string(LOG_WARN, format!("dashboard: {e}"));
+                    }
+                }
                 Event::BusSignal { name, body } if name == media::SIGNAL => {
                     if let Err(e) = self.media.set_players(body, u.time_ns) {
                         log_string(LOG_WARN, format!("dashboard: {e}"));
@@ -1043,6 +1065,7 @@ impl Module for Dashboard {
                         self.kb.set_over_game(*g);
                         self.games.set_over_game(*g);
                         self.gizmos.set_over_game(*g);
+                        self.preview.set_over_game(*g);
                         self.pages.set_over_game(*g);
                         self.extra.page.set_over_game(*g);
                         self.rebuild = true;
@@ -1066,7 +1089,7 @@ impl Module for Dashboard {
                     self.media.pointer(*panel, *hand, *x, *y, *kind, u.time_ns, &mut out)
                 }
                 Event::Pointer { panel: controls::PANEL, hand, x, y, kind } => self.controls_pointer(*hand, *x, *y, *kind, &mut out),
-                Event::Pointer { panel: pages::PANEL | patchbay::PANEL, hand, x, y, kind } => {
+                Event::Pointer { panel: pages::PANEL | patchbay::PANEL | files::PANEL, hand, x, y, kind } => {
                     let mut next = self.next_cmd;
                     let actions = self.pages.pointer(*hand, *x, *y, *kind, &mut next, &mut out);
                     self.next_cmd = next;
@@ -1173,11 +1196,14 @@ impl Module for Dashboard {
         let launcher = self.launcher();
         self.kb.output(launcher, &mut out);
         self.games.output(launcher, u.time_ns, &mut out);
-        self.gizmos.output(rail::drawer_anchor(&frame, self.rail.ui.theme()), &mut out);
+        let beside_rail = rail::drawer_anchor(&frame, self.rail.ui.theme());
+        self.gizmos.output(beside_rail, &mut out);
+        self.preview.output(beside_rail, self.gizmos.beside(), &mut out);
         self.extra.page.output(&frame, &mut out);
         self.pages.output(&self.frame, &mut out);
         if rebuilt {
-            out.objects = self.objects();
+            let objects = self.objects();
+            out.objects.extend(objects);
         }
         // Older hosts with the same ABI version reject the whole output if it contains Sound.
         if !self.extra.page.values.ui_sound_commands {
@@ -1227,6 +1253,7 @@ impl Module for Dashboard {
         self.media.resend();
         self.ctl.resend();
         self.pages.resend();
+        self.preview.resend();
         Ok(())
     }
 }
@@ -1323,7 +1350,7 @@ mod tests {
         assert_eq!(desc.width_m, dl.size[0] * METRES_PER_PX);
         assert!(out.panels.iter().any(|p| matches!(p, PanelUpdate::Set { id: status::PANEL, .. })), "status row");
         assert!(out.panels.iter().any(|p| matches!(p, PanelUpdate::Set { id: controls::PANEL, .. })), "window controls");
-        assert_eq!(out.objects.len(), 11, "seven rail entries, the All apps and Minimize all buttons and two items");
+        assert_eq!(out.objects.len(), 12, "eight rail entries, the All apps and Minimize all buttons and two items");
         assert!(d.targets.iter().any(|(_, t)| *t == Target::Rail(Rail::Apps)), "All apps is in the dock");
         assert!(d.targets.iter().any(|(_, t)| *t == Target::Rail(Rail::HideAll)), "so is Minimize all");
         assert!(!d.rail.targets.iter().any(|(_, r)| matches!(r, Rail::Apps | Rail::HideAll)), "and neither is on the rail");
@@ -2054,7 +2081,7 @@ mod tests {
     /// ids from before the change, including for input that arrives in the same update.
     #[test]
     fn a_theme_change_with_everything_open_is_safe() {
-        for id in ["rail-settings", "rail-audio", "rail-monitor"] {
+        for id in ["rail-settings", "rail-audio", "rail-monitor", "rail-files"] {
             let mut d = Dashboard::new();
             d.update(&Update::default()).unwrap();
             d.update(&ev(vec![Event::BusSignal { name: "ItemsChanged".into(), body: items_json() }, Event::Clock { unix_s: 1, utc_offset_s: 0 }]));
@@ -2066,7 +2093,7 @@ mod tests {
             for (i, sky) in ["afterglow", "aurora"].into_iter().enumerate() {
                 let theme = underworld_ui::theme::for_sky("", sky).unwrap();
                 let mut events = vec![Event::Theme(theme), Event::Clock { unix_s: 100 + i as i64 * 60, utc_offset_s: 0 }];
-                for panel in [DOCK, rail::PANEL, controls::PANEL, pages::PANEL, patchbay::PANEL, settings::PAGE, keyboard::BUTTON, keyboard::KEYBOARD, games::PANEL, gizmos::PANEL] {
+                for panel in [DOCK, rail::PANEL, controls::PANEL, pages::PANEL, patchbay::PANEL, settings::PAGE, keyboard::BUTTON, keyboard::KEYBOARD, games::PANEL, gizmos::PANEL, files::PANEL] {
                     for kind in [PointerKind::Move, PointerKind::Down(Button::Primary), PointerKind::Up(Button::Primary), PointerKind::Leave] {
                         events.push(ptr(panel, 60.0, 60.0, kind));
                     }

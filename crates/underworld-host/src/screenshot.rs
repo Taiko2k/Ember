@@ -95,9 +95,14 @@ impl Hold {
 
 // ---------------------------------------------------------------- where it goes
 
-/// `$XDG_PICTURES_DIR`, else the `XDG_PICTURES_DIR` of `$XDG_CONFIG_HOME/user-dirs.dirs`
-/// (what `xdg-user-dir PICTURES` reads), else `$HOME/Pictures`. `env` looks variables up.
 pub fn pictures_dir(env: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, String> {
+    user_dir(env, "XDG_PICTURES_DIR", "Pictures")
+}
+
+/// `$XDG_PICTURES_DIR` for that `key`, else the `XDG_PICTURES_DIR` of `$XDG_CONFIG_HOME/user-dirs.dirs`
+/// (what `xdg-user-dir PICTURES` reads), else `$HOME/Pictures` for that `name`. `env` looks
+/// variables up.
+pub fn user_dir(env: &dyn Fn(&str) -> Option<String>, key: &str, name: &str) -> Result<PathBuf, String> {
     let get = |k: &str| env(k).filter(|v| !v.is_empty());
     let home = get("HOME");
     let expand = |v: &str| -> Option<PathBuf> {
@@ -109,19 +114,19 @@ pub fn pictures_dir(env: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, Str
         let p = PathBuf::from(v);
         p.is_absolute().then_some(p)
     };
-    if let Some(p) = get("XDG_PICTURES_DIR").and_then(|v| expand(&v)) {
+    if let Some(p) = get(key).and_then(|v| expand(&v)) {
         return Ok(p);
     }
     let cfg = get("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| home.as_ref().map(|h| PathBuf::from(h).join(".config")));
     if let Some(text) = cfg.and_then(|c| std::fs::read_to_string(c.join("user-dirs.dirs")).ok())
-        && let Some(v) = parse_user_dirs(&text, "XDG_PICTURES_DIR")
+        && let Some(v) = parse_user_dirs(&text, key)
         && let Some(p) = expand(&v)
         // xdg-user-dir semantics: the home folder itself means "no such folder".
         && Some(p.as_path()) != home.as_deref().map(Path::new)
     {
         return Ok(p);
     }
-    home.map(|h| PathBuf::from(h).join("Pictures")).ok_or_else(|| "no HOME to find the Pictures folder".to_string())
+    home.map(|h| PathBuf::from(h).join(name)).ok_or_else(|| format!("no HOME to find the {name} folder"))
 }
 
 /// The value of `KEY="..."` in a user-dirs.dirs file.

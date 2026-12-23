@@ -29,11 +29,11 @@ pub struct About {
     pub size: String,
 }
 
-fn extension(p: &Path) -> String {
+pub(super) fn extension(p: &Path) -> String {
     p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default()
 }
 
-fn human(bytes: u64) -> String {
+pub(super) fn human(bytes: u64) -> String {
     let (mut v, mut unit) = (bytes as f64, "bytes");
     for next in ["kB", "MB", "GB", "TB"] {
         if v < 1000.0 {
@@ -183,6 +183,13 @@ impl Loader {
             q.extend(entries.into_iter().map(|(i, path)| (object, path, What::Entry(i))));
         }
         self.jobs.1.notify_one();
+    }
+
+    /// Nothing that was asked for an object is wanted any more.
+    pub fn forget(&self, object: u32) {
+        if let Some(q) = self.jobs.0.lock().unwrap().as_mut() {
+            q.retain(|j| j.0 != object);
+        }
     }
 
     pub fn ready(&self) -> impl Iterator<Item = (u32, PathBuf, What, Found)> + '_ {

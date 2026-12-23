@@ -28,11 +28,15 @@
 //! drawer below the launcher. Nothing here waits for a disk, the bus or a program: threads do
 //! ([`desk`], [`temp`], [`target`], [`follow`], [`actions`], [`preview`]).
 //!
+//! The file manager page of the dashboard is one more place that files come out of and go into
+//! ([`browser`]).
+//!
 //! An object only stands for its file. What changes files is its menu ([`menu`], [`actions`]), and
 //! that knows the trash, but no way to delete. Objects last until Underworld quits. What files they are
 //! is never logged.
 
 mod actions;
+pub mod browser;
 mod desk;
 mod drag;
 #[cfg(any(test, feature = "test-gizmo"))]
@@ -425,6 +429,7 @@ pub struct Files {
     node: Option<NodeDrag>,
     tile_drag: Option<TileDrag>,
     tile_returned: bool,
+    browser: browser::Browser,
     /// So many drags there have been.
     drags: u64,
     /// What is about to be, or is, in our own drag, if that matters when it is over.
@@ -528,6 +533,7 @@ impl Files {
             node: None,
             tile_drag: None,
             tile_returned: false,
+            browser: browser::Browser::new(),
             drags: 0,
             armed: None,
             sent: None,
@@ -710,6 +716,11 @@ impl Files {
             log::info!("[files] object {id} materialized");
         }
         match p.folder {
+            None if self.browser_target(p.hand).is_some_and(|f| self.may_move(id, &f)) => {
+                let folder = self.browser_target(p.hand).unwrap();
+                self.objects.get_mut(&id).unwrap().body.state = State::Resting;
+                self.put_files(id, folder, true, true);
+            }
             Some((folder, Action::Move)) => self.move_drop(id, folder, now),
             Some((folder, Action::Copy)) if self.copy_target(id, folder) => {
                 self.remember(folder, id);
@@ -910,6 +921,7 @@ impl Files {
                             None => o.tell(if moved { "Moved" } else { "Copied" }, false, now, NOTE_S),
                         }
                     }
+                    self.browser.touch();
                     if moved {
                         done.iter().for_each(|(from, to)| self.now_at(from, to));
                     }
@@ -970,6 +982,7 @@ impl Files {
     /// A file or folder has another path. Others may stand for the same one, for something in it,
     /// or show it in their folder.
     fn now_at(&mut self, from: &Path, to: &Path) {
+        self.browser.now_at(from, to, self.now);
         let (mut named, mut lists, mut inputs) = (Vec::new(), Vec::new(), Vec::new());
         for (id, o) in &mut self.objects {
             let mut own = false;
@@ -1334,6 +1347,9 @@ impl Files {
 
     pub fn grip_up(&mut self, hand: usize) {
         self.gripping[hand] = false;
+        if self.drop_on_page(hand) {
+            return;
+        }
         let mut let_go = Vec::new();
         for (id, o) in self.objects.iter_mut().filter(|(_, o)| o.body.holder() == Some(hand)) {
             o.body.release(Some(self.eye));
@@ -1728,6 +1744,7 @@ impl Files {
             if let Some((from, to)) = &done.renamed {
                 self.now_at(from, to);
             }
+            self.browser.touch();
             let gone = |p: &Path| done.trashed.iter().any(|t| p.starts_with(t));
             if done.trashed.is_empty() {
                 continue;
@@ -1825,6 +1842,9 @@ impl Files {
     /// The trigger went down on a node, or on a file in an open folder: the next press on the
     /// drag window drags its files.
     pub fn start_drag(&mut self, hand: usize, _now: f64) -> bool {
+        if self.press_page(hand) {
+            return true;
+        }
         if let Some((folder, tile)) = self.on_tile[hand] {
             let o = &self.objects[&folder];
             let Some(entry) = o.open_folder().and_then(|f| f.files.get(tile)).map(|f| f.entry.clone()) else { return false };
@@ -1916,6 +1936,7 @@ impl Files {
         (self.solo, self.back, self.menu, self.writing) = (None, [None; 2], None, None);
         self.meets = [None, None];
         self.tile_drag = None;
+        self.browser.drop_press();
         self.point_at_nothing();
         for o in self.objects.values_mut().filter(|o| o.body.holder().is_some()) {
             o.body.state = State::Resting;
@@ -1987,6 +2008,13 @@ impl Files {
             {
                 drops.push((Some(item), *folder, Action::Copy));
             }
+        }
+        // Over the file manager page, and from there straight over a folder: always a move.
+        drops.extend((0..2).filter_map(|h| self.page_drop(h)).map(|(id, action, _)| (Some(id), browser::PAGE, action)));
+        if let Some((n, Some(over))) = self.node.as_ref().filter(|n| n.object == browser::PAGE).map(|n| (n, &self.caught[n.hand]))
+            && let Some(id) = n.out.filter(|id| over.fit == wire::Fit::Yes && self.move_target(*id, over.object).is_some())
+        {
+            drops.push((Some(id), over.object, Action::Move));
         }
         let pulse = ((0.5 + 0.5 * (now * std::f64::consts::TAU * 1.5).sin()) * 7.0).round() as u8 + 1;
         // Files of folders whose objects are in a hand.
