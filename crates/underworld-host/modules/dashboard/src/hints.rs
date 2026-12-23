@@ -4,7 +4,7 @@
 use underworld_proto::hints::{Button, Hint, SET_CALL, SetHints, Way};
 use underworld_proto::{Command, CommandId, CommandKind, PanelId};
 
-use crate::{DOCK, controls, games, gizmos, keyboard, media, pages, patchbay, rail, settings, status};
+use crate::{DOCK, controls, files, games, gizmos, keyboard, media, pages, patchbay, rail, settings, status};
 
 fn panel(id: PanelId, press: &'static str, more: &[Hint]) -> Command {
     // A clicks like the trigger.
@@ -24,6 +24,8 @@ pub fn commands() -> Vec<Command> {
         panel(settings::PAGE, "Press", std::slice::from_ref(&scroll)),
         panel(patchbay::PANEL, "Press", &[grip("Move card"), scroll.clone()]),
         panel(gizmos::PANEL, "Take", &[]),
+        // What a press on a file does is said by the host, which also has the drag.
+        panel(files::PANEL, "Open", std::slice::from_ref(&scroll)),
     ];
     let plain = [keyboard::BUTTON, rail::PANEL, status::PANEL, games::PANEL];
     all.extend(plain.into_iter().chain(media::PANELS).map(|id| panel(id, "Press", &[])));
