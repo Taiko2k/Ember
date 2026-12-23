@@ -577,6 +577,11 @@ impl Ui {
         }
     }
 
+    /// Moves an absolutely positioned node (see [`Div::abs`]) without building it again.
+    pub fn set_top(&mut self, id: Id, top: f32) {
+        self.set_style(id, |s| s.inset.top = lpa(top));
+    }
+
     pub fn set_fill(&mut self, id: Id, fill: Option<Fill>) {
         let n = self.node_mut(id);
         if n.vis.fill != fill {

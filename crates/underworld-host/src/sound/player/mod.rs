@@ -8,11 +8,11 @@
 //! The formats: Symphonia (pure Rust) plays MP3, FLAC, Ogg Vorbis, WAV, AIFF, AAC and ALAC; Opus,
 //! WMA and HE-AAC need the installed ffmpeg. MIDI files hold no sound and are refused.
 
-mod ffmpeg;
+pub mod ffmpeg;
 mod output;
 mod resample;
 mod ring;
-mod source;
+pub mod source;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::SeqCst;
@@ -59,7 +59,8 @@ trait Output: Send + Sync {
 type Start = Box<dyn Fn(Arc<Ring>) -> Arc<dyn Output> + Send>;
 
 enum Order {
-    Open(u64, PathBuf),
+    /// With `true`, the sound of a film.
+    Open(u64, PathBuf, bool),
     Close,
     /// The how many-th, and to where.
     Seek(u64, f64),
@@ -132,6 +133,15 @@ impl Player {
 
     /// Puts this file in, at its start and paused. Another one stops.
     pub fn open(&mut self, path: &Path) {
+        self.put_in(path, false);
+    }
+
+    /// The sound of a film, on the film's own time: silence stands for what is missing of it.
+    pub fn open_film(&mut self, path: &Path) {
+        self.put_in(path, true);
+    }
+
+    fn put_in(&mut self, path: &Path, film: bool) {
         // PipeWire may be back by now.
         let e = match self.engine.take().filter(|e| !e.output.dead()) {
             Some(e) => self.engine.insert(e),
@@ -141,7 +151,7 @@ impl Player {
         (self.file, self.seek) = (self.files, None);
         e.ring.playing.store(false, SeqCst);
         e.ring.wanted.store(self.file, SeqCst);
-        let _ = e.orders.send(Order::Open(self.file, path.into()));
+        let _ = e.orders.send(Order::Open(self.file, path.into(), film));
     }
 
     pub fn play(&mut self) {
@@ -185,6 +195,12 @@ impl Player {
             e.ring.wanted.store(0, SeqCst);
             let _ = e.orders.send(Order::Close);
         }
+    }
+
+    /// The position of [`Self::now`] is so far ahead of what can be heard, just after each time that
+    /// PipeWire took some, s.
+    pub fn delay(&self) -> f64 {
+        self.engine.as_ref().map_or(0.0, |e| e.ring.delay.load(SeqCst) as f64 / RATE as f64)
     }
 
     /// For each frame.
@@ -277,7 +293,7 @@ impl Worker {
                 }
             }
             match file {
-                Some(Order::Open(n, path)) => self.open(n, path),
+                Some(Order::Open(n, path, film)) => self.open(n, path, film),
                 Some(_) => self.close(),
                 None => {}
             }
@@ -305,13 +321,13 @@ impl Worker {
         }
     }
 
-    fn open(&mut self, n: u64, path: PathBuf) {
+    fn open(&mut self, n: u64, path: PathBuf, film: bool) {
         self.close();
         let ticket = Ticket { ring: self.ring.clone(), mine: n };
         if ticket.void() {
             return;
         }
-        let opened = Source::open(&path, &ticket);
+        let opened = if film { Source::open_film(&path, &ticket) } else { Source::open(&path, &ticket) };
         let mut status = Status { file: n, seeks: lock(&self.status).seeks, base: (0.0, self.ring.read()), ..Status::default() };
         match opened {
             Err(Trouble::Cancelled) => return,
@@ -438,6 +454,40 @@ impl Worker {
             }
         }
     }
+}
+
+/// Plays into nothing, as fast as a sound card would.
+#[cfg(test)]
+pub fn timed() -> Player {
+    struct Nowhere(Arc<std::sync::atomic::AtomicBool>);
+    impl Output for Nowhere {
+        fn wake(&self) {}
+        fn dead(&self) -> bool {
+            false
+        }
+    }
+    impl Drop for Nowhere {
+        fn drop(&mut self) {
+            self.0.store(true, SeqCst);
+        }
+    }
+    Player::with(Box::new(|ring| {
+        let over = Arc::<std::sync::atomic::AtomicBool>::default();
+        let ends = over.clone();
+        ring.asleep.store(false, SeqCst);
+        std::thread::spawn(move || {
+            let (mut feed, start, mut done) = (ring::Feed::new(ring), std::time::Instant::now(), 0);
+            while !ends.load(SeqCst) {
+                while done < (start.elapsed().as_secs_f64() * RATE as f64) as u64 {
+                    feed.late(1024);
+                    feed.fill(&mut [[0.0; 2]; 1024]);
+                    done += 1024;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        });
+        Arc::new(Nowhere(over))
+    }))
 }
 
 #[cfg(test)]

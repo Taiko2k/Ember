@@ -8,6 +8,7 @@ mod config;
 mod context;
 mod dev;
 mod files;
+mod film;
 mod games;
 mod gfx;
 mod haptics;

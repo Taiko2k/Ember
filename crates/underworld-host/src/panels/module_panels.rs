@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use ash::vk;
-use glam::{Mat4, Quat, Vec3, Vec4};
+use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 use underworld_proto::display::{DISPLAY_LIST_VERSION, DisplayList, Primitive};
 use underworld_proto::{ModuleId, PanelId, Placement};
 use underworld_ui::render::Renderer;
@@ -43,8 +43,8 @@ const DASHBOARD_RAIL: PanelId = PanelId(7);
 const ICON_RASTER_MULTIPLIER: f32 = 1.4;
 const MIN_PANEL_SPAN: u32 = 64;
 const MAX_PANEL_EXTENT: u32 = 4096;
-/// The dashboard's page panels: apps and monitor, settings, audio.
-const PAGES: [PanelId; 3] = [PanelId(6), PanelId(20), PanelId(21)];
+/// The dashboard's page panels: apps and monitor, settings, audio, files.
+const PAGES: [PanelId; 4] = [PanelId(6), PanelId(20), PanelId(21), crate::files::browser::PANEL];
 /// The dashboard's media bars: they come and go with their players.
 pub(super) const MEDIA: [PanelId; 3] = [PanelId(8), PanelId(9), PanelId(10)];
 const FADE_IN: Duration = Duration::from_millis(160);
@@ -151,6 +151,8 @@ pub struct ModulePanels {
     /// File objects are drawn into the lasers layer ([`Self::objects`]) instead of being layers of
     /// their own: there can be many, and each layer costs the runtime time in every frame.
     pub files_in_scene: bool,
+    /// The moving pictures on them.
+    pub films: super::film::Films,
     format: vk::Format,
     drawing: Vec<Key>,
     font_hash: u64,
@@ -218,6 +220,7 @@ impl ModulePanels {
             file_opacity: Default::default(),
             map: BTreeMap::new(),
             files_in_scene: false,
+            films: Default::default(),
             format,
             drawing: Vec::new(),
             font_hash: underworld_ui::Fonts::embedded().table_info().hash,
@@ -506,7 +509,7 @@ impl ModulePanels {
                 s.ready = true;
             }
         }
-        Ok(())
+        self.films.release()
     }
 
     fn visible(&self) -> impl Iterator<Item = (&Key, &Surface)> {
@@ -525,7 +528,12 @@ impl ModulePanels {
             if key.0 == crate::files::MODULE {
                 if !self.files_in_scene {
                     out.push(s.layer(crate::files::family(key.1), false));
+                    out.extend(self.films.layer(*key, crate::files::family(key.1), false));
                 }
+                continue;
+            }
+            if let Some(film) = self.films.layer(*key, super::film::FAMILY, true) {
+                out.extend([s.layer(super::film::FAMILY, false), film]);
                 continue;
             }
             out.push(s.layer(family, family != 0));
@@ -548,15 +556,24 @@ impl ModulePanels {
             .filter(|(key, _)| key.0 == crate::files::MODULE)
             .filter_map(|(key, s)| {
                 let i = s.chain.acquired.or(s.chain.last)?;
+                let near = near[&crate::files::family(key.1)];
                 let Layer::Panel { size, used, .. } = s.layer(0, false) else { return None };
                 let draw = ObjectDraw {
                     image: s.chain.images[i],
                     view: s.chain.views[i],
                     model: Mat4::from_scale_rotation_translation(Vec3::new(size.0 / 2.0, size.1 / 2.0, 1.0), s.rot, s.pos),
                     uv: [used.0 as f32 / s.chain.extent.width as f32, used.1 as f32 / s.chain.extent.height as f32],
+                    opacity: 1.0,
                 };
-                Some((near[&crate::files::family(key.1)], draw))
+                let film = self.films.on(*key).and_then(|(chain, f)| {
+                    let i = chain.acquired.or(chain.last)?;
+                    let model = Mat4::from_scale_rotation_translation(Vec3::new(f.size_m.x / 2.0, f.size_m.y / 2.0, 1.0), f.rot, f.pos);
+                    Some((near, ObjectDraw { image: chain.images[i], view: chain.views[i], model, uv: [1.0, 1.0], opacity: f.opacity }))
+                });
+                Some([Some((near, draw)), film])
             })
+            .flatten()
+            .flatten()
             .collect();
         sheets.sort_by(|a, b| b.0.total_cmp(&a.0));
         sheets.into_iter().map(|s| s.1).collect()
@@ -625,6 +642,20 @@ impl ModulePanels {
         Some(s.pos + s.rot * l)
     }
 
+    /// A film in place of the image with this id on a panel.
+    pub fn film_over(&self, on: Key, display: &DisplayList, id: &str, shown: crate::film::Shown) -> Option<super::film::Screen> {
+        let r = display.prims.iter().find_map(|p| if let Primitive::Image(i) = p { (i.id == id).then_some(i.rect) } else { None })?;
+        let s = self.map.get(&on).filter(|s| s.logical[0] > 0.0)?;
+        let (x, y) = (r.x + r.w * 0.5, r.y + r.h * 0.5);
+        let side = (self.px_to_world(&on, x + 1.0, y)? - self.px_to_world(&on, x - 1.0, y)?).normalize_or(s.rot * Vec3::X);
+        let up = s.rot * Vec3::Y;
+        // Images are fitted into their squares, and so is this.
+        let (w, h) = (shown.size.0 as f32, shown.size.1 as f32);
+        let size_m = Vec2::new(w, h) * (r.w / w.max(h)) * (s.size_m.0 / s.logical[0]);
+        let rot = Quat::from_mat3(&glam::Mat3::from_cols(side, up, side.cross(up)));
+        Some(super::film::Screen { on, shown, pos: self.px_to_world(&on, x, y)?, rot, size_m, radius: s.curve_radius, opacity: 1.0 })
+    }
+
     /// Centre of the first visible interactive panel (`--fake-aim` without a stream).
     pub fn first_center(&self) -> Option<Vec3> {
         self.visible().find(|(_, s)| s.interactive).map(|(_, s)| s.pos)
@@ -636,7 +667,8 @@ impl ModulePanels {
         }
     }
 
-    pub fn destroy(self, d: &ash::Device) {
+    pub fn destroy(mut self, d: &ash::Device) {
+        self.films.destroy(d);
         for (_, s) in self.map {
             s.chain.destroy(d);
         }

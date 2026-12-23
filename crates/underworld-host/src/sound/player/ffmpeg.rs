@@ -15,12 +15,12 @@ use std::time::{Duration, Instant};
 use super::ring::{Frame, RATE};
 use super::source::{Got, Length, Ticket, Trouble};
 
-const CONTAINERS: &str = "aac,aiff,asf,flac,matroska,mov,mp3,ogg,w64,wav";
-const INPUT: &str = "file:/proc/self/fd/0";
+pub const CONTAINERS: &str = "aac,aiff,asf,avi,flac,matroska,mov,mp3,mpeg,mpegts,mpegvideo,ogg,w64,wav";
+pub const INPUT: &str = "file:/proc/self/fd/0";
 /// It hangs, if nothing comes for this long.
-const WAIT: Duration = Duration::from_secs(10);
+pub const WAIT: Duration = Duration::from_secs(10);
 /// The caller wants to look at other things meanwhile.
-const TURN: Duration = Duration::from_millis(20);
+pub const TURN: Duration = Duration::from_millis(20);
 
 pub struct Ffmpeg {
     file: File,
@@ -30,12 +30,14 @@ pub struct Ffmpeg {
     /// The rest of a frame.
     rest: Vec<u8>,
     ticket: Ticket,
+    /// The sound of a film.
+    film: bool,
 }
 
 /// Ends with this.
-struct Running {
-    child: Child,
-    heard: Instant,
+pub struct Running {
+    pub child: Child,
+    pub heard: Instant,
     any: bool,
 }
 
@@ -46,7 +48,7 @@ impl Drop for Running {
     }
 }
 
-fn start(program: &str, file: &File, arguments: &[&str]) -> Result<Running, Trouble> {
+pub fn start(program: &str, file: &File, arguments: &[&str]) -> Result<Running, Trouble> {
     let child = Command::new(program)
         .env_clear()
         .envs(std::env::var_os("PATH").map(|p| ("PATH", p)))
@@ -57,22 +59,24 @@ fn start(program: &str, file: &File, arguments: &[&str]) -> Result<Running, Trou
         .stderr(if program == "ffprobe" { Stdio::piped() } else { Stdio::null() })
         .spawn()
         .map_err(|e| if e.kind() == ErrorKind::NotFound { Trouble::NoFfmpeg } else { Trouble::Disk })?;
+    // The frames in VR come first. Its threads take this over.
+    unsafe { libc::setpriority(libc::PRIO_PROCESS, child.id(), 5) };
     Ok(Running { child, heard: Instant::now(), any: false })
 }
 
 /// Something can be read, or the other side is closed.
-fn ready(pipe: &impl AsRawFd, wait: Duration) -> bool {
+pub fn ready(pipe: &impl AsRawFd, wait: Duration) -> bool {
     let mut p = libc::pollfd { fd: pipe.as_raw_fd(), events: libc::POLLIN, revents: 0 };
     unsafe { libc::poll(&mut p, 1, wait.as_millis() as i32) > 0 }
 }
 
 /// All it says on both of its pipes, up to a limit.
-fn listen(child: &mut Child, ticket: &Ticket) -> Result<[String; 2], Trouble> {
+pub fn listen(child: &mut Child, void: &dyn Fn() -> bool) -> Result<[String; 2], Trouble> {
     let (Some(out), Some(err)) = (child.stdout.take(), child.stderr.take()) else { return Err(Trouble::Disk) };
     let mut pipes: [Option<Box<dyn Pipe>>; 2] = [Some(Box::new(out)), Some(Box::new(err))];
     let (start, mut said, mut part) = (Instant::now(), [Vec::new(), Vec::new()], [0; 4096]);
     while pipes.iter().any(Option::is_some) {
-        if ticket.void() {
+        if void() {
             return Err(Trouble::Cancelled);
         }
         if start.elapsed() > WAIT {
@@ -99,20 +103,28 @@ impl<T: Read + AsRawFd> Pipe for T {}
 
 impl Ffmpeg {
     pub fn open(file: File, ticket: &Ticket) -> Result<Self, Trouble> {
+        Self::look(file, ticket, false)
+    }
+
+    pub fn open_film(file: File, ticket: &Ticket) -> Result<Self, Trouble> {
+        Self::look(file, ticket, true)
+    }
+
+    fn look(file: File, ticket: &Ticket, film: bool) -> Result<Self, Trouble> {
         let show = "stream=channels:format=duration";
         #[rustfmt::skip]
         let mut probe = start("ffprobe", &file, &[
             "-v", "warning", "-protocol_whitelist", "file", "-format_whitelist", CONTAINERS, "-select_streams", "a:0",
             "-show_entries", show, "-of", "default=noprint_wrappers=1", "-i", INPUT,
         ])?;
-        let [said, complaints] = listen(&mut probe.child, ticket)?;
+        let [said, complaints] = listen(&mut probe.child, &|| ticket.void())?;
         let estimated = complaints.contains("Estimating duration");
         let value = |name: &str| said.lines().find_map(|l| l.strip_prefix(name)?.strip_prefix('='));
         // No sound in it, or not a container that we allow.
         let channels = value("channels").and_then(|c| c.parse().ok()).filter(|c| *c > 0).ok_or(Trouble::Unknown)?;
         let seconds = value("duration").and_then(|d| d.parse().ok()).filter(|d: &f64| d.is_finite() && *d > 0.0);
         let length = seconds.map(|seconds| Length { seconds, estimated });
-        let mut s = Self { file, channels, length, running: None, rest: Vec::new(), ticket: ticket.clone() };
+        let mut s = Self { file, channels, length, running: None, rest: Vec::new(), ticket: ticket.clone(), film };
         s.seek(0.0)?;
         Ok(s)
     }
@@ -127,12 +139,14 @@ impl Ffmpeg {
         // It would turn one channel down for two speakers; more it mixes well, if kept from
         // getting too loud.
         let mixing = if self.channels > 2 { "aresample=ochl=stereo:rematrix_maxval=1" } else { "anull" };
+        // It may begin later than the picture, or have gaps.
+        let mixing = if self.film { format!("{mixing},aresample=async=1:first_pts=0") } else { mixing.into() };
         let channels = self.channels.min(2).to_string();
         #[rustfmt::skip]
         let running = start("ffmpeg", &self.file, &[
             "-nostdin", "-v", "quiet", "-max_alloc", "268435456", "-threads", "1",
             "-protocol_whitelist", "file", "-format_whitelist", CONTAINERS, "-ss", &from, "-i", INPUT,
-            "-map", "0:a:0", "-af", mixing, "-ac", &channels, "-ar", &rate, "-f", "f32le", "pipe:1",
+            "-map", "0:a:0", "-af", &mixing, "-ac", &channels, "-ar", &rate, "-f", "f32le", "pipe:1",
         ])?;
         self.running = Some(running);
         Ok(())

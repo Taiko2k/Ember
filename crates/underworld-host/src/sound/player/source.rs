@@ -148,6 +148,12 @@ impl Source {
         }
     }
 
+    /// The sound of a film: with ffmpeg only, which also decodes the picture, so that both count
+    /// the time in the same way.
+    pub fn open_film(path: &Path, ticket: &Ticket) -> Result<Self, Trouble> {
+        Ffmpeg::open_film(open(path)?, ticket).map(Source::Ffmpeg)
+    }
+
     /// With ffmpeg, whatever it is; only if that isn't in use already.
     pub fn elsewhere(&self, path: &Path, ticket: &Ticket) -> Result<Self, Trouble> {
         match self {
@@ -192,7 +198,7 @@ fn guarded<T>(f: impl FnOnce() -> Result<T, Trouble>) -> Result<T, Trouble> {
 }
 
 /// Opens an ordinary file, and never anything that blocks or acts when it is opened.
-fn open(path: &Path) -> Result<File, Trouble> {
+pub fn open(path: &Path) -> Result<File, Trouble> {
     if !std::fs::metadata(path)?.is_file() {
         return Err(Trouble::NotAFile);
     }

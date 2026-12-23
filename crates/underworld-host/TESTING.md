@@ -226,6 +226,19 @@ found, with GNOME Files. In the headset:
 - [ ] With six objects out, one of them an open folder, everything stays smooth.
 - [ ] Scrolling, text selection and moving windows work as before.
 
+### Audio and video files
+
+Without a headset: a build with `--features test-gizmo` puts the files in `UNDERWORLD_TEST_FILES` (separated by `:`) into
+the room. `underworldctl aim button:N,0` aims at play, `button:N,40` at 40 percent of the bar.
+
+- [ ] Hold an audio file and click: it opens and plays, on the output chosen in the settings. Click again: silence.
+- [ ] The same with a video: lips and sound fit, also after a pause, after dragging the bar and after some rounds.
+- [ ] While holding it, push the stick to the left: it pauses, and plays again.
+- [ ] Drag the bar with either hand, also past its ends. The object stays where it is, nothing behind it is clicked.
+- [ ] Open a second one: the first pauses. Close the dashboard: silence.
+- [ ] Rest the laser on a video in the file manager: the large preview plays without sound. Sweep over many: nothing starts.
+- [ ] All of it in SteamVR too, where the picture is an overlay of its own.
+
 ## SteamVR headset checks
 
 These checks need a headset and an already running SteamVR session. Build from

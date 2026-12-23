@@ -4,6 +4,7 @@
 
 pub mod composite;
 pub mod device;
+pub mod film;
 pub mod filter;
 pub mod icons;
 pub mod image;

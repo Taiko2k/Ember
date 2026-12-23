@@ -26,6 +26,8 @@ pub enum Page {
     Apps,
     Audio,
     Monitor,
+    /// Drawn by [`crate::files::FilePage`].
+    Files,
 }
 
 impl Page {
@@ -33,7 +35,7 @@ impl Page {
         match self {
             Page::Monitor => Some(NS),
             Page::Audio => Some(NS / 2),
-            Page::Apps => None,
+            Page::Apps | Page::Files => None,
         }
     }
 }
@@ -52,7 +54,7 @@ fn yes() -> bool {
 }
 
 /// A name on at most two lines of `width` characters, broken between words where possible.
-fn two_lines(name: &str, width: usize) -> [String; 2] {
+pub(crate) fn two_lines(name: &str, width: usize) -> [String; 2] {
     let chars: Vec<char> = name.trim().chars().collect();
     if chars.len() <= width {
         return [chars.iter().collect(), String::new()];
@@ -160,6 +162,7 @@ pub struct Pages {
     over_game: bool,
     apps: Option<Vec<App>>,
     patchbay: crate::patchbay::Patchbay,
+    pub files: crate::files::FilePage,
     stats: Value,
     pending: Vec<(CommandId, &'static str)>,
     next_poll: u64,
@@ -188,6 +191,7 @@ impl Pages {
             over_game: false,
             apps: None,
             patchbay: crate::patchbay::Patchbay::new(),
+            files: crate::files::FilePage::new(),
             stats: Value::Null,
             pending: Vec::new(),
             next_poll: 0,
@@ -200,6 +204,7 @@ impl Pages {
 
     pub fn set_theme(&mut self, toml: &str) {
         self.patchbay.set_theme(toml);
+        self.files.set_theme(toml);
         let r = if toml.trim().is_empty() { Ok(self.ui.set_theme(Theme::default())) } else { self.ui.reload_theme(toml) };
         if r.unwrap_or(false) {
             self.targets.clear();
@@ -209,10 +214,12 @@ impl Pages {
 
     pub fn advance_motion(&mut self, dt_ms: f32) {
         self.ui.advance_motion(dt_ms);
+        self.files.advance_motion(dt_ms);
     }
 
     pub fn set_over_game(&mut self, over: bool) {
         self.over_game = over;
+        self.files.set_over_game(over);
         self.rebuild = true;
     }
 
@@ -244,6 +251,7 @@ impl Pages {
 
     /// Asks the host for the open page's data when due.
     pub fn poll(&mut self, now_ns: u64, next_id: &mut u64, out: &mut Output) {
+        self.files.now_ns = now_ns;
         let Some(page) = self.page else { return };
         if now_ns < self.next_poll || !self.pending.is_empty() {
             return;
@@ -331,7 +339,7 @@ impl Pages {
         match self.page {
             Some(Page::Apps) => self.build_apps(),
             Some(Page::Monitor) => self.build_monitor(),
-            Some(Page::Audio) | None => {}
+            Some(Page::Audio | Page::Files) | None => {}
         }
     }
 
@@ -474,6 +482,10 @@ impl Pages {
             self.patchbay.pointer(hand, x, y, kind, next_id, out);
             return Vec::new();
         }
+        if self.page == Some(Page::Files) {
+            self.files.pointer(hand, x, y, kind, out);
+            return Vec::new();
+        }
         let mut events = Vec::new();
         match kind {
             PointerKind::Enter | PointerKind::Move => {
@@ -518,8 +530,10 @@ impl Pages {
     /// The page's panel over the main window (removed when no page is open).
     pub fn output(&mut self, frame: &crate::model::MainFrame, out: &mut Output) {
         let audio = self.page == Some(Page::Audio);
+        let files = self.page == Some(Page::Files);
         self.patchbay.output(audio, frame, out);
-        if self.page.is_none() || audio {
+        self.files.output(files, frame, out);
+        if self.page.is_none() || audio || files {
             if self.sent.take().is_some() {
                 out.panels.push(PanelUpdate::Remove { id: PANEL });
                 self.ui.clear();
@@ -554,6 +568,7 @@ impl Pages {
 
     pub fn resend(&mut self) {
         self.patchbay.resend();
+        self.files.resend();
         self.sent = None;
         self.rebuild = true;
     }
