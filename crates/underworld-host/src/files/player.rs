@@ -75,6 +75,13 @@ impl Show {
         s
     }
 
+    /// Its file, or a folder it is in, has another path. What plays goes on: that has the file open.
+    pub fn now_at(&mut self, from: &Path, to: &Path) {
+        if let Some(new) = super::follow::rebased(&self.path, from, to) {
+            self.path = new;
+        }
+    }
+
     /// There is a picture that moves. While it isn't known yet: probably.
     pub fn is_film(&self) -> bool {
         self.film.is_some()

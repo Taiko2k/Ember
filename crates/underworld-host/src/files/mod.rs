@@ -1035,6 +1035,9 @@ impl Files {
                     own = true;
                 }
             }
+            if let Some(show) = &mut o.show {
+                show.now_at(from, to);
+            }
             match &mut o.stuff {
                 Stuff::Files => {
                     if own {
