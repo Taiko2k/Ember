@@ -3832,12 +3832,13 @@ enum Aim {
     Crop(usize, f32, f32),
     /// The button of a bar in the stack above it.
     Bar(usize, usize),
-    /// Its three-dot button, or an item of its open menu (true: of the second panel).
+    /// Its three-dot button (true: its settings button), or an item of its open menu (true: of the
+    /// second panel).
     Menu(usize, bool, Option<usize>),
 }
 
 fn parse_aim(t: &str) -> Result<Aim, String> {
-    let bad = || format!("bad aim target {t:?} (dock:X,Y | panel:P,X,Y | win:N,X,Y | at:X,Y,Z | file:N[,TILE] | node:N | move:N | in:N,INPUT | out:N | button:N,BUTTON | crop:N,X,Y | bar:N,BAR | dots:N | menu:N,ITEM | answer:N,BUTTON | default)");
+    let bad = || format!("bad aim target {t:?} (dock:X,Y | panel:P,X,Y | win:N,X,Y | at:X,Y,Z | file:N[,TILE] | node:N | move:N | in:N,INPUT | out:N | button:N,BUTTON | crop:N,X,Y | bar:N,BAR | dots:N | settings:N | menu:N,ITEM | answer:N,BUTTON | default)");
     let (kind, rest) = t.split_once(':').ok_or_else(bad)?;
     let n: Vec<f64> = rest.split(',').map(|v| v.trim().parse::<f64>()).collect::<Result<_, _>>().map_err(|_| bad())?;
     match (kind, n.as_slice()) {
@@ -3854,6 +3855,7 @@ fn parse_aim(t: &str) -> Result<Aim, String> {
         ("crop", [n, x, y]) if *n >= 0.0 => Ok(Aim::Crop(*n as usize, *x as f32, *y as f32)),
         ("bar", [n, i]) if *n >= 0.0 && *i >= 0.0 => Ok(Aim::Bar(*n as usize, *i as usize)),
         ("dots", [n]) if *n >= 0.0 => Ok(Aim::Menu(*n as usize, false, None)),
+        ("settings", [n]) if *n >= 0.0 => Ok(Aim::Menu(*n as usize, true, None)),
         (kind @ ("menu" | "answer"), [n, i]) if *n >= 0.0 && *i >= 0.0 => Ok(Aim::Menu(*n as usize, kind == "answer", Some(*i as usize))),
         ("win", [i, x, y]) if *i >= 0.0 => Ok(Aim::Win(*i as usize, *x, *y)),
         _ => Err(bad()),

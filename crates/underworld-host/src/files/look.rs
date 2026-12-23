@@ -144,7 +144,7 @@ pub fn icon_svg(id: &str) -> Option<String> {
     let path = match id.strip_prefix("file:")? {
         "document" => "M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6",
         "image" => "M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M15.5 8.5h.01",
-        "video" => "M3.5 5.5h17v13h-17zM10 9v6l5-3z",
+        "video" | "video-large" => "M3.5 5.5h17v13h-17zM10 9v6l5-3z",
         "audio" => "M9 17.5V6l10-2v11.5M9 17.5a2.5 2.5 0 11-5 0 2.5 2.5 0 015 0zM19 15.500a2.5 2.5 0 11-5 0 2.5 2.5 0 015 0z",
         "archive" => "M4 4h16v5H4zM5.500 9v11h13V9M10 13h4",
         "code" => "M8.500 7L3.500 12l5 5M15.500 7l5 5-5 5M13.500 5l-3 14",
@@ -163,6 +163,9 @@ pub fn icon_svg(id: &str) -> Option<String> {
         "away" => "M6 6l12 12M18 6L6 18",
         "trash" => "M4 6.500h16M9 6.500V4h6v2.500M6.500 6.500l1 13.500h9l1-13.500M10.200 10.500v5.500M13.800 10.500v5.500",
         "more" => "M9 5l7 7-7 7",
+        "dots" => "M12 5h.01M12 12h.01M12 19h.01",
+        "sliders" => "M4 8h8M17 8h3M4 16h3M12 16h8M14.500 5.500v5M9.500 13.500v5",
+        "check" => "M5 12.500l4.500 4.500L19 7.500",
         "gizmos" => "M12 3l8 4.500v9L12 21l-8-4.500v-9zM4 7.500l8 4.500 8-4.500M12 12v9",
         "gun" => "M12 4.500L19.500 18.500H4.500zM1.500 13.500L8 11.500M16 11.500L22.500 9.500M17 13.500L22.500 14.500",
         "legend" => "M8 3.500h8a2 2 0 012 2V11a6 6 0 01-3 5.200V20a1 1 0 01-1 1h-4a1 1 0 01-1-1v-3.800A6 6 0 016 11V5.500a2 2 0 012-2zM12 10.500a1.800 1.800 0 10.01 0M9.500 6.500h.01M14.500 6.500h.01",
@@ -182,7 +185,7 @@ pub fn icon_svg(id: &str) -> Option<String> {
         return Some(format!("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='{path}' fill='#fff' stroke='#fff' stroke-width='2' stroke-linejoin='round'/></svg>"));
     }
     // Those of the nodes and the menu are shown small.
-    let width = if matches!(id, "file:copy" | "file:move" | "file:folder-small" | "file:open" | "file:away" | "file:trash" | "file:more" | "file:rename" | "file:no" | "file:into" | "file:gizmos" | "file:manager" | "file:legend" | "file:out" | "file:clock" | "file:again") { 2.0 } else { 1.3 };
+    let width = if id == "file:dots" { 3.4 } else if id == "file:check" { 2.6 } else if id == "file:sliders" { 2.1 } else if id == "file:video-large" { 1.2 } else if matches!(id, "file:copy" | "file:move" | "file:folder-small" | "file:open" | "file:away" | "file:trash" | "file:more" | "file:rename" | "file:no" | "file:into" | "file:gizmos" | "file:manager" | "file:legend" | "file:out" | "file:clock" | "file:again") { 2.0 } else { 1.3 };
     Some(format!(
         "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='{path}' fill='none' stroke='#fff' stroke-width='{width}' stroke-linecap='round' stroke-linejoin='round'/></svg>"
     ))
@@ -205,6 +208,17 @@ pub enum Dots {
     Lit,
     /// The menu is open.
     Open,
+}
+
+impl Dots {
+    /// Fill, edge and what is on it.
+    fn colors(self) -> (Rgba, Rgba, Rgba) {
+        match self {
+            Dots::Idle => (DARK.with_alpha(0.98), Rgba::new(230, 238, 250, 190), WHITE),
+            Dots::Lit => (Rgba::new(58, 46, 32, 255), AMBER, AMBER),
+            Dots::Open => (AMBER, AMBER, DARK),
+        }
+    }
 }
 
 /// It has no place on the disk that the user chose.
@@ -247,6 +261,8 @@ pub struct View {
     pub node: bool,
     /// The three-dot button, if it is there.
     pub dots: Option<Dots>,
+    /// The settings button of a gizmo, and its height like in [`Body::settings`].
+    pub settings: Option<(Dots, f32)>,
     pub mark: Option<Mark>,
     /// Letting go joins it with something close by.
     pub joins: bool,
@@ -379,13 +395,13 @@ impl Look {
         if let Some((color, gain)) = preview && !framed_picture && v.page.is_some() {
             front.prims.push(plate(clear, Fill::None, 2.2, color.with_alpha(gain)));
         }
-        let edge = if let Some((color, gain)) = preview { color.with_alpha(gain) } else if v.joins { CYAN } else if v.lit { AMBER } else if let Some(mark) = v.mark { mark.color() } else { Rgba::new(230, 238, 250, 120) };
+        let edge = if let Some((color, gain)) = preview { color.with_alpha(gain) } else if v.joins { CYAN } else if v.lit { AMBER } else if let Some(mark) = v.mark { mark.color() } else { Rgba::new(230, 238, 250, if v.face.as_ref().is_some_and(|f| f.board.is_some()) { 45 } else { 120 }) };
         let edge_width = if preview.is_some() { 2.2 } else if v.lit || v.joins || v.mark.is_some() { 1.8 } else { 1.0 };
         if framed_picture {
             // The border and image share a surface so the edges stay aligned up close.
             middle.prims.push(plate(inner, Fill::None, edge_width, edge));
         } else if v.page.is_none() {
-            let glass = v.expanded || v.face.as_ref().is_some_and(|f| f.crop.is_some());
+            let glass = v.expanded || v.face.as_ref().is_some_and(|f| f.crop.is_some() || f.board.is_some());
             front.prims.push(plate(clear, if glass { Fill::None } else { vertical(&[(0.0, WHITE.with_alpha(0.1)), (0.3, WHITE.with_alpha(0.01)), (1.0, DARK.with_alpha(0.2))]) }, edge_width, edge));
         }
         if !v.expanded && v.face.is_none() {
@@ -404,15 +420,21 @@ impl Look {
                 Mark::Transient => self.centered("?", 14.5, 700, WHITE, x - 10.0, y - 9.5, 20.0, &mut front.prims),
             }
         }
+        let mut body = Body::new(Default::default(), Default::default(), v.half_m(), State::Resting);
+        body.settings = v.settings.map(|s| s.1);
+        let round = |front: &mut DisplayList, at: glam::Vec3, state: Dots| {
+            let at = at.truncate() / EM * PX;
+            let (x, y) = (side + size.x * 0.5 + at.x, size.y * 0.5 - at.y);
+            let (fill, edge, ink) = state.colors();
+            front.prims.push(disc(x, y, DOTS_RADIUS_EM * PX, fill, Some(Border { width: 1.3, color: edge }), None));
+            (x, y, ink)
+        };
+        if let Some(((state, _), at)) = v.settings.zip(body.settings_at()) {
+            let (x, y, ink) = round(&mut front, at, state);
+            front.prims.push(Primitive::Image(Image { id: "file:sliders".into(), rect: Rect::new(x - 8.0, y - 8.0, 16.0, 16.0), tint: Some(ink) }));
+        }
         if let Some(dots) = v.dots {
-            let at = Body::new(Default::default(), Default::default(), v.half_m(), State::Resting).dots_at().truncate() / EM * PX;
-            let (x, y, r) = (side + size.x * 0.5 + at.x, size.y * 0.5 - at.y, DOTS_RADIUS_EM * PX);
-            let (fill, edge, ink) = match dots {
-                Dots::Idle => (DARK.with_alpha(0.86), Rgba::new(230, 238, 250, 190), WHITE),
-                Dots::Lit => (Rgba::new(58, 46, 32, 255), AMBER, AMBER),
-                Dots::Open => (AMBER, AMBER, DARK),
-            };
-            front.prims.push(disc(x, y, r, fill, Some(Border { width: 1.3, color: edge }), None));
+            let (x, y, ink) = round(&mut front, body.dots_at(), dots);
             for dy in [-5.0, 0.0, 5.0] {
                 front.prims.push(disc(x, y + dy, 1.5, ink, None, None));
             }
@@ -571,6 +593,7 @@ mod tests {
             node_lit: [Glow::Idle, Glow::Dim],
             node: true,
             dots: Some(Dots::Idle),
+            settings: None,
             mark: Some(Mark::Temporary),
             joins: false,
             drop_glow: None,
@@ -650,7 +673,7 @@ mod tests {
         for k in [Kind::Document, Kind::Image, Kind::Video, Kind::Audio, Kind::Archive, Kind::Code, Kind::Folder] {
             assert!(icon_svg(k.icon()).is_some(), "{k:?}");
         }
-        for id in ["copy", "crop", "turn-left", "turn-right", "flip", "flop", "move", "open", "folder-small", "away", "trash", "more", "rename", "no", "play", "pause", "again"] {
+        for id in ["copy", "crop", "turn-left", "turn-right", "flip", "flop", "move", "open", "folder-small", "away", "trash", "more", "rename", "no", "dots", "sliders", "check", "video-large", "play", "pause", "again"] {
             assert!(icon_svg(&format!("file:{id}")).is_some(), "{id}");
         }
     }

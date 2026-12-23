@@ -90,9 +90,9 @@ impl Bench {
     fn connect(&mut self, files: &[&PathBuf]) {
         // What it said before is no answer to this.
         self.ask(Ask::Input { object: 1, input: INPUT.into(), value: Value::None });
-        self.until("nothing", |b| b.board.title == "Video converter");
+        self.until("nothing", |b| b.board.empty);
         self.ask(Ask::Input { object: 1, input: INPUT.into(), value: Value::Files(files.iter().map(|f| (*f).clone()).collect()) });
-        self.until("the facts", |b| b.board.title != "Video converter" && (b.board.problem || b.board.ready));
+        self.until("the facts", |b| !b.board.empty && (b.board.problem || b.board.ready));
     }
 
     fn choose(&mut self, option: &str, choice: &str) {
@@ -143,7 +143,7 @@ fn every_format_comes_out_as_it_says() {
     let clip = b.video("clip.mp4", "640x360", 2, "");
     let before = std::fs::read(&clip).unwrap();
     b.connect(&[&clip]);
-    assert_eq!((b.board.title.as_str(), b.board.facts[0].as_str(), b.board.ready), ("clip.mp4", "640 × 360  ·  0:02", true));
+    assert_eq!((b.board.title.as_str(), b.board.facts.starts_with("640 × 360  ·  0:02  ·  H.264  ·  "), b.board.ready), ("clip.mp4", true, true));
     b.until("the picture", |b| b.picture);
     let offered: Vec<String> = b.board.settings[1].choices.iter().map(|c| c.id.clone()).collect();
     for (run, (format, codec, ending)) in (1..).zip([("mp4", "h264", "clip.mp4"), ("hevc", "hevc", "clip.mp4"), ("vp9", "vp9", "clip.webm"), ("av1", "av1", "clip.webm"), ("mkv", "h264", "clip.mkv"), ("gif", "gif", "clip.gif")]) {
@@ -168,7 +168,7 @@ fn every_format_comes_out_as_it_says() {
     assert!(procs == 0 && files.len() == b.results.len() && files.iter().all(|f| b.results.contains(f)), "{files:?}");
     // The next one has the last settings.
     b.ask(Ask::Taken { object: 1, gizmo: VIDEO.into(), tag: None });
-    b.until("the settings", |b| b.board.title == "Video converter" && b.board.settings[0].chosen.as_deref() == Some("audio"));
+    b.until("the settings", |b| b.board.empty && b.board.settings[0].picks.chosen.as_deref() == Some("audio"));
 }
 
 #[test]
@@ -208,7 +208,7 @@ fn unusual_videos() {
     let f = facts(&b.convert(4));
     assert_eq!((f.sound.len(), f.subtitles.len()), (2, 1));
     b.choose("preset", "share");
-    b.until("the notes", |b| b.board.note.contains("Subtitles") && b.board.note.contains("2 sound tracks"));
+    b.until("the notes", |b| ["Subtitles", "2 sound tracks"].iter().all(|n| b.board.notes.iter().any(|m| m.contains(n))));
     let f = facts(&b.convert(5));
     assert_eq!((f.sound.len(), f.subtitles.len()), (1, 0));
 
@@ -217,7 +217,7 @@ fn unusual_videos() {
         let hdr = b.make("hdr.mp4", "-f lavfi -i testsrc2=s=320x180:d=1 -vf format=yuv420p10le -c:v libx265 -x265-params log-level=none:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc -color_primaries bt2020 -color_trc smpte2084 -colorspace bt2020nc");
         assert!(facts(&hdr).picture.unwrap().hdr());
         b.connect(&[&hdr]);
-        assert!(b.board.note.contains("HDR"));
+        assert!(b.board.notes.iter().any(|n| n.contains("HDR")));
         b.until("the picture", |b| b.picture);
         assert!(!facts(&b.convert(6)).picture.unwrap().hdr());
         b.choose("preset", "gif");
@@ -249,8 +249,8 @@ fn a_limit_is_kept() {
     let size = std::fs::metadata(&made).unwrap().len();
     assert!((5_000_000..=10_000_000).contains(&size), "{size}");
     b.choose("preset", "share");
-    b.until("the most", |b| b.board.outcome.contains("at most") && !b.board.outcome.contains("10.0 MB"));
-    let said = b.board.outcome.clone();
+    b.until("the most", |b| b.board.size.contains("at most") && !b.board.size.contains("10.0 MB"));
+    let said = b.board.size.clone();
     let size = std::fs::metadata(b.convert(2)).unwrap().len();
     let most: f64 = said.rsplit("at most ").next().unwrap().trim_end_matches(" MB").parse().unwrap();
     assert!((size as f64) < most * 1e6 * 1.01, "{size}, {said}");
@@ -301,7 +301,7 @@ fn a_queue_goes_on_when_some_are_cancelled_or_fail() {
     // Several at once: each comes out by itself, and one that fails stays.
     let clip = b.dir.join("renamed.mov");
     b.connect(&[&clip, &bad, &clip]);
-    assert_eq!((b.board.title.as_str(), b.board.note.as_str(), b.board.ready), ("3 videos", "1 of them can't be converted", true));
+    assert_eq!((b.board.title.as_str(), b.board.notes.clone(), b.board.ready), ("3 videos", vec!["1 of them can't be converted".to_owned()], true));
     b.results.clear();
     b.ask(Ask::Run { job: 4, object: 1 });
     b.until("the end", |b| b.over.contains(&4));

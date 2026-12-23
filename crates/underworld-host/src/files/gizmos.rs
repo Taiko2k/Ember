@@ -7,8 +7,8 @@ use glam::Vec3;
 
 use super::desk::{After, Did};
 use super::drag::resting;
-use super::gizmo::{Ask, Design, FLASH_S, Gizmo, Goal, Maker, Needs, STOP, Say, Takes, Value};
-use super::menu::{Menu, Panel};
+use super::gizmo::{Ask, Design, FLASH_S, Gizmo, Goal, Maker, Needs, STOP, Say, Setting, Takes, Value};
+use super::menu::{Menu, Panel, Picks};
 use super::name::TextBox;
 use super::object::{Node, REACH};
 use super::crop;
@@ -233,7 +233,8 @@ impl Files {
             }
             Takes::Choice if !input.choices.is_empty() => {
                 let at = input.choices.iter().position(|c| Some(&c.id) == input.chosen.as_ref()).unwrap_or(0);
-                Some(Menu::alone(i, Panel::Choices { title, choices: input.choices.clone() }, None, at, now))
+                let picks = Picks { chosen: input.chosen.clone(), ..Picks::default() };
+                Some(Menu::alone(i, Panel::Choices { title, choices: input.choices.clone(), picks }, None, at, now))
             }
             _ => None,
         };
@@ -400,11 +401,6 @@ impl Files {
             return self.write(hand, id);
         }
         let Some(g) = self.gizmo(id) else { return };
-        // Its board has pills after its button.
-        if let Some((option, choice)) = g.board.as_ref().filter(|_| i > 0 && g.needs.is_none()).and_then(|b| b.pills().nth(i - 1)).map(|(s, c)| (s.id.clone(), c.id.clone())) {
-            self.ask(id, Ask::Choose { object: id, option, choice });
-            return self.feel.push(Feel::Click(hand));
-        }
         match g.needs.as_ref().map(|n| n.actions.get(i).map(|a| a.id.clone())) {
             None if i > 0 => self.press_control(hand, id, crop::CONTROLS[i]),
             None => self.activate(hand, id),
@@ -413,6 +409,15 @@ impl Files {
                 self.feel.push(Feel::Click(hand));
             }
             Some(None) => {}
+        }
+    }
+
+    /// Something was chosen in the list of its settings.
+    pub(super) fn set(&mut self, id: u32, option: String, choice: String) {
+        // The same again is no change: a preset would become the user's own by it.
+        let same = |s: &Setting| s.id == option && s.picks.chosen.as_ref() == Some(&choice);
+        if self.gizmo(id).is_some_and(|g| !g.settings().iter().any(same)) {
+            self.ask(id, Ask::Choose { object: id, option, choice });
         }
     }
 
@@ -547,6 +552,17 @@ impl Files {
         }
         if let Some(id) = about {
             self.reshape(id);
+            self.renew_settings(id);
+        }
+    }
+
+    /// An open list shows them as they are now.
+    fn renew_settings(&mut self, id: u32) {
+        let Some(settings) = self.gizmo(id).map(|g| g.settings().to_vec()) else { return };
+        match self.menu.as_mut().filter(|m| m.0 == id && m.1.settings.is_some()) {
+            Some(_) if settings.is_empty() => self.close_menu(),
+            Some((_, m)) => m.renew(settings),
+            None => {}
         }
     }
 

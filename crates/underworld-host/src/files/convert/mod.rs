@@ -426,16 +426,15 @@ impl Keeper {
     /// Shows what is connected, what is set and what will come of it.
     fn board(&self, object: u32) {
         let Some(g) = self.gadgets.get(&object) else { return };
-        let mut b = Board { settings: g.settings.pills(&self.shop.can, None), ..Board::default() };
+        let mut b = Board { empty: g.sources.is_empty(), outcome: g.settings.aim(), words: g.settings.words(), settings: g.settings.list(&self.shop.can, None), ..Board::default() };
         match (self.ffmpeg, &g.sources[..]) {
             (Some(false), _) => {
                 (b.title, b.outcome, b.problem, b.settings) = ("Video converter".into(), "It needs ffmpeg, which isn't installed".into(), true, Vec::new());
             }
             (_, []) => {
-                b.title = "Video converter".into();
-                b.facts = ["Bring a video here, or pull a", "wire from its copy ring to the", "ring on the left"].map(Into::into).into();
+                (b.title, b.facts) = ("Give it a video".into(), "Drop one here, or draw a line to its node".into());
             }
-            (None, _) => (b.title, b.facts) = (title(&g.sources), vec!["Reading".into()]),
+            (None, _) => (b.title, b.facts) = (title(&g.sources), "Reading".into()),
             (_, sources) => self.describe(g, sources, &mut b),
         }
         self.tell(Say::Board { object, board: Box::new(b) });
@@ -445,20 +444,24 @@ impl Keeper {
         b.title = title(sources);
         let known: Vec<&Facts> = sources.iter().filter_map(|s| s.facts.as_ref()?.as_ref().ok()).collect();
         let waits = sources.iter().any(|s| s.facts.is_none());
-        let side = known.iter().filter_map(|f| f.picture.as_ref()).map(|p| p.side()).max();
-        b.settings = g.settings.pills(&self.shop.can, side);
+        let largest = known.iter().filter_map(|f| f.picture.as_ref()).map(|p| p.size).max_by_key(|(w, h)| *w.min(h));
+        b.settings = g.settings.list(&self.shop.can, largest);
+        if sources.len() > 1 {
+            // They are not all of that size.
+            b.settings.iter_mut().for_each(|s| s.picks.hints.clear());
+        }
         let bytes = human(known.iter().map(|f| f.bytes).sum());
         let seconds: Option<f64> = known.iter().map(|f| f.seconds).sum();
         let lasts = seconds.map(facts::length);
         if let ([_], [f]) = (sources, &known[..]) {
             let size = f.picture.as_ref().map(|p| format!("{} × {}", p.size.0, p.size.1));
             let codec = f.picture.as_ref().map(|p| facts::codec_name(&p.codec) + if p.hdr() { " HDR" } else { "" });
-            b.facts = [[size, lasts], [codec, Some(bytes)]].map(|l| l.into_iter().flatten().collect::<Vec<_>>().join("  ·  ")).into();
+            b.facts = [size, lasts, codec, Some(bytes)].into_iter().flatten().collect::<Vec<_>>().join("  ·  ");
         } else if !known.is_empty() {
-            b.facts = vec![format!("{} in all", lasts.unwrap_or_else(|| "?".into())), bytes];
+            b.facts = format!("{} in all  ·  {bytes}", lasts.unwrap_or_else(|| "?".into()));
         }
         if waits {
-            b.facts.push("Reading".into());
+            b.facts = "Reading".into();
             return;
         }
         b.problem = true;
@@ -470,18 +473,18 @@ impl Keeper {
         (b.problem, b.ready) = (false, true);
         let name = g.settings.format.name();
         let most: Option<u64> = plans.iter().map(|p| p.most).sum();
-        let at_most = most.map(|m| format!("\n{} {}", if g.settings.format == settings::Format::Audio { "about" } else { "at most" }, human(m))).unwrap_or_default();
+        b.size = most.map(|m| format!("{} {}", if g.settings.format == settings::Format::Audio { "about" } else { "at most" }, human(m))).unwrap_or_default();
         b.outcome = match &plans[..] {
             [one] if sources.len() == 1 => match one.size {
-                Some((w, h)) => format!("{w} × {h} {name}{at_most}"),
-                None => format!("{name}{at_most}"),
+                Some((w, h)) => format!("{w} × {h} {name}"),
+                None => name.into(),
             },
-            all => format!("{} × {name}{at_most}", all.len()),
+            all => format!("{} × {name}", all.len()),
         };
-        b.note = if plans.len() < sources.len() {
-            format!("{} of them can't be converted", sources.len() - plans.len())
+        b.notes = if plans.len() < sources.len() {
+            vec![format!("{} of them can't be converted", sources.len() - plans.len())]
         } else {
-            plans.iter().find(|p| !p.notes.is_empty()).map(|p| p.notes.join(". ")).unwrap_or_default()
+            plans.iter().find(|p| !p.notes.is_empty()).map(|p| p.notes.clone()).unwrap_or_default()
         };
     }
 }

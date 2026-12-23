@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use super::crop;
 use super::look::Kind;
+pub use super::menu::Setting;
 use super::menu::Choice;
 use crate::input::hints::{Button, Hints, Way};
 
@@ -104,43 +105,27 @@ pub enum Value {
     Files(Vec<PathBuf>),
 }
 
-/// Something to set on the gizmo itself: a row of pills, of which one is lit. A press on one says
-/// [`Ask::Choose`].
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Setting {
-    pub id: String,
-    /// May be empty.
-    pub label: String,
-    pub choices: Vec<Choice>,
-    pub chosen: Option<String>,
-    /// These make no difference now.
-    pub dim: Vec<String>,
-    /// In one line; more of them go on in the next.
-    pub columns: usize,
-    /// In the same line as the setting before.
-    pub beside: bool,
-}
-
 /// The face of a gizmo with more to it than its inputs: a picture and what is known about what is
-/// connected, what will come of it, and its settings.
+/// connected, and what will come of it. Its settings are in a list beside it ([`super::menu`]), and
+/// a choice there says [`Ask::Choose`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Board {
+    /// Nothing is connected: the title and the facts say what to do.
+    pub empty: bool,
     pub title: String,
-    pub facts: Vec<String>,
+    pub facts: String,
     /// What activating it makes, or why it can't.
     pub outcome: String,
     pub problem: bool,
-    pub note: String,
+    /// How large that is at most.
+    pub size: String,
+    /// The settings in a few words.
+    pub words: String,
+    /// What is lost or left out.
+    pub notes: Vec<String>,
     pub settings: Vec<Setting>,
     /// Activating it does something.
     pub ready: bool,
-}
-
-impl Board {
-    /// The pills of all settings, one after the other.
-    pub fn pills(&self) -> impl Iterator<Item = (&Setting, &Choice)> {
-        self.settings.iter().flat_map(|s| s.choices.iter().map(move |c| (s, c)))
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -320,14 +305,26 @@ impl Gizmo {
         if at == At::Locked {
             out.add(Button::Grip, Way::Press, "Put down");
         }
-        if let (Some(run), None) = (&self.design.run, &self.needs) {
-            out.press(run.clone());
+        if let (Some(run), None) = (self.run(), &self.needs) {
+            out.press(run);
         }
     }
 
     /// The inputs that show, by their place.
     pub fn shown(&self) -> Vec<usize> {
         self.needs.as_ref().map_or_else(|| (0..self.inputs.len()).collect(), |n| vec![n.input])
+    }
+
+    /// What its button says.
+    pub fn run(&self) -> Option<String> {
+        let run = self.design.run.clone()?;
+        Some(if self.unfinished() { "Add to queue".into() } else { run })
+    }
+
+    /// What can be set on it now, in the list that its settings button opens. Without any it has no
+    /// such button.
+    pub fn settings(&self) -> &[Setting] {
+        self.board.as_ref().filter(|_| self.needs.is_none()).map_or(&[], |b| &b.settings)
     }
 
     /// Something in the stack isn't done.

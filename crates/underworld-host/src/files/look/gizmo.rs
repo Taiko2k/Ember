@@ -52,7 +52,7 @@ pub struct Face {
     pub crop: Option<CropFace>,
     /// It is the control legend, and shows only this.
     pub legend: Option<Arc<crate::legend::Sheet>>,
-    /// In place of its name and rows, with its picture. The buttons are then its own and the pills.
+    /// In place of its name and rows, with its picture.
     pub board: Option<(Board, Option<(String, (u32, u32))>)>,
     pub lit: Option<usize>,
 }
@@ -67,7 +67,7 @@ impl Face {
         let crop = g.crop.as_ref().map(CropFace::new);
         let buttons: Vec<String> = match &g.needs {
             Some(n) => n.actions.iter().map(|a| a.label.clone()).collect(),
-            None => crop.as_ref().map_or_else(|| g.design.run.iter().cloned().collect(), |c| c.labels().collect()),
+            None => crop.as_ref().map_or_else(|| g.run().into_iter().collect(), |c| c.labels().collect()),
         };
         Self {
             label: g.design.label.clone(),
@@ -95,8 +95,8 @@ impl Face {
         if self.legend.is_some() {
             return super::legend::SIZE;
         }
-        if let Some((b, _)) = &self.board {
-            return board::size(b);
+        if self.board.is_some() {
+            return board::SIZE;
         }
         Vec2::new(WIDTH, HEAD + self.text() + self.rows.len() as f32 * ROW + self.buttons.len() as f32 * (BUTTON + 6.0) + PAD + 4.0)
     }
@@ -138,10 +138,15 @@ impl Face {
         rows.chain(out).collect()
     }
 
+    /// Where its settings button is, like in [`super::super::object::Body::settings`].
+    pub fn settings_up(&self) -> Option<f32> {
+        self.board.as_ref().filter(|(b, _)| !b.settings.is_empty()).map(|_| board::SETTINGS_UP)
+    }
+
     pub fn button_at(&self, at: Vec2) -> Option<usize> {
         let p = Vec2::new(at.x, -at.y) / EM * PX + self.size() * 0.5;
-        if let Some((b, _)) = &self.board {
-            return board::button_at(b, p);
+        if self.board.is_some() {
+            return board::button_at(p);
         }
         (0..self.buttons.len()).find(|&i| {
             let r = self.button(i);
@@ -150,8 +155,8 @@ impl Face {
     }
 
     pub fn button_center(&self, i: usize) -> Option<Vec2> {
-        if let Some((b, _)) = &self.board {
-            return board::button(b, i).map(|r| self.at(r.x + r.w * 0.5, r.y + r.h * 0.5));
+        if self.board.is_some() {
+            return board::button(i).map(|r| self.at(r.x + r.w * 0.5, r.y + r.h * 0.5));
         }
         let r = self.button(i);
         (i < self.buttons.len()).then(|| self.at(r.x + r.w * 0.5, r.y + r.h * 0.5))
@@ -169,7 +174,7 @@ impl Look {
         }
         let size = f.size();
         if let Some((b, picture)) = &f.board {
-            self.board(b, picture.as_ref(), f.buttons.first().map_or("", |b| &b.0), f.lit, origin, out);
+            self.board(b, picture.as_ref(), f.buttons.first().map_or("", |b| &b.0), f.lit == Some(0), origin, out);
             for (k, r) in f.rows.iter().enumerate() {
                 port(origin.x, origin.y + f.port(k), r.glow, r.set, r.flash, true, out);
             }
