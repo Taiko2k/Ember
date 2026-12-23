@@ -328,7 +328,9 @@ impl Files {
             };
             let role = if self.spacing.rested(id, targeted) || role != Role::Free { role } else { Role::Still };
             let (pos, rot) = end.unwrap_or((o.body.pos, o.body.rot));
-            let (half, lift) = extent(&o.body);
+            // With the bars that it works on.
+            let top = o.stack_above(None).map_or(o.body.half.y, |(stack, at)| at.y + stack.half_m().y);
+            let (half, lift) = extent(&o.body, top);
             items.push(Item { id, pos, rot, half, lift, inner: o.body.half.min_element(), role, group: id });
         }
         self.group(&mut items);
@@ -385,10 +387,11 @@ impl Files {
     }
 }
 
-/// Half the size of an object with its nodes and buttons, and how far its centre is up.
-fn extent(b: &Body) -> (Vec3, f32) {
+/// Half the size of an object with its nodes and buttons, and how far its centre is up. `top`: where
+/// it ends above.
+fn extent(b: &Body, top: f32) -> (Vec3, f32) {
     let (side, low) = b.outline();
-    (Vec3::new(side, (b.half.y - low) * 0.5, b.gap), (b.half.y + low) * 0.5)
+    (Vec3::new(side, (top - low) * 0.5, b.gap), (top + low) * 0.5)
 }
 
 #[cfg(test)]
@@ -400,7 +403,7 @@ mod tests {
 
     fn item(id: u32, pos: Vec3) -> Item {
         let b = Body::new(pos, super::super::object::facing(pos, EYE), Vec2::new(0.07, 0.06), State::Resting);
-        let (half, lift) = extent(&b);
+        let (half, lift) = extent(&b, b.half.y);
         Item { id, pos, rot: b.rot, half, lift, inner: 0.06, role: Role::Free, group: id }
     }
 
