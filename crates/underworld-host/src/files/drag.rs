@@ -256,6 +256,9 @@ impl Files {
             self.finish_folder_press(drag);
             return;
         }
+        if self.click_page() {
+            return;
+        }
         let taken_back = std::mem::take(&mut self.taken_back);
         let Some(mut n) = self.node.take() else {
             if on_window {
@@ -279,6 +282,9 @@ impl Files {
             return self.undo(n);
         }
         if let Some(id) = n.out {
+            if self.drop_out(n.hand, n.object, id, over.as_ref()) {
+                return;
+            }
             let copied = if let Some(Over { fit: Fit::Yes, object: folder, .. }) = over
                 && self.copy_target(id, folder)
             {
@@ -316,6 +322,11 @@ impl Files {
                 self.undo(n);
             }
             None if click => self.click_node(n.hand, n.object, n.node),
+            None if self.browser_target(n.hand).is_some() => {
+                let (id, node, folder) = (n.object, n.node, self.browser_target(n.hand).unwrap());
+                self.undo(n);
+                self.wire_to_page(id, node, folder);
+            }
             None if on_window => match std::mem::replace(&mut n.carry, Carry::Nothing) {
                 // Should nobody tell how it ended, the files are watched all the same.
                 Carry::Files => {

@@ -154,7 +154,7 @@ impl Files {
         }
     }
 
-    fn put_files(&mut self, item: u32, folder: PathBuf, moved: bool, dismiss: bool) {
+    pub(super) fn put_files(&mut self, item: u32, folder: PathBuf, moved: bool, dismiss: bool) {
         let Some(o) = self.objects.get_mut(&item).filter(|o| !o.busy && !o.saving_text && o.moving.is_none()) else { return };
         let files = o.files.clone();
         let ours = files.iter().all(|f| self.temp.holds(f));
@@ -167,12 +167,17 @@ impl Files {
     }
 
     pub(super) fn move_target(&self, item: u32, target: u32) -> Option<&Path> {
-        let (a, b) = (self.objects.get(&item)?, self.objects.get(&target)?);
+        let b = self.objects.get(&target)?;
         let [folder] = b.files.as_slice() else { return None };
-        (matches!(a.stuff, Stuff::Files) && !a.files.is_empty() && !a.busy && !a.saving_text && !a.text_dirty() && a.moving.is_none()
-            && !b.busy && b.body.real() && b.about.kind == super::Kind::Folder
-            && !a.files.iter().any(|f| folder.starts_with(f) || f.parent() == Some(folder)))
-            .then_some(folder.as_path())
+        (!b.busy && b.body.real() && b.about.kind == super::Kind::Folder && self.may_move(item, folder)).then_some(folder.as_path())
+    }
+
+    /// Its files can go into that folder, and are not in it yet.
+    pub(super) fn may_move(&self, item: u32, folder: &Path) -> bool {
+        self.objects.get(&item).is_some_and(|a| {
+            matches!(a.stuff, Stuff::Files) && !a.files.is_empty() && !a.busy && !a.saving_text && !a.text_dirty() && a.moving.is_none()
+                && !a.files.iter().any(|f| folder.starts_with(f) || f.parent() == Some(folder))
+        })
     }
 
     pub(super) fn move_drop(&mut self, item: u32, target: u32, _now: f64) {

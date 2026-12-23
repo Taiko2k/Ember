@@ -114,7 +114,7 @@ impl Kind {
         &self.icon()[5..]
     }
 
-    fn icon(self) -> &'static str {
+    pub(super) fn icon(self) -> &'static str {
         match self {
             Kind::Document => "file:document",
             Kind::Image => "file:image",
@@ -139,6 +139,8 @@ pub fn icon_svg(id: &str) -> Option<String> {
         "copy" => "M8.500 8.500h12v12h-12zM15.500 8.500v-5h-12v12h5",
         "move" => "M3 12h17M13.500 5.500L20 12l-6.500 6.500",
         "folder" | "folder-small" => "M3.500 6h6l2 2.500h9V19h-17z",
+        "manager" => "M3.500 5h6l2 2.500h9V19h-17zM3.500 11h17M8 15h5",
+        "download" => "M12 4v11M7 10.500l5 5 5-5M4.500 20h15",
         "up" => "M12 18V6M7 11l5-5 5 5",
         "open" => "M10 5H5v14h14v-5M13.500 4.500h6v6M19 5l-8.500 8.500",
         "away" => "M6 6l12 12M18 6L6 18",
@@ -153,7 +155,7 @@ pub fn icon_svg(id: &str) -> Option<String> {
         _ => return None,
     };
     // Those of the nodes and the menu are shown small.
-    let width = if matches!(id, "file:copy" | "file:move" | "file:folder-small" | "file:open" | "file:away" | "file:trash" | "file:more" | "file:rename" | "file:no" | "file:into" | "file:gizmos" | "file:out" | "file:clock") { 2.0 } else { 1.3 };
+    let width = if matches!(id, "file:copy" | "file:move" | "file:folder-small" | "file:open" | "file:away" | "file:trash" | "file:more" | "file:rename" | "file:no" | "file:into" | "file:gizmos" | "file:manager" | "file:out" | "file:clock") { 2.0 } else { 1.3 };
     Some(format!(
         "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='{path}' fill='none' stroke='#fff' stroke-width='{width}' stroke-linecap='round' stroke-linejoin='round'/></svg>"
     ))

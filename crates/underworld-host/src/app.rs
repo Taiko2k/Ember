@@ -1081,7 +1081,7 @@ fn run_inner(
         win_panels = placement::resolve_all(win_layout, &frames, window_curve, design_distance);
         window_controls.apply_scales(&mut win_panels);
         // A built-in page covers the row without changing the extension's tiled windows.
-        let page_open = dashboard_module.is_some_and(|module| [6, 20, 21].into_iter().any(|id| {
+        let page_open = dashboard_module.is_some_and(|module| [6, 20, 21, crate::files::browser::PANEL.0].into_iter().any(|id| {
             retained.panels.contains_key(&(module, underworld_proto::PanelId(id)))
         }));
         // Only draw windows there is a picture of.
@@ -1256,6 +1256,8 @@ fn run_inner(
         let floor_y = env.params().grid.floor_y;
         let mut wire_ends = [None; 2];
         let mut keyboard_rays = [None; 2];
+        let files_page = dashboard_module.map(|m| (m, crate::files::browser::PANEL));
+        files.show_page(visible && focused && files_page.is_some_and(|k| retained.panels.contains_key(&k)));
         for h in 0..2 {
             let Some(aim) = hands[h].aim else { continue };
             let origin = to_vec3(aim.position);
@@ -1272,6 +1274,10 @@ fn run_inner(
                     let rot = Quat::from_rotation_arc(Vec3::NEG_Z, dir);
                     pointers[h].beam = Some((origin, dir, ahead, LASER_AMBER_HIT.truncate()));
                     scene.beams.push((Mat4::from_scale_rotation_translation(Vec3::new(1.0, 1.0, ahead * 0.5), rot, origin + dir * (ahead * 0.5)), LASER_AMBER_HIT.truncate().extend(0.35)));
+                }
+                // Let go over the file manager, the object goes in there.
+                if let Some((k, _, xy, p, _)) = files_page.and_then(|k| mpanels.hit_panel(k, origin, dir)) {
+                    files.on_page(h, retained.object_at(k.0, k.1, xy.0, xy.1).map(|o| o.object.id.as_str()), xy, p);
                 }
                 underworld_hit[h] = true;
                 continue;
@@ -1363,6 +1369,9 @@ fn run_inner(
                 (raw[h], mhit[h], orb_hit[h], bhit[h], control_hit[h]) = (None, None, None, None, None);
                 on_file = true;
             }
+            if visible && focused && let Some((k, xy, p, _)) = mhit[h].filter(|m| Some(m.0) == files_page) {
+                files.on_page(h, retained.object_at(k.0, k.1, xy.0, xy.1).map(|o| o.object.id.as_str()), xy, p);
+            }
             wire_ends[h] = Some(origin + dir * len);
             let hit_any = on_file || bar_reach.is_some() || raw[h].is_some() || mhit[h].is_some() || orb_hit[h].is_some() || bhit[h].is_some() || control_hit[h].is_some();
             underworld_hit[h] = (hit_any || files.engaged(h)) && visible;
@@ -1386,6 +1395,7 @@ fn run_inner(
                 scene.rings.push((Mat4::from_scale_rotation_translation(Vec3::new(s, s, 1.0), surface_rot, surface_pos), color.truncate().extend(RING_RADIUS_MM)));
             }
         }
+        files.frame_page();
         // What is connected shows faintly; then the wires in a hand.
         let mut wires = if visible { files.faint_wires() } else { Vec::new() };
         for h in 0..2 {
@@ -2311,6 +2321,9 @@ fn run_inner(
             last_drawer = drawer;
             modules.broadcast(Topic::Bridge, Event::BusSignal { name: "Gizmos".into(), body: last_drawer.clone() });
         }
+        for (name, body) in files.page_signals() {
+            modules.broadcast(Topic::Bridge, Event::BusSignal { name: name.into(), body });
+        }
         if let Some(j) = media.poll_json() {
             modules.broadcast(Topic::Bridge, Event::BusSignal { name: crate::media::SIGNAL.into(), body: j });
         }
@@ -2421,6 +2434,7 @@ fn run_inner(
                                 modules.push_subscribed(module, Topic::Bridge, Event::BusSignal { name: name.into(), body: body.clone() });
                             }
                         }
+                        files.retell_page();
                         if let Some(l) = &link {
                             let st = l.state();
                             if args.keyboard_auto && let Some(ev) = st.text_focus_update(&mut None) {
@@ -2531,6 +2545,8 @@ fn run_inner(
                                         let from = wire_ends[hand].or(frames.hands[hand].map(|h| h.0)).ok_or("no hand")?;
                                         files.take(&t.id, hand, from, frames.hands[hand]).map(|()| String::new())
                                     })
+                                } else if name.starts_with("files.") {
+                                    files.page_call(name, args_json)
                                 } else if name.starts_with("media.") {
                                     media.call(name, args_json)
                                 } else if name == "games.quit" {
@@ -2538,7 +2554,7 @@ fn run_inner(
                                 } else {
                                     host_call(name, args_json, agent.as_mut())
                                 };
-                                if name != "audio.graph" {
+                                if name != "audio.graph" && name != "files.view" {
                                     log::info!("[modules] {}: {name}({args_json}) -> {r:?}", modules.name(module));
                                 }
                                 if c.id.0 == 0 {

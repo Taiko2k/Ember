@@ -43,8 +43,8 @@ const DASHBOARD_RAIL: PanelId = PanelId(7);
 const ICON_RASTER_MULTIPLIER: f32 = 1.4;
 const MIN_PANEL_SPAN: u32 = 64;
 const MAX_PANEL_EXTENT: u32 = 4096;
-/// The dashboard's page panels: apps and monitor, settings, audio.
-const PAGES: [PanelId; 3] = [PanelId(6), PanelId(20), PanelId(21)];
+/// The dashboard's page panels: apps and monitor, settings, audio, files.
+const PAGES: [PanelId; 4] = [PanelId(6), PanelId(20), PanelId(21), crate::files::browser::PANEL];
 /// The dashboard's media bars: they come and go with their players.
 pub(super) const MEDIA: [PanelId; 3] = [PanelId(8), PanelId(9), PanelId(10)];
 const FADE_IN: Duration = Duration::from_millis(160);
