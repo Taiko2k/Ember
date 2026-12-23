@@ -3739,6 +3739,22 @@ mod tests {
 
     const HELD: [&str; 5] = ["Grip Release Let go", "Stick Right Menu", "Stick Up Further", "Stick Down Closer", "Stick HoldDown Drag copy"];
 
+    /// The right hand holds a picture; its laser is on a node of a gizmo; and it has a menu open.
+    pub(super) fn scenes(mut look: impl FnMut(&'static str, &Files)) {
+        let mut r = Rig::with_object();
+        r.laser(r.files.objects[&1].body.pos);
+        look("file", &r.files);
+        assert!(r.files.grip_down(1, Some(HAND)));
+        r.run(&[], 5);
+        r.files.objects.get_mut(&1).unwrap().small = Some(("small".into(), (4, 3)));
+        look("held file", &r.files);
+        r.files.open_menu(1, 1);
+        look("menu", &r.files);
+        let (mut r, _asks, id) = mill();
+        r.laser(r.at_node(id, Node::Input(0)));
+        look("node", &r.files);
+    }
+
     #[test]
     fn a_file_says_what_the_buttons_do_with_it() {
         let mut r = Rig::with_object();

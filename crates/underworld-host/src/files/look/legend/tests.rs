@@ -1,35 +1,61 @@
 use super::*;
 use crate::files::object::DOTS_RADIUS_EM;
-use crate::input::hints::LONGEST;
+use crate::files::Files;
+use crate::input::hints::{Hints, LONGEST};
 use crate::legend::{Model, Pad};
+use std::sync::OnceLock;
 use underworld_proto::display::DisplayList;
 use underworld_ui::Fonts;
 
 const PADS: [&str; 9] = ["index", "touch", "generic", "simple", "steamvr:knuckles", "steamvr:oculus_touch", "steamvr:vive_controller", "steamvr:holographic_controller", "steamvr:other"];
 
-type Row = (Button, Way, &'static str);
-
-/// What the hands get to see in the usual places, with the longest texts that there are.
-fn contexts() -> Vec<(&'static str, Vec<Row>)> {
-    use Button::*;
-    use Way::*;
-    let back = [(B, Press, "Dismiss"), (B, Hold, "Dictate"), (B, DoubleHold, "Ask agent")];
-    let menu = [(Menu, Press, "Hide"), (Menu, Hold, "Screenshot")];
-    let with = |own: &[Row]| own.iter().chain(&back).chain(&menu).copied().collect::<Vec<_>>();
-    vec![
-        ("nothing", vec![]),
-        ("idle", with(&[(Grip, DoubleHold, "Move space")])),
-        ("window", with(&[(Trigger, Press, "Click"), (Trigger, Hold, "Drag"), (Grip, Press, "Grab"), (A, Press, "Right-click"), (Stick, UpDown, "Scroll")])),
-        ("moving a window", with(&[(Trigger, Press, "Resize"), (Grip, Release, "Put down"), (Stick, UpDown, "Distance"), (Stick, LeftRight, "Tilt")])),
-        ("held file", with(&[(Trigger, Press, "Open"), (Grip, Release, "Put down"), (Stick, Up, "Further"), (Stick, Down, "Closer"), (Stick, Left, "Copy instead"), (Stick, Right, "Move instead")])),
-        ("node", with(&[(Trigger, Hold, "Connect"), (Trigger, Press, "Cut the line"), (A, Press, "Cut the line")])),
-        ("menu", vec![(Trigger, Press, "Choose"), (Stick, UpDown, "Choose"), (Stick, Left, "Back"), (Stick, Right, "Next"), (B, Press, "Cancel")]),
-        ("dictation", vec![(Trigger, Press, "Put down"), (B, Release, "Write"), (Stick, Up, "Cancel")]),
-    ]
+/// What a hand gets to see, asked in the order of the frame loop (app.rs).
+fn told(hand: usize, files: Option<&Files>, behind: impl FnOnce(&mut Hints)) -> Vec<Hint> {
+    let voice = crate::input::voice::VoiceCtl::fake("");
+    let mut out = Hints::default();
+    crate::screenshot::Hold::hints(true, &mut out);
+    if let Some(f) = files {
+        f.hints(hand, false, &mut out);
+    }
+    behind(&mut out);
+    voice.hints(hand, true, &mut out);
+    crate::input::gestures::space_hints(hand, false, &mut out);
+    out.list().to_vec()
 }
 
-fn side(pad: Pad, rows: &[Row]) -> Side {
-    Side { pad, hints: rows.iter().map(|r| Hint::new(r.0, r.1, r.2)).collect(), down: 0 }
+fn on_window(out: &mut Hints) {
+    use crate::panels::window_grab::{WindowGrab, tests::panel};
+    WindowGrab::hints(&panel("a", underworld_proto::windows::WindowInstance::Tile, Default::default()), out);
+    crate::input::pointer::hints(1, true, out);
+}
+
+/// Both hands in the usual places, as whatever handles the input there says it. The left one is
+/// idle, except in the last one.
+fn contexts() -> &'static [(&'static str, [Vec<Hint>; 2])] {
+    static ALL: OnceLock<Vec<(&str, [Vec<Hint>; 2])>> = OnceLock::new();
+    ALL.get_or_init(|| {
+        let idle = || told(0, None, |_| {});
+        let mut all = vec![("nothing", [vec![], vec![]]), ("idle", [idle(), told(1, None, |_| {})]), ("window", [idle(), told(1, None, on_window)])];
+        let mut add = |what, files: &Files| all.push((what, [idle(), told(1, Some(files), |_| {})]));
+        crate::files::tests::scenes(&mut add);
+        crate::files::playing::tests::scene(|f| add("held playing video", f));
+        crate::files::gun::tests::scene(|f| add("locked gun", f));
+        crate::files::crop::tests::scene(|f| add("crop corner", f));
+        let busy = |hand| {
+            let mut voice = crate::input::voice::VoiceCtl::fake("");
+            voice.begin(crate::input::voice::Job::new(crate::input::voice::Mode::Dictate, crate::input::voice::Target::Nothing, None, 0, String::new()));
+            let mut out = Hints::default();
+            voice.hints(hand, true, &mut out);
+            on_window(&mut out);
+            out.list().to_vec()
+        };
+        all.push(("dictation", [busy(0), busy(1)]));
+        all
+    })
+}
+
+fn side(pad: Pad, hints: &[Hint]) -> Side {
+    Side { pad, hints: hints.to_vec(), down: 0 }
 }
 
 /// Every way of every button at once, with the widest texts.
@@ -47,8 +73,8 @@ fn everything() -> Vec<(String, [Side; 2])> {
     let mut all = Vec::new();
     for name in PADS {
         let pad = Pad::named(name).unwrap();
-        for (what, rows) in contexts() {
-            all.push((format!("{name}, {what}"), [side(pad, &rows), side(pad, &rows)]));
+        for (what, [left, right]) in contexts() {
+            all.push((format!("{name}, {what}"), [side(pad, left), side(pad, right)]));
         }
         all.push((format!("{name}, everything"), [worst(pad), worst(pad)]));
     }
@@ -180,10 +206,8 @@ fn every_controller_is_drawn_and_holds_its_buttons() {
 #[test]
 fn the_usual_texts_are_not_cut_and_what_has_no_room_is_counted() {
     let mut look = Look::new();
-    for (_, rows) in contexts() {
-        for r in rows {
-            assert!(look.width(r.2, TEXT, 600) < ROOM, "{}", r.2);
-        }
+    for h in contexts().iter().flat_map(|c| c.1.iter().flatten()) {
+        assert!(look.width(&h.text, TEXT, 600) < ROOM, "{}", h.text);
     }
     for name in PADS {
         let side = worst(Pad::named(name).unwrap());
@@ -202,7 +226,7 @@ fn no_name_moves_as_the_usual_hints_come_and_go() {
     for name in PADS {
         let pad = Pad::named(name).unwrap();
         for hand in [0, 1] {
-            let mut names = contexts().into_iter().map(|(_, rows)| look.plan(&side(pad, &rows), hand, Vec2::ZERO).names);
+            let mut names = contexts().iter().map(|(_, both)| look.plan(&side(pad, &both[hand]), hand, Vec2::ZERO).names);
             let first = names.next().unwrap();
             assert!(names.all(|n| n == first), "{name}");
         }
@@ -238,20 +262,15 @@ fn legend_pictures() {
     }
     let dir = std::path::PathBuf::from(std::env::var_os("UNDERWORLD_LEGEND_OUT").expect("UNDERWORLD_LEGEND_OUT"));
     let (mut look, hash) = (Look::new(), Fonts::embedded().table_info().hash);
-    let contexts = contexts();
-    let rows = |what: &str| contexts.iter().find(|c| c.0 == what).unwrap().1.clone();
     for (name, model) in [("index", Model::Index), ("touch", Model::Touch), ("wand", Model::Wand), ("generic", Model::Generic)] {
         let pad = Pad::named(if name == "wand" { "steamvr:vive_controller" } else { name }).unwrap();
         assert_eq!(pad.model, model);
-        for (k, (left, right)) in [("idle", "window"), ("held file", "idle"), ("everything", "everything")].into_iter().enumerate() {
-            let one = |what: &str| if what == "everything" { worst(pad) } else { side(pad, &rows(what)) };
-            let mut sheet = [one(left), one(right)];
-            if k == 0 {
-                sheet[1].down = 1 << Button::Trigger as u8;
-            }
-            let dl = list(&mut look, sheet, hash);
-            picture(&dl, Icons, &dir.join(format!("{name}-{k}.png")));
+        for (what, [left, right]) in contexts() {
+            let mut sheet = [side(pad, left), side(pad, right)];
+            sheet[1].down = if *what == "window" { 1 << Button::Trigger as u8 } else { 0 };
+            picture(&list(&mut look, sheet, hash), Icons, &dir.join(format!("{name}-{}.png", what.replace(' ', "-"))));
         }
+        picture(&list(&mut look, [worst(pad), worst(pad)], hash), Icons, &dir.join(format!("{name}-everything.png")));
     }
 
     fn picture(dl: &DisplayList, icons: Icons, path: &std::path::Path) {

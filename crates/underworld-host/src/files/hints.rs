@@ -23,6 +23,16 @@ impl Node {
     }
 }
 
+impl Handle {
+    fn hint(self) -> &'static str {
+        match self {
+            Self::INSIDE => "Move frame",
+            Self { x: 0, .. } | Self { y: 0, .. } => "Drag edge",
+            _ => "Drag corner",
+        }
+    }
+}
+
 /// What a file does that is let go over a folder.
 fn into_folder(action: Action) -> &'static str {
     if action == Action::Move { "Move here" } else { "Copy here" }
@@ -70,7 +80,7 @@ impl Files {
                 return out.release(Button::Trigger, "Seek");
             }
             if self.grip[hand].is_some() {
-                out.add(Button::Grip, Way::Press, if self.on_mark(hand).is_some() { "Drag edge" } else { "Grab" });
+                out.add(Button::Grip, Way::Press, self.on_mark(hand).map_or("Grab", |(_, handle)| handle.hint()));
             }
             self.pointed_hints(hand, speaking, out);
         }
@@ -262,11 +272,7 @@ impl Files {
             },
             Part::FolderUp => out.press("Folder up"),
             Part::Save => out.press("Save"),
-            Part::Crop(handle) => out.add(Button::Trigger, Way::Hold, match handle {
-                Handle::INSIDE => "Move frame",
-                Handle { x: 0, .. } | Handle { y: 0, .. } => "Drag edge",
-                _ => "Drag corner",
-            }),
+            Part::Crop(handle) => out.add(Button::Trigger, Way::Hold, handle.hint()),
             Part::Player(OnPlayer::Play) => out.press(if o.show.as_ref().is_some_and(|s| s.wanted()) { "Pause" } else { "Play" }),
             Part::Player(OnPlayer::Bar) => out.press("Seek"),
             Part::Bar(bar) => {

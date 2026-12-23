@@ -408,3 +408,10 @@ fn without_the_program_jxl_cannot_be_chosen() {
     assert_eq!(note(&r.files, id), "JXL needs cjxl, which is not installed");
     assert!(r.files.take_feel().contains(&Feel::Refuse(1)));
 }
+
+/// The right laser is on a corner of the frame.
+pub(in crate::files) fn scene(look: impl FnOnce(&Files)) {
+    let (mut r, _, id) = Rig::loaded("crop-scene");
+    assert!(matches!(r.aim(1, FAR, id, [3.0, 2.0]), Some((_, Part::Crop(TOP_LEFT)))));
+    look(&r.files);
+}

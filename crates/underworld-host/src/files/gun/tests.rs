@@ -399,3 +399,12 @@ fn its_pictures_are_there_and_go_with_it() {
         }
     }
 }
+
+/// The right hand has a gun that is ready to copy a file into a folder.
+pub(in crate::files) fn scene(look: impl FnOnce(&Files)) {
+    let mut r = Range::new("gun-scene");
+    r.load(Node::Copy);
+    r.pick_up();
+    r.aim(Some(r.cats), Behind::Nothing);
+    look(&r.files);
+}

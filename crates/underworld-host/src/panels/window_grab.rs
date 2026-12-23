@@ -488,11 +488,11 @@ impl WindowGrab {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::panels::stage::Stage;
 
-    fn panel(window: &str, instance: WindowInstance, pos: Vec3) -> WinPanel {
+    pub(crate) fn panel(window: &str, instance: WindowInstance, pos: Vec3) -> WinPanel {
         WinPanel {
             key: format!("{window}|{instance:?}|"),
             window: window.into(),

@@ -9,7 +9,7 @@ mod magazine;
 mod model;
 mod shots;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

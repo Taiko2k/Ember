@@ -403,6 +403,8 @@ def setup(moved_to=None):
     if not wait("the windows in VR", 6, lambda: len(host_windows()) == 3):
         check("the windows are in VR", False, str(host_windows()))
         sys.exit(1)
+    # A debug build takes half a minute to compile it.
+    wait("the dashboard module", 90, lambda: any("dashboard: loaded" in g for g in lines("host")))
     time.sleep(1.2)
     return folder, files
 
@@ -834,9 +836,9 @@ def host_main():
 
 
 # The gizmo drawer (panel 32) and its button on the rail (panel 7).
-GIZMOS = ["folder", "text", "crop", "gun", "mill", "needy"]
+GIZMOS = ["folder", "text", "crop", "video", "gun", "mill", "needy"]
 DRAWER = lambda name: f"panel:32,78,{59 + 82 * GIZMOS.index(name)}"
-DRAWER_BUTTON = "panel:7,298,309"
+DRAWER_BUTTON = "panel:7,298,395"
 
 
 def gizmo_main():
@@ -909,6 +911,7 @@ def gizmo_main():
     print("-- a text")
     typed = lambda: [g for t in "ABC" for g in lines(t) if g.startswith(("KEY", "TYPED"))]
     before, n = typed(), len(lines("host"))
+    aim("file:1")  # it goes to what the laser is on
     dictate("A red fox at dusk.")
     check("what is said goes into the text", wait("the text", 4, lambda: next((g for g in lines("host")[n:] if "->" in g and "voice" in g), None)))
     time.sleep(0.3)
@@ -935,7 +938,7 @@ def gizmo_main():
     check("a move wire puts a file into a folder object", said(n, "1 files of object", "moved") and inside("New Folder 2") == ["New Text 2.txt", "New Text.txt"], str(inside("New Folder 2")))
 
     print("-- a gizmo with inputs")
-    got = out("mill", "at:-0.1,0.4,-1", 2)
+    got = out("mill", "at:-0.2,1.0,-1", 2)
     if not got or "test.mill" not in got:
         print("SKIP  this host has no gizmo for tests")
         return private()
@@ -986,7 +989,7 @@ def gizmo_main():
     capture("32-menu")
     check("its menu shows a folder in the file manager", wait("the call", 4, lambda: "ShowFolders" in open(TMP + "/files.log").read()), open(TMP + "/files.log").read())
     press("ungrip")
-    out("needy", "at:-0.6,0.4,-1", 5)
+    out("needy", "at:-0.6,0.9,-1", 5)
     capture("33-needs")
     private()
 
