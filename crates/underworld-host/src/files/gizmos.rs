@@ -7,7 +7,7 @@ use glam::Vec3;
 
 use super::desk::{After, Did};
 use super::drag::resting;
-use super::gizmo::{Ask, Design, FLASH_S, Gizmo, Goal, Maker, Needs, Say, Takes, Value};
+use super::gizmo::{Ask, Design, FLASH_S, Gizmo, Goal, Maker, Needs, STOP, Say, Takes, Value};
 use super::menu::{Menu, Panel};
 use super::name::TextBox;
 use super::object::{Node, REACH};
@@ -44,7 +44,6 @@ impl Meet {
 
 impl Files {
     /// Scaffolds bring theirs here.
-    #[cfg_attr(not(any(test, feature = "test-gizmo")), expect(dead_code, reason = "the scaffolds come next"))]
     pub fn add_maker(&mut self, maker: Box<dyn Maker>) {
         self.makers.push(maker);
     }
@@ -384,6 +383,11 @@ impl Files {
             return self.write(hand, id);
         }
         let Some(g) = self.gizmo(id) else { return };
+        // Its board has pills after its button.
+        if let Some((option, choice)) = g.board.as_ref().filter(|_| i > 0 && g.needs.is_none()).and_then(|b| b.pills().nth(i - 1)).map(|(s, c)| (s.id.clone(), c.id.clone())) {
+            self.ask(id, Ask::Choose { object: id, option, choice });
+            return self.feel.push(Feel::Click(hand));
+        }
         match g.needs.as_ref().map(|n| n.actions.get(i).map(|a| a.id.clone())) {
             None => self.activate(hand, id),
             Some(Some(action)) => {
@@ -392,6 +396,12 @@ impl Files {
             }
             Some(None) => {}
         }
+    }
+
+    /// The button of a bar in its stack.
+    pub(super) fn press_bar(&mut self, hand: usize, id: u32, bar: u64) {
+        self.ask(id, Ask::Action { object: id, action: format!("{STOP}{bar}") });
+        self.feel.push(Feel::Click(hand));
     }
 
     /// An item of its menu.
@@ -425,8 +435,9 @@ impl Files {
     fn heard(&mut self, maker: usize, say: Say) {
         let now = self.now;
         let about = match &say {
-            Say::Options { object, .. } | Say::Needs { object, .. } | Say::Set { object, .. } | Say::Progress { object, .. } | Say::Failed { object, .. } => Some(*object),
-            Say::Result { .. } | Say::Open { .. } | Say::Make { .. } => None,
+            Say::Options { object, .. } | Say::Needs { object, .. } | Say::Set { object, .. } | Say::Progress { object, .. } | Say::Failed { object, .. }
+            | Say::Board { object, .. } | Say::Picture { object, .. } | Say::Queue { object, .. } => Some(*object),
+            Say::Result { .. } | Say::Made { .. } | Say::Open { .. } | Say::Make { .. } => None,
         };
         // It may be gone, and nobody speaks for the gizmo of another one.
         if about.is_some_and(|id| self.gizmo(id).is_none_or(|g| g.maker != maker)) {
@@ -467,7 +478,9 @@ impl Files {
                     i.flash = now + FLASH_S;
                 }
                 self.feel.extend(hand.map(Feel::Refuse));
-                self.objects.get_mut(&object).unwrap().tell(&text, true, now, PROBLEM_S);
+                if !text.is_empty() {
+                    self.objects.get_mut(&object).unwrap().tell(&text, true, now, PROBLEM_S);
+                }
                 log::info!("[files] object {object} could not do it");
             }
             Say::Result { job, files, text } => {
@@ -479,7 +492,26 @@ impl Files {
                 if !text.is_empty() {
                     self.objects.get_mut(&id).unwrap().tell(&text, false, now, NOTE_S);
                 }
-                self.come_out(id, hand, files);
+                if !files.is_empty() {
+                    self.come_out(id, hand, files);
+                }
+            }
+            Say::Made { job, files } => {
+                let of = self.objects.iter().find_map(|(id, o)| match &o.stuff {
+                    Stuff::Gizmo(g) if g.maker == maker => g.jobs.iter().find(|j| j.0 == job).map(|j| (*id, j.1)),
+                    _ => None,
+                });
+                if let Some((id, hand)) = of {
+                    self.come_out(id, hand, files);
+                }
+            }
+            Say::Board { object, board } => self.gizmo(object).unwrap().board = Some(*board),
+            Say::Queue { object, bars } => self.gizmo(object).unwrap().bars = bars,
+            Say::Picture { object, png, size } => {
+                let new = (!png.is_empty()).then(|| (self.icons.add_cover(png), size));
+                if let Some((old, _)) = std::mem::replace(&mut self.gizmo(object).unwrap().picture, new) {
+                    self.icons.drop_cover(&old);
+                }
             }
             Say::Open { job, folder } => {
                 let Some((id, _)) = self.finish(maker, job) else { return };

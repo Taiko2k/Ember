@@ -5,10 +5,10 @@
 use underworld_proto::display::{Border, Fill, Image, Primitive, Radii, Rect, Rgba, Shadow};
 use glam::Vec2;
 
-use super::super::gizmo::{Gizmo, Goal, Takes};
+use super::super::gizmo::{Board, Gizmo, Goal, Takes};
 use super::super::name::TextBox;
 use super::super::object::{EM, NODE_DROP_EM, NODE_RADIUS_EM, Node};
-use super::{AMBER, CYAN, DARK, Glow, Look, PALE, PX, RED, WHITE, disc, plate, vertical};
+use super::{board, AMBER, CYAN, DARK, Glow, Look, PALE, PX, RED, WHITE, disc, plate, vertical};
 
 const WIDTH: f32 = 250.0;
 const PAD: f32 = 14.0;
@@ -45,6 +45,9 @@ pub struct Face {
     /// Something is missing, and what.
     pub question: Option<String>,
     pub busy: Option<(Option<u8>, String)>,
+    /// In place of its name and rows, with its picture. The buttons are then its own and the pills.
+    pub board: Option<(Board, Option<(String, (u32, u32))>)>,
+    pub lit: Option<usize>,
 }
 
 impl Face {
@@ -66,6 +69,8 @@ impl Face {
             buttons: buttons.into_iter().enumerate().map(|(i, b)| (b, lit == Some(i))).collect(),
             question: g.needs.as_ref().map(|n| n.text.clone()),
             busy: g.busy.clone(),
+            board: g.board.clone().filter(|_| g.needs.is_none()).map(|b| (b, g.picture.clone())),
+            lit,
         }
     }
 
@@ -74,6 +79,9 @@ impl Face {
     }
 
     fn size(&self) -> Vec2 {
+        if let Some((b, _)) = &self.board {
+            return board::size(b);
+        }
         Vec2::new(WIDTH, HEAD + self.text() + self.rows.len() as f32 * ROW + self.buttons.len() as f32 * (BUTTON + 6.0) + PAD + 4.0)
     }
 
@@ -83,6 +91,11 @@ impl Face {
 
     fn row(&self, i: usize) -> Rect {
         Rect::new(0.0, HEAD + self.text() + i as f32 * ROW, WIDTH, ROW)
+    }
+
+    /// The height of an input's node, px.
+    fn port(&self, k: usize) -> f32 {
+        if self.board.is_some() { board::port(k, self.rows.len()) } else { self.row(k).y + ROW * 0.5 }
     }
 
     fn button(&self, i: usize) -> Rect {
@@ -98,13 +111,16 @@ impl Face {
 
     /// Its nodes, from the centre, m.
     pub fn ports(&self) -> Vec<(Node, Vec2)> {
-        let rows = self.rows.iter().enumerate().map(|(k, r)| (Node::Input(r.input), self.at(0.0, self.row(k).y + ROW * 0.5)));
+        let rows = self.rows.iter().enumerate().map(|(k, r)| (Node::Input(r.input), self.at(0.0, self.port(k))));
         let out = self.output.map(|_| (Node::Output, self.at(WIDTH * 0.5, self.size().y + NODE_DROP_EM * PX)));
         rows.chain(out).collect()
     }
 
     pub fn button_at(&self, at: Vec2) -> Option<usize> {
         let p = Vec2::new(at.x, -at.y) / EM * PX + self.size() * 0.5;
+        if let Some((b, _)) = &self.board {
+            return board::button_at(b, p);
+        }
         (0..self.buttons.len()).find(|&i| {
             let r = self.button(i);
             p.x >= r.x && p.x < r.right() && p.y >= r.y && p.y < r.bottom()
@@ -112,6 +128,9 @@ impl Face {
     }
 
     pub fn button_center(&self, i: usize) -> Option<Vec2> {
+        if let Some((b, _)) = &self.board {
+            return board::button(b, i).map(|r| self.at(r.x + r.w * 0.5, r.y + r.h * 0.5));
+        }
         let r = self.button(i);
         (i < self.buttons.len()).then(|| self.at(r.x + r.w * 0.5, r.y + r.h * 0.5))
     }
@@ -120,6 +139,13 @@ impl Face {
 impl Look {
     pub(super) fn face(&mut self, f: &Face, origin: Vec2, out: &mut Vec<Primitive>) {
         let size = f.size();
+        if let Some((b, picture)) = &f.board {
+            self.board(b, picture.as_ref(), f.buttons.first().map_or("", |b| &b.0), f.lit, origin, out);
+            for (k, r) in f.rows.iter().enumerate() {
+                port(origin.x, origin.y + f.port(k), r.glow, r.set, r.flash, true, out);
+            }
+            return self.output(f, size, origin, out);
+        }
         let sheet = Rect::new(origin.x, origin.y, size.x, size.y);
         out.push(plate(sheet, vertical(&[(0.0, Rgba::new(30, 36, 46, 245)), (1.0, Rgba::new(14, 17, 24, 250))]), 1.0, CYAN.with_alpha(0.45)));
         let (x, y) = (origin.x + PAD, origin.y);
@@ -168,6 +194,10 @@ impl Look {
             out.push(Primitive::Rect { rect: b, radii: Radii::all(8.0), fill: Fill::Solid(fill), border: Some(Border { width: if *lit { 1.6 } else { 1.0 }, color: edge }), shadow: None });
             self.centered(label, 13.0, 700, WHITE, b.x, b.y + 5.5, b.w, out);
         }
+        self.output(f, size, origin, out);
+    }
+
+    fn output(&mut self, f: &Face, size: Vec2, origin: Vec2, out: &mut Vec<Primitive>) {
         if let Some((glow, set)) = f.output {
             let (cx, bottom) = (origin.x + size.x * 0.5, origin.y + size.y);
             let cy = bottom + NODE_DROP_EM * PX;
@@ -208,7 +238,7 @@ impl Look {
     }
 
     /// At most `lines` lines; what is too long ends in dots.
-    fn wrap(&mut self, text: &str, size: f32, room: f32, lines: usize) -> Vec<String> {
+    pub(super) fn wrap(&mut self, text: &str, size: f32, room: f32, lines: usize) -> Vec<String> {
         let mut out = self.wrap_at(text, size, room, 0).0;
         if out.len() > lines {
             out.truncate(lines);

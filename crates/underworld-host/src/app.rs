@@ -907,6 +907,7 @@ fn run_inner(
                 Aim::Node(n, action) => files.aim_point(n, Some(action)),
                 Aim::Menu(n, second, part) => files.aim_menu(n, second, part),
                 Aim::Button(n, i) => files.aim_button(n, i),
+                Aim::Bar(n, i) => files.aim_bar(n, i),
             });
             let first_win = win_panels.first().map(|p| p.px_to_world((p.source[0] + 0.3 * p.source[2], p.source[1] + 0.4 * p.source[3])));
             let target = named.or(first_win).or(mpanels.first_center()).unwrap_or(c);
@@ -3628,12 +3629,14 @@ enum Aim {
     Node(usize, crate::files::Node),
     /// A button on it, if it is a gizmo.
     Button(usize, usize),
+    /// The button of a bar in the stack above it.
+    Bar(usize, usize),
     /// Its three-dot button, or an item of its open menu (true: of the second panel).
     Menu(usize, bool, Option<usize>),
 }
 
 fn parse_aim(t: &str) -> Result<Aim, String> {
-    let bad = || format!("bad aim target {t:?} (dock:X,Y | panel:P,X,Y | win:N,X,Y | at:X,Y,Z | file:N[,TILE] | node:N | move:N | in:N,INPUT | out:N | button:N,BUTTON | dots:N | menu:N,ITEM | answer:N,BUTTON | default)");
+    let bad = || format!("bad aim target {t:?} (dock:X,Y | panel:P,X,Y | win:N,X,Y | at:X,Y,Z | file:N[,TILE] | node:N | move:N | in:N,INPUT | out:N | button:N,BUTTON | bar:N,BAR | dots:N | menu:N,ITEM | answer:N,BUTTON | default)");
     let (kind, rest) = t.split_once(':').ok_or_else(bad)?;
     let n: Vec<f64> = rest.split(',').map(|v| v.trim().parse::<f64>()).collect::<Result<_, _>>().map_err(|_| bad())?;
     match (kind, n.as_slice()) {
@@ -3647,6 +3650,7 @@ fn parse_aim(t: &str) -> Result<Aim, String> {
         ("in", [n, i]) if *n >= 0.0 && *i >= 0.0 => Ok(Aim::Node(*n as usize, crate::files::Node::Input(*i as usize))),
         ("out", [n]) if *n >= 0.0 => Ok(Aim::Node(*n as usize, crate::files::Node::Output)),
         ("button", [n, i]) if *n >= 0.0 && *i >= 0.0 => Ok(Aim::Button(*n as usize, *i as usize)),
+        ("bar", [n, i]) if *n >= 0.0 && *i >= 0.0 => Ok(Aim::Bar(*n as usize, *i as usize)),
         ("dots", [n]) if *n >= 0.0 => Ok(Aim::Menu(*n as usize, false, None)),
         (kind @ ("menu" | "answer"), [n, i]) if *n >= 0.0 && *i >= 0.0 => Ok(Aim::Menu(*n as usize, kind == "answer", Some(*i as usize))),
         ("win", [i, x, y]) if *i >= 0.0 => Ok(Aim::Win(*i as usize, *x, *y)),
