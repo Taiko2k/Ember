@@ -48,11 +48,15 @@ impl Drop for Running {
     }
 }
 
+/// It learns nothing of the user's environment, and its messages are not translated.
+pub fn command(program: &str) -> Command {
+    let mut c = Command::new(program);
+    c.env_clear().envs(std::env::var_os("PATH").map(|p| ("PATH", p))).env("LC_ALL", "C");
+    c
+}
+
 pub fn start(program: &str, file: &File, arguments: &[&str]) -> Result<Running, Trouble> {
-    let child = Command::new(program)
-        .env_clear()
-        .envs(std::env::var_os("PATH").map(|p| ("PATH", p)))
-        .env("LC_ALL", "C")
+    let child = command(program)
         .args(arguments)
         .stdin(file.try_clone()?)
         .stdout(Stdio::piped())

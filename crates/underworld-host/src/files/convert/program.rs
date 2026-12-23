@@ -89,10 +89,7 @@ fn start(program: &str, args: &[String], input: Option<&File>, folder: &Path) ->
         Some(f) => Stdio::from(f.try_clone().map_err(|_| Trouble::say("The video can't be read"))?),
         None => Stdio::null(),
     };
-    let child = Command::new(program)
-        .env_clear()
-        .envs(std::env::var_os("PATH").map(|p| ("PATH", p)))
-        .env("LC_ALL", "C")
+    let child = crate::sound::player::ffmpeg::command(program)
         // It is talkative otherwise.
         .env("SVT_LOG", "1")
         .args(args)
