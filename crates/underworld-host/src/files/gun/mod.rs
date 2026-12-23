@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use glam::{Mat3, Mat4, Quat, Vec2, Vec3};
+use glam::{Mat4, Quat, Vec2, Vec3};
 use underworld_proto::PanelId;
 use underworld_proto::display::DisplayList;
 
@@ -579,7 +579,7 @@ impl Files {
             }
             if self.flat_guns && gun.flat.is_none() {
                 gun.flat = Some(Vec::new());
-                self.desk.run(After::Gun(Work::Draw { object: id }), || Did::Gun(Done::Drawn(flat::drawings(&shape().models, rest()))));
+                self.desk.run(After::Gun(Work::Draw { object: id }), || Did::Gun(Done::Drawn(flat::drawings(&shape().models))));
             }
         }
         for (id, path, why) in failed {
@@ -706,7 +706,7 @@ impl Files {
             _ => Default::default(),
         };
         let held = o.body.holder().is_some();
-        let flat = gun.flat.as_ref().and_then(|f| f.iter().find(|f| f.1.top == held && f.1.mode == mode(node))).map(|f| (f.0.clone(), f.1.half));
+        let flat = gun.flat.as_ref().and_then(|f| f.iter().find(|f| f.1.mode == mode(node))).map(|f| (f.0.clone(), f.1.half));
         Some(GunFace {
             sizes: [Vec2::from(model.picture_screen.half), Vec2::from(model.name_screen.half), o.body.half],
             name,
@@ -732,16 +732,19 @@ impl Files {
 pub(super) fn sheets(o: &mut Object, face: GunFace, look: &mut Look, eye: Vec3, now: f64) -> ([Option<DisplayList>; 3], [Pose; 3]) {
     let model = &shape().models[0];
     let gun = o.gun().expect("only called for guns");
-    let (pos, rot) = stands(&o.body, gun.kick(now));
-    let screen = |s: &Screen| {
-        let (right, up) = (Vec3::from(s.right), Vec3::from(s.up));
-        (pos + rot * Vec3::from(s.center), (rot * Quat::from_mat3(&Mat3::from_cols(right, up, right.cross(up)))).normalize())
-    };
-    let frame = match (&face.flat, gun.flat.iter().flatten().find(|f| f.1.top)) {
-        // Seen from above, lying along the barrel.
-        (Some(_), Some((_, d))) if o.body.holder().is_some() => (pos + rot * d.middle, rot * Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)),
-        _ => (o.body.pos, o.body.shown_rot(eye)),
-    };
+    let (mut pos, mut rot) = stands(&o.body, gun.kick(now));
+    let mut frame = (o.body.pos, o.body.shown_rot(eye));
+    if face.flat.is_some() && let Some((_, d)) = gun.flat.iter().flatten().next() {
+        let turn = flat::turned(&model.picture_screen);
+        if o.body.holder().is_some() {
+            frame = (pos + rot * d.middle, (rot * turn).normalize());
+        } else {
+            // Its screens face the viewer.
+            rot = frame.1 * turn.inverse();
+            pos = frame.0 - rot * d.middle;
+        }
+    }
+    let screen = |s: &Screen| (pos + rot * Vec3::from(s.center), (rot * flat::turned(s)).normalize());
     let flat = face.flat.is_some();
     let mut lists = look.gun(&face, gun.drawn.as_ref().filter(|d| d.flat.is_some() == flat));
     let mut poses = [screen(&model.picture_screen), screen(&model.name_screen), frame];

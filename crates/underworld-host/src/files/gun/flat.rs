@@ -1,32 +1,44 @@
-//! Pictures of the gun for a runtime that shows no models of ours, only panels (SteamVR overlays):
-//! as it is seen when it rests, and from above for the hand. Drawn once, on a thread, with the
-//! shading of the renderer (shaders/mesh.frag).
+//! Pictures of the gun for a runtime that shows no models of ours, only panels (SteamVR overlays).
+//! It is drawn straight from the front of its screens, and shown in their plane: so the panes around
+//! them are where the screens are, from wherever one looks. Drawn once, on a thread, with the shading
+//! of the renderer (shaders/mesh.frag).
 
-use glam::{Quat, Vec2, Vec3};
+use glam::{Mat3, Quat, Vec2, Vec3};
 
-use super::model::Model;
+use super::model::{Model, Screen};
 
 /// The longer side, px.
 const LONG: f32 = 420.0;
+/// m.
+const BEHIND: f32 = 0.001;
 const LIGHT: Vec3 = Vec3::new(-0.43, 0.76, 0.48);
 
 pub struct Drawing {
-    /// From above, else as it rests.
-    pub top: bool,
     /// Its place among the models.
     pub mode: usize,
     pub png: Vec<u8>,
     /// Half its size, m.
     pub half: Vec2,
-    /// Its middle in the model's frame.
+    /// Its middle, just behind the picture's screen, in the model's frame.
     pub middle: Vec3,
 }
 
-/// `rest`: brings the model in front of the viewer, who looks along -z.
-pub fn drawings(models: &[Model], rest: Quat) -> Vec<Drawing> {
-    let above = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
-    let all = [(false, rest), (true, above)].into_iter().flat_map(|(top, turn)| models.iter().enumerate().map(move |(mode, m)| (top, turn, mode, m)));
-    all.filter_map(|(top, turn, mode, m)| draw(m, turn).map(|(png, half, middle)| Drawing { top, mode, png, half, middle })).collect()
+/// How a screen is turned in the model's frame.
+pub fn turned(s: &Screen) -> Quat {
+    let (right, up) = (Vec3::from(s.right), Vec3::from(s.up));
+    Quat::from_mat3(&Mat3::from_cols(right, up, right.cross(up))).normalize()
+}
+
+pub fn drawings(models: &[Model]) -> Vec<Drawing> {
+    let one = |(mode, m): (usize, &Model)| {
+        let screen = &m.picture_screen;
+        let turn = turned(screen);
+        let (png, half, middle) = draw(m, turn.inverse())?;
+        let front = turn * Vec3::Z;
+        let behind = front.dot(Vec3::from(screen.center) - middle) - BEHIND;
+        Some(Drawing { mode, png, half, middle: middle + front * behind })
+    };
+    models.iter().enumerate().filter_map(one).collect()
 }
 
 fn draw(model: &Model, turn: Quat) -> Option<(Vec<u8>, Vec2, Vec3)> {

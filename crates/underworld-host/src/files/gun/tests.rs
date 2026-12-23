@@ -380,6 +380,22 @@ fn its_pictures_are_there_and_go_with_it() {
     assert!(r.files.faint_wires().is_empty(), "nothing lies across them");
     assert_eq!(r.files.gun_models()[0].mesh, 0);
     r.files.flat_guns = true;
-    r.until(|f| f.objects[&gun].gun().unwrap().flat.as_ref().is_some_and(|f| f.len() == 6));
+    r.until(|f| f.objects[&gun].gun().unwrap().flat.as_ref().is_some_and(|f| f.len() == 3));
     assert!(r.files.gun_models().is_empty() && r.files.gun_faces()[&gun].flat.is_some());
+    // The screens lie on the picture of the gun, in the hand and at rest.
+    for held in [true, false] {
+        if !held {
+            r.files.let_go(0.0);
+        }
+        let face = r.files.gun_faces().remove(&gun).unwrap();
+        let half = face.flat.as_ref().unwrap().1;
+        let o = r.files.objects.get_mut(&gun).unwrap();
+        assert_eq!(o.body.holder().is_some(), held);
+        let (_, [flat, screens @ ..]) = sheets(o, face, &mut Look::new(), Vec3::new(0.0, 1.6, 0.0), 0.0);
+        for (k, s) in screens.into_iter().enumerate() {
+            let on = flat.1.inverse() * (s.0 - flat.0);
+            assert!((0.0..0.012).contains(&on.z) && on.truncate().abs().cmplt(half).all(), "{held} {k}: {on} of {half}");
+            assert!(flat.1.dot(s.1).abs() > 0.9999, "{held} {k}");
+        }
+    }
 }
