@@ -26,6 +26,8 @@ pub struct Feed {
     capture: Capture,
     cache: Cache,
     copy: Option<StreamCopy>,
+    /// The size of the stream's buffers: no picture is larger.
+    room: (f32, f32),
     implicit_warned: bool,
     /// The copy changes in this frame.
     fresh: bool,
@@ -61,7 +63,7 @@ pub struct Pending {
 impl Feed {
     fn start(node: u32, size: Option<(u32, u32)>, modifiers: &Arc<Modifiers>, importer: &Importer) -> Result<Self> {
         let capture = Capture::start(node, size, modifiers.clone(), importer.opaque_fd_timeline_ok)?;
-        Ok(Self { capture, cache: Cache::new(), copy: None, implicit_warned: false, fresh: false })
+        Ok(Self { capture, cache: Cache::new(), copy: None, room: (0.0, 0.0), implicit_warned: false, fresh: false })
     }
 
     /// Drops the imports of buffers that are gone; the error, if the stream failed.
@@ -105,6 +107,7 @@ impl Feed {
             let img = GpuImage::new(vkc, frame.neg.fmt.vk(), extent, usage)?;
             self.copy = Some(StreamCopy { img, fmt: frame.neg.fmt });
         }
+        self.room = (frame.neg.width as f32, frame.neg.height as f32);
         self.fresh = true;
         let temp_sem = prepared.2;
         Ok(Some((InFlightCopy { frame, temp_sem }, prepared)))
@@ -209,15 +212,16 @@ impl Feeds {
     }
 
     /// The picture of a window `size` logical px large. `monitor_px`: the size the monitor's
-    /// stream should have (it still shows the old layout while it changes size).
-    pub fn source(&self, capture: &ExtCapture, size: (f64, f64), monitor_px: Option<(f32, f32)>) -> Option<Picture> {
+    /// stream should have (it still shows the old layout while it changes size). `ui_scale`: the
+    /// monitor's scale.
+    pub fn source(&self, capture: &ExtCapture, size: (f64, f64), monitor_px: Option<(f32, f32)>, ui_scale: f32) -> Option<Picture> {
         let feed = self.feed(capture.node)?;
         let img = &feed.copy.as_ref()?.img;
         let have = (img.extent.width as f32, img.extent.height as f32);
         if capture.node == MONITOR && monitor_px.is_some_and(|m| (m.0 - have.0).abs() > 4.0 || (m.1 - have.1).abs() > 4.0) {
             return None;
         }
-        Some(Picture { view: img.view, extent: img.extent, rect: rect_in(capture, size, have)?, fresh: feed.fresh })
+        Some(Picture { view: img.view, extent: img.extent, rect: rect_at(capture, size, have, px_per_unit(capture, have, feed.room, ui_scale))?, fresh: feed.fresh })
     }
 
     /// Frames received, frames superseded, imports, for the statistics.
@@ -235,19 +239,44 @@ impl Feeds {
     }
 }
 
-/// Where a window lies in a picture of `have` px that shows `capture`'s whole area. The two
-/// directions scale on their own: just after a resize, picture and layout can disagree for a
-/// frame, and a slight stretch is better than a hole.
+/// Where a window lies in a picture of `have` px that shows `capture`'s whole area.
 pub fn rect_in(capture: &ExtCapture, size: (f64, f64), have: (f32, f32)) -> Option<[f32; 4]> {
+    rect_at(capture, size, have, (have.0 / capture.width, have.1 / capture.height))
+}
+
+fn rect_at(capture: &ExtCapture, size: (f64, f64), have: (f32, f32), (sx, sy): (f32, f32)) -> Option<[f32; 4]> {
     if capture.width <= 0.0 || capture.height <= 0.0 {
         return None;
     }
-    let (sx, sy) = (have.0 / capture.width, have.1 / capture.height);
     let x0 = (capture.x * sx).clamp(0.0, have.0);
     let y0 = (capture.y * sy).clamp(0.0, have.1);
     let x1 = ((capture.x + size.0 as f32) * sx).clamp(0.0, have.0);
     let y1 = ((capture.y + size.1 as f32) * sy).clamp(0.0, have.1);
     (x1 - x0 >= 1.0 && y1 - y0 >= 1.0).then_some([x0, y0, x1 - x0, y1 - y0])
+}
+
+/// How many px of a picture show one logical px. The two directions scale on their own: just
+/// after a resize, picture and layout can disagree for a frame, and a slight stretch is better
+/// than a hole.
+///
+/// GNOME cuts a picture larger than the stream's buffers (`room`) at the right and the bottom, and
+/// gives the size of what is left. The scale then comes from the direction that was not cut, or
+/// from the two scales clients draw at: `ui_scale`, or the next whole number (Firefox, X11).
+fn px_per_unit(capture: &ExtCapture, have: (f32, f32), room: (f32, f32), ui_scale: f32) -> (f32, f32) {
+    /// More than a shadow missing: the picture is of another size, not cut.
+    const MOST_CUT: f32 = 1.1;
+    let (sx, sy) = (have.0 / capture.width, have.1 / capture.height);
+    let (full_x, full_y) = (have.0 >= room.0, have.1 >= room.1);
+    let seen = sx.max(sy);
+    let whole = match (full_x, full_y) {
+        (false, false) => None,
+        (true, false) => Some(sy),
+        (false, true) => Some(sx),
+        // 0.01: sizes are rounded to whole px.
+        (true, true) => [ui_scale, ui_scale.ceil()].into_iter().find(|s| *s >= seen - 0.01),
+    };
+    let fix = |s: f32, full: bool| whole.filter(|w| full && *w > s && *w <= s * MOST_CUT).unwrap_or(s);
+    (fix(sx, full_x), fix(sy, full_y))
 }
 
 #[cfg(test)]
@@ -265,6 +294,30 @@ mod tests {
         // An X11 window: no shadow in the buffer, 3 px per unit.
         let c = ExtCapture { node: 7, x: 0.0, y: 0.0, width: 1510.0, height: 838.0 };
         assert_eq!(rect_in(&c, (1510.0, 838.0), (4530.0, 2514.0)), Some([0.0, 0.0, 4530.0, 2514.0]));
+    }
+
+    #[test]
+    fn a_picture_cut_to_the_streams_size_keeps_the_clients_scale() {
+        let rect = |c: &ExtCapture, size, have, room| rect_at(c, size, have, px_per_unit(c, have, room, 2.5)).unwrap();
+        let room = (4608.0, 2592.0);
+        // Firefox draws at 3 px per unit: 4686x2670 with its shadow, of which GNOME gives 4608x2592.
+        let c = ExtCapture { node: 7, x: 26.0, y: 23.0, width: 1562.0, height: 890.0 };
+        assert_eq!(rect(&c, (1510.0, 838.0), room, room), [78.0, 69.0, 4530.0, 2514.0]);
+        // Cut in one direction only.
+        let c = ExtCapture { height: 852.0, ..c };
+        assert_eq!(rect(&c, (1510.0, 800.0), (4608.0, 2556.0), room), [78.0, 69.0, 4530.0, 2400.0]);
+        // A GTK 4 window whose shadow is cut at 2.5 px per unit.
+        let c = ExtCapture { node: 7, x: 14.0, y: 12.0, width: 1850.0, height: 1040.0 };
+        assert_eq!(rect(&c, (1822.0, 1011.0), room, room), [35.0, 30.0, 4555.0, 2527.5]);
+    }
+
+    #[test]
+    fn a_picture_that_just_fills_its_stream_is_not_cut() {
+        // Desktops whose streams are as large as the window, at the monitor's scale and at 1.
+        let c = ExtCapture { node: 7, x: 0.0, y: 0.0, width: 1510.0, height: 838.0 };
+        for have in [(3775.0, 2095.0), (1510.0, 838.0)] {
+            assert_eq!(px_per_unit(&c, have, have, 2.5), (have.0 / 1510.0, have.1 / 838.0));
+        }
     }
 
     #[test]

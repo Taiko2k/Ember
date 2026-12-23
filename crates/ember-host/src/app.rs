@@ -2845,7 +2845,8 @@ fn picture_of(p: &WinPanel, stage: &Stage, feeds: Option<&Feeds>, fake: Option<&
         return Some(Picture { view: f.img.view, extent: e, rect, fresh: fake_fresh });
     }
     let monitor_px = layout.and_then(|l| l.monitor.as_ref()).map(|m| (m.width * m.scale, m.height * m.scale));
-    feeds?.source(&capture, size, monitor_px)
+    let ui_scale = layout.and_then(|l| l.monitor.as_ref()).map_or(1.0, |m| m.scale);
+    feeds?.source(&capture, size, monitor_px, ui_scale)
 }
 
 /// The dmabuf importer and the modifiers it accepts per pixel format.

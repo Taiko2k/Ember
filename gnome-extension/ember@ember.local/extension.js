@@ -2806,7 +2806,7 @@ export default class EmberExtension extends Extension {
         if (!this._freshReady(w, want))
             return 'not at its tile size';
         // Its stream starts only now: on the desktop it would have the wrong resolution.
-        return this._streams.node(w) ? null : 'no stream yet';
+        return this._streams.node(w, {width: mon.width, height: mon.height, scale: this._dash.scale}) ? null : 'no stream yet';
     }
 
     // Menus, popovers and dialogs of the windows VR shows: {w, parent, menu}.
@@ -2854,6 +2854,7 @@ export default class EmberExtension extends Extension {
             return out;
         const idx = this._dashMonitorIndex();
         const scale = this._dash.scale;
+        const room = {width: mon.width, height: mon.height, scale};
         out.monitor = {connector: this._dash.connector, x: mon.x, y: mon.y, width: mon.width, height: mon.height,
             scale};
         const n = this._tiles.length;
@@ -2907,7 +2908,7 @@ export default class EmberExtension extends Extension {
             // they come from the monitor's stream. A dialog can be covered by another window.
             const r = rectOf(w);
             const own = !menu && !this._streams.refused(w);
-            if (own && !this._streams.node(w))
+            if (own && !this._streams.node(w, room))
                 continue;
             out.popups.push({id: `win:${windowId(w)}`, parent: `win:${windowId(parent)}`, ...inCell(parent, r),
                 capture: own ? this._streams.capture(w)
