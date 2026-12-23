@@ -420,6 +420,8 @@ pub enum SoundCue {
     Key,
     /// A camera shutter (the host's screenshot). Appended last: the numbering is part of the ABI.
     Shutter,
+    /// An object is dismissed: something hot goes out. Appended after [`SoundCue::Shutter`].
+    Dismiss,
 }
 
 /// What `save_state` returns. The version lives outside the body so a newer module can read an
@@ -444,6 +446,14 @@ pub fn decode<'a, T: Deserialize<'a>>(b: &'a [u8]) -> Result<T, postcard::Error>
 mod tests {
     use super::*;
     use alloc::vec;
+
+    #[test]
+    fn sound_cues_keep_their_numbers() {
+        use SoundCue::*;
+        for (i, cue) in [Hover, Click, Tick, Key, Shutter, Dismiss].into_iter().enumerate() {
+            assert_eq!(encode(&cue).unwrap(), [i as u8], "{cue:?}: older modules send the old numbers");
+        }
+    }
 
     #[test]
     fn roundtrip_output() {

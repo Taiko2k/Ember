@@ -1,6 +1,7 @@
 //! UI feedback sounds (TODO "Haptics and sounds for hover", FEATURES 7.5 key sounds): a soft
 //! tick when the laser moves onto a control, a slightly stronger one on a click, a bright tick at
-//! a slider detent (the window-scale 1×) and a key click per on-screen keyboard press.
+//! a slider detent (the window-scale 1×), a key click per on-screen keyboard press and a short
+//! hiss when an object is dismissed ([`dismiss`]).
 //!
 //! The frame thread calls [`Sound::play`]; it only checks the settings and rate limits, then
 //! hands the request to a PipeWire thread through a `pipewire::channel` (never blocks). That
@@ -16,9 +17,11 @@
 //!
 //! Settings (command line): `--no-sounds` / `--sounds` (default on, except with `--headless`
 //! or `--fake-aim`: self-tests stay silent), `--sound-volume X` (master gain, default 0.5),
-//! `--no-hover-sound`, `--no-click-sound` (also the detent tick), `--no-key-sounds`,
+//! `--no-hover-sound`, `--no-click-sound` (also the detent tick
+//! and the dismissal), `--no-key-sounds`,
 //! `--sound-hover G`, `--sound-click G`, `--sound-key G` (per-sound gain, default 1, 0..2).
 
+mod dismiss;
 pub mod synth;
 mod pw_out;
 // Not in use yet. Remove the attribute with the first use.
@@ -33,13 +36,13 @@ pub use underworld_proto::SoundCue as Cue;
 use synth::Play;
 
 /// Every cue, in `Cue as usize` order.
-pub const CUES: [Cue; 5] = [Cue::Hover, Cue::Click, Cue::Tick, Cue::Key, Cue::Shutter];
+pub const CUES: [Cue; 6] = [Cue::Hover, Cue::Click, Cue::Tick, Cue::Key, Cue::Shutter, Cue::Dismiss];
 
 #[derive(Debug, Clone)]
 pub struct SoundCfg {
     pub enabled: bool,
     pub hover_enabled: bool,
-    /// Clicks and the detent tick.
+    /// Clicks, the detent tick, the shutter and what is dismissed.
     pub click_enabled: bool,
     pub key_enabled: bool,
     /// Master gain (0..1 is the useful range; the desktop's volume applies on top).
@@ -63,6 +66,7 @@ fn min_gap(cue: Cue) -> Duration {
         Cue::Tick => 25,
         Cue::Key => 15,
         Cue::Shutter => 300,
+        Cue::Dismiss => 80,
     })
 }
 
@@ -129,7 +133,7 @@ impl Sound {
         let c = &self.cfg;
         let (on, gain) = match cue {
             Cue::Hover => (c.hover_enabled, c.hover),
-            Cue::Click | Cue::Tick | Cue::Shutter => (c.click_enabled, c.click),
+            Cue::Click | Cue::Tick | Cue::Shutter | Cue::Dismiss => (c.click_enabled, c.click),
             Cue::Key => (c.key_enabled, c.key),
         };
         let gain = (gain * c.volume).clamp(0.0, 2.0);
@@ -197,6 +201,7 @@ mod tests {
 
         let mut s = Sound::silent(SoundCfg { hover_enabled: false, click_enabled: false, ..Default::default() });
         assert!(s.gate(1, Cue::Hover, t).is_none() && s.gate(1, Cue::Click, t).is_none() && s.gate(1, Cue::Tick, t).is_none());
+        assert!(s.gate(1, Cue::Dismiss, t).is_none(), "it goes with the clicks");
         assert!(s.gate(1, Cue::Key, t).is_some());
 
         let mut s = Sound::silent(SoundCfg { key_enabled: false, volume: 0.8, click: 0.5, ..Default::default() });
@@ -204,6 +209,12 @@ mod tests {
         assert!((s.gate(1, Cue::Tick, t).unwrap().gain - 0.4).abs() < 1e-6);
         let mut mute = Sound::silent(SoundCfg { volume: 0.0, ..Default::default() });
         assert!(mute.gate(1, Cue::Click, t).is_none());
+
+        // Several at once are one sound, and without a hand it is in the middle.
+        let mut s = Sound::silent(SoundCfg { click: 0.5, ..Default::default() });
+        let p = s.gate(2, Cue::Dismiss, t).unwrap();
+        assert_eq!((p.pan, p.gain), (0.0, 0.25));
+        assert!(s.gate(1, Cue::Dismiss, ms(20)).is_none());
     }
 
     #[test]

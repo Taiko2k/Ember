@@ -2732,6 +2732,9 @@ fn run_inner(
                 crate::files::Feel::Hover(h) => haptics.pulse(h, Haptic::Hover),
                 crate::files::Feel::Click(h) => haptics.pulse(h, Haptic::Click),
                 crate::files::Feel::Refuse(h) => haptics.pulse(h, Haptic::Refused),
+                crate::files::Feel::Dismiss { hand: Some(h), pulse: true } => haptics.pulse(h, Haptic::Dismiss),
+                // Neither hand: in the middle.
+                crate::files::Feel::Dismiss { hand, .. } => haptics.sound(hand.unwrap_or(2), crate::sound::Cue::Dismiss),
             }
         }
         mpanels.set_views(eye_extent, views.map(|v| v.fov));

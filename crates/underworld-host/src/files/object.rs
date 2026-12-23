@@ -236,8 +236,9 @@ impl Body {
         self.leaves = Some(at);
     }
 
-    /// One frame. `floor`: the height it can't fall below, if there is one.
-    pub fn step(&mut self, now: f64, dt: f32, hands: [Option<Pose>; 2], head: Option<Vec3>, floor: Option<f32>) {
+    /// One frame. `floor`: the height it can't fall below, if there is one. True: it was thrown
+    /// away and is out of reach, so it begins to vanish.
+    pub fn step(&mut self, now: f64, dt: f32, hands: [Option<Pose>; 2], head: Option<Vec3>, floor: Option<f32>) -> bool {
         if self.leaves.is_some_and(|t| now >= t) {
             self.vanish(now);
         }
@@ -294,10 +295,12 @@ impl Body {
                 self.state = if vel.length() < STOP { State::Resting } else { State::Flying { vel, spin, drag, limit } };
                 if head.is_some_and(|h| h.distance(self.pos) > limit) {
                     self.vanish(now);
+                    return true;
                 }
             }
             State::Resting | State::Vanishing { .. } => {}
         }
+        false
     }
 
     /// Which way the viewer sees it: seen from behind, its content turns around, so that it can
