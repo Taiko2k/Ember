@@ -20,7 +20,7 @@ use wayland_protocols::xdg::shell::client::xdg_surface::{self, XdgSurface};
 use wayland_protocols::xdg::shell::client::xdg_toplevel::{self, XdgToplevel};
 use wayland_protocols::xdg::shell::client::xdg_wm_base::{self, XdgWmBase};
 
-use crate::{APP_ID, Event, portal, uris};
+use crate::{APP_ID, Action, Event, portal, uris};
 
 const URI_LIST: &str = "text/uri-list";
 /// The window's size, unless the compositor wants another.
@@ -59,7 +59,7 @@ type Shared = Arc<Mutex<Option<Incoming>>>;
 #[derive(Default)]
 struct Outgoing {
     /// The files the next press on the window drags out.
-    armed: Option<Vec<PathBuf>>,
+    armed: Option<(Vec<PathBuf>, Action)>,
 }
 
 struct Window {
@@ -170,9 +170,14 @@ impl Dnd {
         self.flush();
     }
 
-    /// The next press on the window drags these files out; `None` takes that back.
-    pub fn arm(&self, files: Option<Vec<PathBuf>>) {
-        self.out.lock().unwrap().armed = files.filter(|f| !f.is_empty());
+    /// The next press on the window drags these files out.
+    pub fn arm(&self, files: Vec<PathBuf>, action: Action) {
+        self.out.lock().unwrap().armed = (!files.is_empty()).then_some((files, action));
+    }
+
+    /// It does not, after all.
+    pub fn disarm(&self) {
+        self.out.lock().unwrap().armed = None;
     }
 }
 
@@ -247,15 +252,17 @@ impl State {
     }
 
     fn start(&mut self, serial: u32, qh: &QueueHandle<Self>) {
-        let Some(files) = self.out.lock().unwrap().armed.take() else { return };
+        let Some((files, action)) = self.out.lock().unwrap().armed.take() else { return };
         let window = self.window.lock().unwrap();
         let Some(w) = window.as_ref() else { return };
         let source = self.g.manager.create_data_source(qh, ());
         for mime in [URI_LIST, portal::MIME] {
             source.offer(mime.into());
         }
-        // Never a move: the file stays where it is, whatever the app would like.
-        source.set_actions(DndAction::Copy);
+        source.set_actions(match action {
+            Action::Copy => DndAction::Copy,
+            Action::Move => DndAction::Move,
+        });
         self.device.start_drag(Some(&source), &w.surface, None, serial);
         self.source = Some((source, Arc::new(files)));
         (self.tx)(Event::Started);

@@ -118,6 +118,8 @@ impl Peek {
     }
 }
 
+/// The wire of a move, linear RGB.
+const WIRE_RED: Vec3 = Vec3::new(1.0, 0.11, 0.09);
 /// The wire from a file object is drawn in this many straight pieces.
 const WIRE_PIECES: usize = 10;
 const LASER_AMBER_HIT: Vec4 = Vec4::new(1.0, 0.85, 0.62, 1.0);
@@ -866,8 +868,8 @@ fn run_inner(
                 }
                 Aim::Win(n, x, y) => win_panels.get(n).map(|p| p.px_to_world((x, y))),
                 Aim::At(x, y, z) => Some(c + r * Vec3::new(x, y, z)),
-                Aim::File(n, tile) => tile.map_or_else(|| files.aim_point(n, false), |t| files.aim_tile(n, t)),
-                Aim::Node(n) => files.aim_point(n, true),
+                Aim::File(n, tile) => tile.map_or_else(|| files.aim_point(n, None), |t| files.aim_tile(n, t)),
+                Aim::Node(n, action) => files.aim_point(n, Some(action)),
             });
             let first_win = win_panels.first().map(|p| p.px_to_world((p.source[0] + 0.3 * p.source[2], p.source[1] + 0.4 * p.source[3])));
             let target = named.or(first_win).or(mpanels.first_center()).unwrap_or(c);
@@ -1315,17 +1317,18 @@ fn run_inner(
                 pointers[h].beam = Some((origin, dir, len, color.truncate()));
                 scene.beams.push((Mat4::from_scale_rotation_translation(Vec3::new(1.0, 1.0, len * 0.5), rot, mid), color.truncate().extend(far)));
             }
-            if let Some(from) = files.wire(h) {
+            if let Some((from, action)) = files.wire(h) {
+                let color = if action == ember_dnd::Action::Move { WIRE_RED } else { LASER_AMBER_HIT.truncate() };
                 let way = origin + dir * len - from;
                 if let Some(d) = way.try_normalize() {
-                    pointers[h].wire = Some((from, d, way.length(), LASER_AMBER_HIT.truncate()));
+                    pointers[h].wire = Some((from, d, way.length(), color));
                     // It hangs a little.
                     let sag = Vec3::NEG_Y * (way.length() * 0.12).min(0.15);
                     let at = |t: f32| from + way * t + sag * (4.0 * t * (1.0 - t));
                     for i in 0..WIRE_PIECES {
                         let (a, b) = (at(i as f32 / WIRE_PIECES as f32), at((i + 1) as f32 / WIRE_PIECES as f32));
                         let rot = Quat::from_rotation_arc(Vec3::NEG_Z, (b - a).normalize_or(d));
-                        scene.beams.push((Mat4::from_scale_rotation_translation(Vec3::new(1.0, 1.0, a.distance(b) * 0.5 + 0.004), rot, (a + b) * 0.5), LASER_AMBER_HIT.truncate().extend(1.0)));
+                        scene.beams.push((Mat4::from_scale_rotation_translation(Vec3::new(1.0, 1.0, a.distance(b) * 0.5 + 0.004), rot, (a + b) * 0.5), color.extend(1.0)));
                     }
                 }
             }
@@ -3402,11 +3405,11 @@ enum Aim {
     At(f32, f32, f32),
     /// The Nth file object, or a file on its page.
     File(usize, Option<usize>),
-    Node(usize),
+    Node(usize, ember_dnd::Action),
 }
 
 fn parse_aim(t: &str) -> Result<Aim, String> {
-    let bad = || format!("bad aim target {t:?} (dock:X,Y | panel:P,X,Y | win:N,X,Y | at:X,Y,Z | file:N[,TILE] | node:N | default)");
+    let bad = || format!("bad aim target {t:?} (dock:X,Y | panel:P,X,Y | win:N,X,Y | at:X,Y,Z | file:N[,TILE] | node:N | move:N | default)");
     let (kind, rest) = t.split_once(':').ok_or_else(bad)?;
     let n: Vec<f64> = rest.split(',').map(|v| v.trim().parse::<f64>()).collect::<Result<_, _>>().map_err(|_| bad())?;
     match (kind, n.as_slice()) {
@@ -3415,7 +3418,8 @@ fn parse_aim(t: &str) -> Result<Aim, String> {
         ("at", [x, y, z]) => Ok(Aim::At(*x as f32, *y as f32, *z as f32)),
         ("file", [n]) if *n >= 0.0 => Ok(Aim::File(*n as usize, None)),
         ("file", [n, t]) if *n >= 0.0 && *t >= 0.0 => Ok(Aim::File(*n as usize, Some(*t as usize))),
-        ("node", [n]) if *n >= 0.0 => Ok(Aim::Node(*n as usize)),
+        ("node", [n]) if *n >= 0.0 => Ok(Aim::Node(*n as usize, ember_dnd::Action::Copy)),
+        ("move", [n]) if *n >= 0.0 => Ok(Aim::Node(*n as usize, ember_dnd::Action::Move)),
         ("win", [i, x, y]) if *i >= 0.0 => Ok(Aim::Win(*i as usize, *x, *y)),
         _ => Err(bad()),
     }

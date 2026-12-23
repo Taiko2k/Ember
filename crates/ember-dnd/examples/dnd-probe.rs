@@ -1,8 +1,10 @@
 //! The part of the host that drags files, for tests: tab-separated commands on stdin, events and
-//! answers on stdout. `show`, `hide`, `arm PATH...`, `disarm`; and calls to the desktop bridge
+//! answers on stdout. `show`, `hide`, `arm PATH...`, `arm-move PATH...`,
+//! `disarm`; and calls to the desktop bridge
 //! (which only lets the window's own process raise it): `open`, `activate ID`, `lock ID`,
 //! `layout`, `items`, `motion X Y`, `button true|false`, `under true|false`.
 
+use ember_dnd::Action;
 use zbus::blocking::{Connection, Proxy};
 
 fn main() -> anyhow::Result<()> {
@@ -18,8 +20,9 @@ fn main() -> anyhow::Result<()> {
         let r: zbus::Result<()> = (|| match words[0] {
             "show" => Ok(dnd.show(true)),
             "hide" => Ok(dnd.show(false)),
-            "arm" => Ok(dnd.arm(Some(words[1..].iter().map(Into::into).collect()))),
-            "disarm" => Ok(dnd.arm(None)),
+            "arm" => Ok(dnd.arm(words[1..].iter().map(Into::into).collect(), Action::Copy)),
+            "arm-move" => Ok(dnd.arm(words[1..].iter().map(Into::into).collect(), Action::Move)),
+            "disarm" => Ok(dnd.disarm()),
             "open" => p.call::<_, _, String>("Hello", &("",)).and_then(|_| p.call::<_, _, u32>("OpenDashboard", &(1920, 1200, 1.0))).map(drop),
             "activate" => p.call("ActivateItem", &(words[1],)),
             "lock" => p.call("LockWindow", &(words[1], -1)),

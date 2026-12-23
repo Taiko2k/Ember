@@ -73,7 +73,8 @@ Point at a window with either controller's laser.
 | Thumbstick forward / back while holding it | Push it away or pull it back, 75 cm per flick |
 | Trigger, or `A` / `X`, while holding it | Show the full picture, or open a folder; again to close |
 | Thumbstick left / right on an open folder | Turn its pages |
-| Trigger on its ring, or on a file in an open folder | Drag the file to a window |
+| Trigger on its left ring, or on a file in an open folder | Drag the file to a window to copy it |
+| Trigger on its red ring | Drag the file to a window to move it (if the app can move files) |
 | Double-tap and hold left `Y`, away from windows | Move the playspace |
 
 On SteamVR, click the right thumbstick to show or hide the dashboard (Index controllers; [others use a menu button](crates/ember-host/README.md#steamvr-openvr-overlay)). Moving the playspace isn't available there.

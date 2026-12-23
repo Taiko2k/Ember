@@ -9,15 +9,17 @@
 //!   Before it has left the window it hangs at the laser's end, as the desktop's own drag icon is
 //!   not in the window's picture. The frame loop finds out that a held button drags files by
 //!   raising the drag window for a moment ([`Files::peek`]);
-//! * a press on the node of a real object starts a drag of its file, which ends as a copy in the
-//!   window it is released over. The object stays.
+//! * a press on a node of a real object starts a drag of its file into the window it is released
+//!   over: from the left node a copy, from the right, red one a move. The object stays. The app
+//!   does the moving; the object then stands for the file at its new place ([`follow`]).
 //!
 //! A folder opens like a picture expands, and a press on a file in it takes that file out: it is
 //! dragged like from a node, and let go in the air it is an object of its own.
 //!
-//! An object only stands for its file: whatever happens to it, the file is not touched. Objects
+//! An object only stands for its file: we never change or delete one. Objects
 //! last until Ember quits. What files they are is never logged.
 
+mod follow;
 pub mod look;
 pub mod object;
 mod preview;
@@ -26,7 +28,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::mpsc;
 
-use ember_dnd::{Dnd, Event};
+use ember_dnd::{Action, Dnd, Event};
 use ember_proto::display::DisplayList;
 use ember_proto::{ModuleId, Output, PanelDesc, PanelId, PanelUpdate, Placement};
 use glam::{Quat, Vec3};
@@ -73,6 +75,7 @@ struct Pull {
 struct NodeDrag {
     hand: usize,
     object: u32,
+    action: Action,
     /// The file that is taken out of an open folder with it.
     out: Option<u32>,
 }
@@ -91,6 +94,8 @@ struct Object {
     first: usize,
     /// What its panels show now.
     drawn: Option<View>,
+    /// An app was asked to move its files.
+    moving: Option<follow::Move>,
 }
 
 impl Object {
@@ -116,7 +121,7 @@ impl Object {
         }
     }
 
-    fn view(&self, lit: bool, node_lit: bool, tile: Option<usize>) -> View {
+    fn view(&self, lit: bool, node_lit: [bool; 2], tile: Option<usize>) -> View {
         let page = self.page(tile);
         let full = self.expanded.then_some(self.full.as_ref()).flatten();
         View {
@@ -134,7 +139,7 @@ impl Object {
     }
 
     fn reshape(&mut self) {
-        self.body.half = self.view(false, false, None).half_m();
+        self.body.half = self.view(false, [false; 2], None).half_m();
     }
 }
 
@@ -160,9 +165,11 @@ pub struct Files {
     next: u32,
     pull: Option<Pull>,
     node: Option<NodeDrag>,
+    /// The object whose move is still in our own drag.
+    sent: Option<u32>,
     /// What a grip, and a press, of each hand would take.
     grip: [Option<u32>; 2],
-    on_node: [Option<u32>; 2],
+    on_node: [Option<(u32, Action)>; 2],
     /// A file of an open folder: the folder and the place on its page.
     on_tile: [Option<(u32, usize)>; 2],
     /// Where the thumbstick was flicked to last.
@@ -189,6 +196,7 @@ impl Files {
             next: 1,
             pull: None,
             node: None,
+            sent: None,
             grip: [None; 2],
             on_node: [None; 2],
             on_tile: [None; 2],
@@ -274,7 +282,7 @@ impl Files {
                 if on_window { o.body.vanish(now) } else { o.body.settle(hand) }
             }
             if let Some(d) = &self.dnd {
-                d.arm(None);
+                d.disarm();
             }
         } else if on_window {
             self.end_pull(now);
@@ -319,7 +327,17 @@ impl Files {
                 }
                 self.feel.push(Feel::Click(p.hand));
             }
-            Event::Ended { dropped } => log::info!("[files] drag from an object ended: {}", if dropped { "copied" } else { "not dropped" }),
+            Event::Ended { dropped } => {
+                let sent = self.sent.take();
+                if let Some(m) = sent.and_then(|id| self.objects.get_mut(&id)).and_then(|o| o.moving.as_mut()) {
+                    m.ended(dropped, now);
+                }
+                log::info!("[files] drag from an object ended: {}", match (dropped, sent) {
+                    (false, _) => "not dropped",
+                    (true, None) => "copied",
+                    (true, Some(_)) => "to be moved",
+                });
+            }
             Event::Gone => {
                 self.dnd = None;
                 self.open = false;
@@ -347,10 +365,54 @@ impl Files {
             self.loader.ask(id, one, What::Small);
         }
         let rot = head.map_or(Quat::IDENTITY, |h| object::facing(pos, h));
-        let mut o = Object { body: Body::new(pos, rot, Default::default(), state), about, files, small: None, full: None, expanded: false, entries: None, first: 0, drawn: None };
+        let mut o = Object { body: Body::new(pos, rot, Default::default(), state), about, files, small: None, full: None, expanded: false, entries: None, first: 0, drawn: None, moving: None };
         o.reshape();
         self.objects.insert(id, o);
         id
+    }
+
+    /// Files that apps have moved since the last frame.
+    fn follow(&mut self, now: f64) {
+        let mut news = Vec::new();
+        for (id, o) in &mut self.objects {
+            let Some(m) = &mut o.moving else { continue };
+            news.extend(m.look(now).into_iter().map(|n| (*id, n)));
+            if m.over(now) {
+                o.moving = None;
+            }
+        }
+        for (id, (from, to)) in news {
+            let Some(to) = to else {
+                // Copied to another drive and deleted here: nobody says where it is.
+                if let Some(o) = self.objects.get_mut(&id) {
+                    o.files.retain(|f| *f != from);
+                    if o.files.is_empty() {
+                        o.body.vanish(now);
+                    } else {
+                        o.about = preview::about(&o.files);
+                    }
+                }
+                log::info!("[files] a file of object {id} moved out of sight");
+                continue;
+            };
+            log::info!("[files] a file of object {id} moved, followed");
+            // Others may stand for the same file, or one in the same folder.
+            for (id, o) in &mut self.objects {
+                let mut own = false;
+                for f in &mut o.files {
+                    if let Some(p) = follow::rebased(f, &from, &to) {
+                        *f = p;
+                        own = true;
+                    }
+                }
+                if own {
+                    o.about = preview::about(&o.files);
+                }
+                if o.entries.iter().flatten().any(|(e, _)| e.path.starts_with(&from)) {
+                    self.loader.ask(*id, &o.files[0], What::List);
+                }
+            }
+        }
     }
 
     // ---- hands
@@ -367,12 +429,15 @@ impl Files {
         if self.pull.as_ref().and_then(|p| p.released).is_some_and(|t| now - t > DROP_WAIT) {
             self.end_pull(now);
         }
+        self.follow(now);
         for (id, what, found) in self.loader.ready() {
             // The object may be gone by now.
             let Some(o) = self.objects.get_mut(&id) else { continue };
             match (what, found) {
                 (_, Found::List(l)) => {
                     o.entries = Some(l.into_iter().map(|e| (e, None)).collect());
+                    // It may have got shorter.
+                    o.first = o.first.min(o.entries.as_ref().map_or(0, |e| e.len().saturating_sub(1) / PAGE * PAGE));
                     o.ask_page(id, &self.loader);
                 }
                 (What::Entry(i), Found::Picture { png, .. }) => {
@@ -410,10 +475,10 @@ impl Files {
     pub fn point(&mut self, hand: usize, at: Pose, limit: f32) -> Option<Pointed> {
         let bodies = Self::bodies(&self.objects);
         // Without a desktop to drag to, a node is only for show.
-        let node = if self.enabled() { object::node_target(bodies.clone(), hand, at, limit) } else { None };
+        let node = if self.enabled() { object::node_target(bodies.clone(), hand, at, limit, self.eye) } else { None };
         self.on_node[hand] = node.map(|n| n.0);
         self.grip[hand] = object::grip_target(bodies.clone(), hand, at, limit);
-        let met = node.or_else(|| object::laser_target(bodies.filter(|b| b.1.holder() != Some(hand)), at, limit));
+        let met = node.map(|((id, _), d)| (id, d)).or_else(|| object::laser_target(bodies.filter(|b| b.1.holder() != Some(hand)), at, limit));
         // What a press would take from an open folder: the one that is touched, else the first one
         // the laser meets.
         if self.on_node[hand].is_none() && !self.holding(hand) {
@@ -523,13 +588,19 @@ impl Files {
         if let Some((id, tile)) = self.on_tile[hand] {
             return self.take_out(hand, id, tile, now);
         }
-        let Some((id, o)) = self.on_node[hand].and_then(|id| Some((id, self.objects.get(&id)?))) else { return false };
+        let Some((id, action)) = self.on_node[hand] else { return false };
+        let Some(o) = self.objects.get_mut(&id) else { return false };
         let Some(d) = self.dnd.as_ref().filter(|_| self.open) else { return false };
-        d.arm(Some(o.files.clone()));
+        self.sent = None;
+        if action == Action::Move {
+            o.moving = Some(follow::Move::begin(&o.files));
+            self.sent = Some(id);
+        }
+        d.arm(o.files.clone(), action);
         self.end_pull(0.0);
-        self.node = Some(NodeDrag { hand, object: id, out: None });
+        self.node = Some(NodeDrag { hand, object: id, action, out: None });
         self.feel.push(Feel::Click(hand));
-        log::info!("[files] dragging from object {id}");
+        log::info!("[files] dragging from object {id}{}", if action == Action::Move { ", to move" } else { "" });
         true
     }
 
@@ -539,20 +610,20 @@ impl Files {
         let files = vec![entry.path.clone()];
         let from = o.body.pos + o.page(None).map_or(Vec3::ZERO, |p| o.body.shown_rot(self.eye) * p.center(tile).extend(0.02));
         if let Some(d) = self.dnd.as_ref().filter(|_| self.open) {
-            d.arm(Some(files.clone()));
+            d.arm(files.clone(), Action::Copy);
         }
         self.end_pull(0.0);
         let out = self.add(files, from, Some(self.eye), State::Transient { hand, tip: None }, now);
-        self.node = Some(NodeDrag { hand, object: id, out: Some(out) });
+        self.node = Some(NodeDrag { hand, object: id, action: Action::Copy, out: Some(out) });
         self.feel.push(Feel::Click(hand));
         log::info!("[files] object {out} taken out of folder {id}");
         true
     }
 
-    /// Where the wire of a hand's node drag starts.
-    pub fn wire(&self, hand: usize) -> Option<Vec3> {
+    /// Where the wire of a hand's node drag starts, and what the drag is for.
+    pub fn wire(&self, hand: usize) -> Option<(Vec3, Action)> {
         let n = self.node.as_ref().filter(|n| n.hand == hand && n.out.is_none())?;
-        Some(self.objects.get(&n.object)?.body.node())
+        Some((self.objects.get(&n.object)?.body.node(n.action, self.eye), n.action))
     }
 
     /// The dashboard was hidden or lost the controllers: nothing stays in a hand.
@@ -573,9 +644,9 @@ impl Files {
         Some(o.body.pos + o.body.shown_rot(self.eye) * page.center(tile).extend(0.0))
     }
 
-    /// Node of the `n`th object, or its centre (`emberctl aim`).
-    pub fn aim_point(&self, n: usize, node: bool) -> Option<Vec3> {
-        self.objects.values().filter(|o| o.body.real()).nth(n).map(|o| if node { o.body.node() } else { o.body.pos })
+    /// A node of the `n`th object, or its centre (`emberctl aim`).
+    pub fn aim_point(&self, n: usize, node: Option<Action>) -> Option<Vec3> {
+        self.objects.values().filter(|o| o.body.real()).nth(n).map(|o| node.map_or(o.body.pos, |a| o.body.node(a, self.eye)))
     }
 
     // ---- drawing
@@ -586,7 +657,8 @@ impl Files {
         let mut out = Output::default();
         let mut opacity = HashMap::new();
         for (&id, o) in &mut self.objects {
-            let view = o.view(self.grip.contains(&Some(id)), self.on_node.contains(&Some(id)) || self.node.as_ref().is_some_and(|n| n.object == id && n.out.is_none()), self.on_tile.iter().flatten().find(|t| t.0 == id).map(|t| t.1));
+            let node_lit = [Action::Copy, Action::Move].map(|a| self.on_node.contains(&Some((id, a))) || self.node.as_ref().is_some_and(|n| n.object == id && n.action == a && n.out.is_none()));
+            let view = o.view(self.grip.contains(&Some(id)), node_lit, self.on_tile.iter().flatten().find(|t| t.0 == id).map(|t| t.1));
             let fresh = (o.drawn.as_ref() != Some(&view)).then(|| self.look.sheets(&view));
             let alpha = o.body.presence(now) * if matches!(o.body.state, State::Transient { .. }) { TRANSIENT_OPACITY } else { 1.0 };
             let rot = o.body.shown_rot(eye);
@@ -830,6 +902,42 @@ mod tests {
         r.files.released(r.now, true, Some(HAND));
         r.run(&[], 60);
         assert_eq!(r.files.objects.len(), 2);
+    }
+
+    #[test]
+    fn a_moved_file_is_followed_and_one_out_of_sight_is_gone() {
+        let dir = std::env::temp_dir().join(format!("ember-move-test-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("to")).unwrap();
+        let (a, b) = (dir.join("a.txt"), dir.join("to/b.txt"));
+        std::fs::write(&a, "x").unwrap();
+        let mut r = Rig::with_object();
+        let now = r.now;
+        let asked = |r: &mut Rig, f: &PathBuf| {
+            let o = r.files.objects.get_mut(&1).unwrap();
+            o.files = vec![f.clone()];
+            o.moving = Some(follow::Move::begin(&o.files));
+            r.files.sent = Some(1);
+        };
+        // The same file, and the folder it is in.
+        let folder = r.files.add(vec![dir.clone()], Vec3::ZERO, HEAD, State::Resting, now);
+        let twin = r.files.add(vec![a.clone()], Vec3::ZERO, HEAD, State::Resting, now);
+        asked(&mut r, &a);
+        r.run(&[Event::Ended { dropped: true }], 90 * 30);
+        assert_eq!(r.files.objects[&1].files, [a.clone()], "the app takes its time");
+        std::fs::rename(&a, &b).unwrap();
+        let pos = r.files.objects[&1].body.pos;
+        r.run(&[], 30);
+        for id in [1, twin] {
+            assert_eq!((&r.files.objects[&id].files[..], &r.files.objects[&id].about.name[..]), (&[b.clone()][..], "b.txt"));
+        }
+        assert_eq!((r.files.objects[&1].body.pos, r.files.objects[&1].body.state), (pos, State::Resting), "it stays where it is");
+        assert!(r.files.objects[&1].moving.is_none() && r.files.objects[&folder].files == [dir.clone()]);
+
+        asked(&mut r, &b);
+        r.run(&[Event::Ended { dropped: true }], 30);
+        std::fs::remove_dir_all(&dir).unwrap();
+        r.run(&[], 90);
+        assert!(!r.files.objects.contains_key(&1));
     }
 
     #[test]

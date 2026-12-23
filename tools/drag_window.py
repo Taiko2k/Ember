@@ -1,22 +1,34 @@
 #!/usr/bin/env python3
 """A window for the drag tests. Its left half offers a file, its right half is a text to select, and
-all of it takes files.
+all of it takes files. Files offered to be moved go into a folder "Moved" next to them.
 
-Usage: drag_window.py TITLE FILE   (prints PRESS x y, DROP x y path..., SELECTED count, DRAG begin|end|cancel)
+Usage: drag_window.py TITLE FILE   (prints PRESS x y, DROP|MOVE x y path..., SELECTED count, DRAG begin|end|cancel)
 """
+import os
 import sys
 
 import gi
 
 gi.require_version("Gdk", "4.0")
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gdk, Gio, Gtk  # noqa: E402
+from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 
 title, path = sys.argv[1:3]
 
 
 def say(*what):
     print(*what, flush=True)
+
+
+def drop(target, files, x, y):
+    paths = [f.get_path() for f in files.get_files()]
+    move = target.get_current_drop().get_actions() == Gdk.DragAction.MOVE
+    say("MOVE" if move else "DROP", round(x), round(y), *paths)
+    if move:  # as a file manager does it, a while after the drop
+        for p in paths:
+            os.makedirs(os.path.dirname(p) + "/Moved", exist_ok=True)
+            GLib.timeout_add(1500, lambda p=p: os.rename(p, os.path.dirname(p) + "/Moved/" + os.path.basename(p)))
+    return True
 
 
 def activate(app):
@@ -38,7 +50,7 @@ def activate(app):
     box.append(text)
     target = Gtk.DropTarget.new(Gdk.FileList, Gdk.DragAction.COPY | Gdk.DragAction.MOVE)
     target.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
-    target.connect("drop", lambda _t, files, x, y: say("DROP", round(x), round(y), *[f.get_path() for f in files.get_files()]) or True)
+    target.connect("drop", drop)
     box.add_controller(target)
     press = Gtk.GestureClick(propagation_phase=Gtk.PropagationPhase.CAPTURE)
     press.connect("pressed", lambda _g, _n, x, y: say("PRESS", round(x), round(y)))

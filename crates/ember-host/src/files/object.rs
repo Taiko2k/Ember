@@ -3,6 +3,7 @@
 
 use std::collections::VecDeque;
 
+use ember_dnd::Action;
 use glam::{Quat, Vec2, Vec3};
 
 /// One em of the design: every size of the object is a multiple of it, m.
@@ -12,6 +13,8 @@ pub const GAP_EM: f32 = 2.2;
 /// The node's centre below the lower edge, and its radius, em.
 pub const NODE_DROP_EM: f32 = 1.9;
 pub const NODE_RADIUS_EM: f32 = 0.75;
+/// The nodes are this far left and right of the middle, em: copy, move.
+pub const NODE_SIDE_EM: f32 = 2.4;
 
 /// A hand this close to an object's surface can grip it, m.
 const GRIP_REACH: f32 = 0.12;
@@ -252,8 +255,10 @@ impl Body {
         if (self.rot.inverse() * (eye - self.pos)).z < 0.0 { self.rot * Quat::from_rotation_y(std::f32::consts::PI) } else { self.rot }
     }
 
-    pub fn node(&self) -> Vec3 {
-        self.pos + self.rot * Vec3::new(0.0, -self.half.y - NODE_DROP_EM * EM, 0.0)
+    /// Copy left, move right, as the viewer at `eye` sees it.
+    pub fn node(&self, action: Action, eye: Vec3) -> Vec3 {
+        let side = if action == Action::Copy { -NODE_SIDE_EM } else { NODE_SIDE_EM };
+        self.pos + self.shown_rot(eye) * Vec3::new(side * EM, -self.half.y - NODE_DROP_EM * EM, 0.0)
     }
 
     /// Distance from a point to the object's box (0 inside).
@@ -299,10 +304,12 @@ pub fn laser_target<'a>(bodies: impl Iterator<Item = (u32, &'a Body)>, at: Pose,
     bodies.filter(|(_, b)| b.real()).filter_map(|(id, b)| Some((id, b.ray(at.0, dir)?))).filter(|h| h.1 < limit).min_by(|a, b| a.1.total_cmp(&b.1))
 }
 
-/// The node a press of `hand` would take: one close to the hand, else one on its laser. Never the
-/// node of an object in the same hand.
-pub fn node_target<'a>(bodies: impl Iterator<Item = (u32, &'a Body)> + Clone, hand: usize, at: Pose, limit: f32) -> Option<(u32, f32)> {
-    let nodes = bodies.filter(|(_, b)| b.real() && b.holder() != Some(hand)).map(|(id, b)| (id, b.node()));
+/// The node a press of `hand` would take, and its distance: one close to the hand, else one on its
+/// laser. Never the node of an object in the same hand.
+pub fn node_target<'a>(bodies: impl Iterator<Item = (u32, &'a Body)> + Clone, hand: usize, at: Pose, limit: f32, eye: Vec3) -> Option<((u32, Action), f32)> {
+    let nodes = bodies
+        .filter(|(_, b)| b.real() && b.holder() != Some(hand))
+        .flat_map(|(id, b)| [Action::Copy, Action::Move].map(|a| ((id, a), b.node(a, eye))));
     let near = nodes.clone().map(|(id, n)| (id, n.distance(at.0))).filter(|n| n.1 <= NODE_REACH).min_by(|a, b| a.1.total_cmp(&b.1));
     let dir = at.1 * Vec3::NEG_Z;
     near.or_else(|| {
@@ -310,8 +317,12 @@ pub fn node_target<'a>(bodies: impl Iterator<Item = (u32, &'a Body)> + Clone, ha
             .map(|(id, n)| (id, (n - at.0).dot(dir), n))
             // A little larger further away, where aiming is harder.
             .filter(|&(_, t, n)| t > 0.0 && t < limit && (at.0 + dir * t).distance(n) <= NODE_HIT * (1.0 + 0.5 * t))
+            // Of the two on one object the one the laser is closer to, else the first one.
+            .min_by(|a, b| {
+                let off = |n: &(_, f32, Vec3)| (at.0 + dir * n.1).distance(n.2);
+                if a.0.0 == b.0.0 { off(a).total_cmp(&off(b)) } else { a.1.total_cmp(&b.1) }
+            })
             .map(|(id, t, _)| (id, t))
-            .min_by(|a, b| a.1.total_cmp(&b.1))
     })
 }
 
@@ -497,12 +508,20 @@ mod tests {
     fn the_node_is_for_the_other_hand() {
         let mut b = resting(0.0, -0.5);
         b.grip(0, hand(0.0, 0.0, -0.4));
-        let n = b.node();
+        let eye = Vec3::ZERO;
+        let node_target = |bodies, hand, at, limit| node_target(bodies, hand, at, limit, eye);
         let bodies = [(7, &b)];
-        assert_eq!(node_target(bodies.into_iter(), 1, (n + Vec3::X * 0.02, Quat::IDENTITY), 9.0).map(|t| t.0), Some(7), "touched");
-        assert_eq!(node_target(bodies.into_iter(), 1, hand(n.x, n.y, 0.0), 9.0).map(|t| t.0), Some(7), "pointed at");
-        assert_eq!(node_target(bodies.into_iter(), 1, hand(n.x, n.y, 0.0), 0.2), None, "behind a window");
-        assert_eq!(node_target(bodies.into_iter(), 0, hand(n.x, n.y, 0.0), 9.0), None, "the holding hand");
+        for a in [Action::Copy, Action::Move] {
+            let n = b.node(a, eye);
+            assert_eq!(node_target(bodies.into_iter(), 1, (n + Vec3::Y * -0.02, Quat::IDENTITY), 9.0).map(|t| t.0), Some((7, a)), "touched");
+            assert_eq!(node_target(bodies.into_iter(), 1, hand(n.x, n.y, 0.0), 9.0).map(|t| t.0), Some((7, a)), "pointed at");
+            assert_eq!(node_target(bodies.into_iter(), 1, hand(n.x, n.y, 0.0), 0.2), None, "behind a window");
+            assert_eq!(node_target(bodies.into_iter(), 0, hand(n.x, n.y, 0.0), 9.0), None, "the holding hand");
+            // From far away both are in reach of the laser: the closer one counts.
+            assert_eq!(node_target(bodies.into_iter(), 1, hand(n.x * 0.8, n.y, 6.0), 9.0).map(|t| t.0), Some((7, a)));
+        }
+        let behind = Vec3::NEG_Z * 2.0;
+        assert!(b.node(Action::Copy, eye).x < 0.0 && b.node(Action::Copy, behind).x > 0.0, "left for the viewer");
     }
 
     #[test]

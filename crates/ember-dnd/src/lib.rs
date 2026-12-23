@@ -21,6 +21,14 @@ pub use wl::Dnd;
 /// The app id of the window, by which the bridges know it.
 pub const APP_ID: &str = "org.ember.DragSurface";
 
+/// What an app may do with files that we drag into it. It is offered nothing else, so it can't do
+/// the other one instead. A move is its work alone: we never delete a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    Copy,
+    Move,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     /// A drag from an app is over our window. `files`: whether it can carry any.

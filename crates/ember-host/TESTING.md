@@ -200,7 +200,9 @@ KWin at the same time, under a minute. In the headset:
 - [ ] Grip it with your hand on it, off its centre: it turns around the point you hold. With two objects close together you get the one that lit up.
 - [ ] Point at a distant one and grip: it follows the laser at its distance. Each thumbstick flick moves it 75 cm; pulled all the way back it is in your hand.
 - [ ] Let go while swinging your arm: it flies on and drops, and vanishes when it is far away. Let go gently: it stays, or glides a hand's width or two and stops. A quick flick sends it straight off until it vanishes. Is the throwing speed natural?
-- [ ] Hold it in one hand and pull the trigger of the other on its ring: a wire follows to the window, and releasing there copies the file.
+- [ ] Hold it in one hand and pull the trigger of the other on its left ring: a wire follows to the window, and releasing there copies the file.
+- [ ] Do the same from the red ring onto another folder: a red wire, and the file is moved. The object stays, and copying from it afterwards works. Also with Dolphin, and with a large file to another drive: the object stays until the file is there, then vanishes.
+- [ ] The two rings are easy to tell apart and to hit, from near and far, and their icons are readable.
 - [ ] The trigger or `A`/`X` while holding a picture shows it large; holding a folder opens it. Take a file out with the other hand: into the air, and into a window.
 - [ ] Move the desk's mouse a little, then drag from a ring to a window: it still copies.
 - [ ] With six objects out, one of them an open folder, everything stays smooth.

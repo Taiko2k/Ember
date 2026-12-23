@@ -1,18 +1,21 @@
 //! The look of a file object ("Strata"): three floating sheets of glass. The back one has the
 //! colour of the file's kind, the middle one its picture or icon and, on a short stem below, the
-//! node to drag from, the front one is clear and says what it is.
+//! nodes to drag from (copy, move), the front one is clear and says what it is.
 
 use ember_proto::display::{Border, DisplayList, Fill, Image, Primitive, Radii, Rect, Rgba, Shadow, Stop};
 use ember_ui::text::TextLayout;
 use ember_ui::{Fonts, TextStyle};
 use glam::Vec2;
 
-use super::object::{EM, NODE_DROP_EM, NODE_RADIUS_EM};
+use super::object::{EM, NODE_DROP_EM, NODE_RADIUS_EM, NODE_SIDE_EM};
 
 /// Panel px per em.
 const PX: f32 = 10.0;
-/// Room around the middle sheet, for the node and its glow, em.
-const MARGIN: f32 = 3.6;
+/// Room beside, and above and below the middle sheet, for the nodes with their icons, em.
+const MARGIN: Vec2 = Vec2::new(3.6, 5.4);
+/// Size of a node's icon, and its centre below the node's, em.
+const NODE_ICON: f32 = 1.6;
+const NODE_ICON_DROP: f32 = 2.3;
 const RADIUS: f32 = 1.4;
 /// Area of an object with a picture, em², and the shapes it is kept within (width / height).
 const AREA: f32 = 228.0;
@@ -28,6 +31,7 @@ const FRAME: f32 = 1.4;
 const EXPANDED: f32 = 59.0;
 
 const AMBER: Rgba = Rgba::new(255, 184, 107, 255);
+const RED: Rgba = Rgba::new(255, 92, 84, 255);
 const DARK: Rgba = Rgba::new(8, 10, 15, 255);
 const WHITE: Rgba = Rgba::new(255, 255, 255, 255);
 const PALE: Rgba = Rgba::new(206, 214, 224, 255);
@@ -92,11 +96,15 @@ pub fn icon_svg(id: &str) -> Option<String> {
         "audio" => "M9 17.5V6l10-2v11.5M9 17.5a2.5 2.5 0 11-5 0 2.5 2.5 0 015 0zM19 15.500a2.5 2.5 0 11-5 0 2.5 2.5 0 015 0z",
         "archive" => "M4 4h16v5H4zM5.500 9v11h13V9M10 13h4",
         "code" => "M8.500 7L3.500 12l5 5M15.500 7l5 5-5 5M13.500 5l-3 14",
+        "copy" => "M8.500 8.500h12v12h-12zM15.500 8.500v-5h-12v12h5",
+        "move" => "M3 12h17M13.500 5.500L20 12l-6.500 6.500",
         "folder" => "M3.500 6h6l2 2.500h9V19h-17z",
         _ => return None,
     };
+    // Those of the nodes are shown small.
+    let width = if matches!(id, "file:copy" | "file:move") { 2.0 } else { 1.3 };
     Some(format!(
-        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='{path}' fill='none' stroke='#fff' stroke-width='1.3' stroke-linecap='round' stroke-linejoin='round'/></svg>"
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='{path}' fill='none' stroke='#fff' stroke-width='{width}' stroke-linecap='round' stroke-linejoin='round'/></svg>"
     ))
 }
 
@@ -151,9 +159,9 @@ pub struct View {
     pub expanded: bool,
     /// A grip would take it.
     pub lit: bool,
-    /// A press would drag from the node, or does.
-    pub node_lit: bool,
-    /// The node: not while the object is only passing through.
+    /// A press would drag from this node, or does: copy, move.
+    pub node_lit: [bool; 2],
+    /// The nodes: not while the object is only passing through.
     pub node: bool,
 }
 
@@ -218,8 +226,8 @@ impl Look {
         }
 
         let m = MARGIN * PX;
-        let mut middle = DisplayList::new([size.x + 2.0 * m, size.y + 2.0 * m], 2.0);
-        self.middle(v, Rect::new(m, m, size.x, size.y), &mut middle.prims);
+        let mut middle = DisplayList::new([size.x + 2.0 * m.x, size.y + 2.0 * m.y], 2.0);
+        self.middle(v, Rect::new(m.x, m.y, size.x, size.y), &mut middle.prims);
 
         let edge = if v.lit { AMBER } else { Rgba::new(230, 238, 250, 120) };
         front.prims.push(plate(sheet, if v.expanded { Fill::None } else { vertical(&[(0.0, WHITE.with_alpha(0.1)), (0.3, WHITE.with_alpha(0.01)), (1.0, DARK.with_alpha(0.2))]) }, if v.lit { 1.8 } else { 1.0 }, edge));
@@ -264,16 +272,23 @@ impl Look {
             out.push(Primitive::Image(Image { id: v.kind.icon().into(), rect: Rect::new(cx - 34.0, cy - 50.0, 68.0, 68.0), tint: Some(tone) }));
         }
         if v.expanded {
-            let mut line = Rect::new(sheet.x + 4.0, sheet.bottom() + 5.0, sheet.w * 0.5 - 20.0, 25.0);
+            let mut line = Rect::new(sheet.x + 4.0, sheet.bottom() + 5.0, sheet.w * 0.5 - NODE_SIDE_EM * PX - 16.0, 25.0);
             line.w = line.w.max(40.0);
             self.caption(v, line, out);
         }
         if v.node {
             let y = sheet.bottom() + NODE_DROP_EM * PX;
             let r = NODE_RADIUS_EM * PX;
-            out.push(Primitive::Line { from: [cx, sheet.bottom()], to: [cx, y - r], width: 1.4, color: Rgba::new(223, 230, 240, 170) });
-            let glow = Shadow { offset: [0.0, 0.0], blur: if v.node_lit { 8.0 } else { 4.0 }, spread: 1.0, color: AMBER.with_alpha(if v.node_lit { 0.8 } else { 0.4 }) };
-            out.push(disc(cx, y, if v.node_lit { r * 1.25 } else { r }, if v.node_lit { AMBER } else { DARK }, Some(Border { width: 2.2, color: AMBER }), Some(glow)));
+            for (side, color, icon, lit) in [(-1.0, AMBER, "file:copy", v.node_lit[0]), (1.0, RED, "file:move", v.node_lit[1])] {
+                let x = cx + side * NODE_SIDE_EM * PX;
+                out.push(Primitive::Line { from: [x, sheet.bottom()], to: [x, y - r], width: 1.4, color: Rgba::new(223, 230, 240, 170) });
+                let glow = Shadow { offset: [0.0, 0.0], blur: if lit { 8.0 } else { 4.0 }, spread: 1.0, color: color.with_alpha(if lit { 0.8 } else { 0.4 }) };
+                out.push(disc(x, y, if lit { r * 1.25 } else { r }, if lit { color } else { DARK }, Some(Border { width: 2.2, color }), Some(glow)));
+                let (half, at) = (NODE_ICON * PX * 0.5, y + NODE_ICON_DROP * PX);
+                // Dark behind it, as it may hang in front of a white window.
+                out.push(disc(x, at, half * 1.4, DARK.with_alpha(0.7), None, None));
+                out.push(Primitive::Image(Image { id: icon.into(), rect: Rect::new(x - half, at - half, 2.0 * half, 2.0 * half), tint: Some(if lit { color } else { PALE }) }));
+            }
         }
     }
 
@@ -358,7 +373,7 @@ mod tests {
             page: None,
             expanded,
             lit: false,
-            node_lit: false,
+            node_lit: [false; 2],
             node: true,
         }
     }
@@ -412,5 +427,6 @@ mod tests {
         for k in [Kind::Document, Kind::Image, Kind::Video, Kind::Audio, Kind::Archive, Kind::Code, Kind::Folder] {
             assert!(icon_svg(k.icon()).is_some(), "{k:?}");
         }
+        assert!(icon_svg("file:copy").is_some() && icon_svg("file:move").is_some());
     }
 }
