@@ -1,5 +1,5 @@
-//! Underworld's hand tools as 3D models, built from code. So far: three designs for the Sort Gun,
-//! which holds one file, shows it, and sends it to the folder it points at. All are glass.
+//! Underworld's hand tools as 3D models, built from code. So far: the Sort Gun, which
+//! holds one file, shows it, and sends it to the folder it points at. It is made of glass.
 //!
 //! Metres, +Y up, the tool points towards -Z, the origin is the middle of the grip. Triangles are
 //! counter-clockwise from outside and every part is a closed shell.
@@ -29,17 +29,13 @@
 //! out.a   = a < 1 ? min(a + (1 - a) * 0.75 * F + S, 1) : 1
 //! ```
 
-mod prism;
-mod ribbon;
-mod ripple;
 mod solid;
+mod sort_gun;
 
 use solid::{Frame, Solid, V3, add, scale};
 use std::ops::Range;
 
-pub use prism::prism;
-pub use ribbon::ribbon;
-pub use ripple::ripple;
+pub use sort_gun::sort_gun;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Vertex {
@@ -74,15 +70,10 @@ pub struct Model {
     pub loaded: Range<usize>,
 }
 
-/// The designs to choose from, by name. The argument is the mode colour, linear.
-pub fn all() -> [(&'static str, fn([f32; 4]) -> Model); 3] {
-    [("Prism", prism), ("Ripple", ripple), ("Ribbon", ribbon)]
-}
-
 /// Colour with opacity, and glow.
 type Look = ([f32; 4], f32);
 
-/// Collects the parts of a model. The designs are written in centimetres.
+/// Collects the parts of a model. Models are written in centimetres.
 #[derive(Default)]
 struct Parts {
     vertices: Vec<Vertex>,
@@ -179,25 +170,19 @@ fn light(c: [f32; 4]) -> impl Fn(V3, bool) -> Look {
     move |_, _| (c, 1.0)
 }
 
-/// Glass for behind a screen, lit from its edges in the mode colour. Partly glowing, so that it
-/// stays dark: rim and highlight are weaker on it.
+/// Glass for behind a screen, lit from its edges in the mode colour. Mostly glowing, so that it
+/// stays dark: rim and highlight are weak on it.
 fn smoked(mode: [f32; 4], alpha: f32) -> impl Fn(V3, bool) -> Look {
-    move |_, bevel| if bevel { (clear(mode, 0.75), 0.85) } else { (clear(hex(0x140E11), alpha), 0.6) }
+    move |_, bevel| if bevel { (clear(mode, 0.75), 0.85) } else { (clear(hex(0x140E11), alpha), 0.85) }
 }
 
 /// Behind the picture, which covers most of it, and behind the name, which has to stand out.
 const PICTURE_GLASS: f32 = 0.5;
 const NAME_GLASS: f32 = 0.88;
 
-/// The flame's gradient, from its root (0) to its tip (1).
-fn fire(t: f32) -> [f32; 4] {
-    let (a, b, c) = (hex(0xF2421A), hex(0xFF8A1E), hex(0xFFD879));
-    if t < 0.5 { mix(a, b, t * 2.0) } else { mix(b, c, t * 2.0 - 1.0) }
-}
-
 /// The loaded file as a small burning flame, `size` high: a leaning lock and a smaller one beside
-/// it, like Underworld's symbol. Seen best along the frame's z.
-fn spark(m: &mut Parts, f: &Frame, size: f32) {
+/// it, like Underworld's symbol, from the mode colour up to a pale tip. Seen best along the frame's z.
+fn spark(m: &mut Parts, f: &Frame, size: f32, mode: [f32; 4]) {
     // Sideways, up, radius.
     let tall = [[0.0, -0.43, 0.03], [0.0, -0.415, 0.085], [0.0, -0.37, 0.155], [0.0, -0.3, 0.205], [0.0, -0.18, 0.23], [-0.02, 0.0, 0.2], [-0.05, 0.17, 0.12], [0.02, 0.34, 0.06], [0.13, 0.5, 0.006]];
     let small = [[0.12, -0.26, 0.13], [0.23, -0.06, 0.1], [0.23, 0.08, 0.055], [0.3, 0.2, 0.006]];
@@ -209,7 +194,7 @@ fn spark(m: &mut Parts, f: &Frame, size: f32) {
                 [p[0], p[1], p[2], r * size, r * size]
             })
             .collect();
-        m.add(Solid::sweep(&path, f.z, 18, false), |p, _| (fire((p[1] - f.at[1]) / size * 1.1 + 0.42), 0.92));
+        m.add(Solid::sweep(&path, f.z, 18), |p, _| (mix(mode, hex(0xFFF0D0), (p[1] - f.at[1]) / size * 1.1 + 0.02), 0.95));
     }
 }
 
@@ -221,10 +206,12 @@ mod tests {
 
     const MODE: [f32; 4] = [0.9, 0.3, 0.1, 1.0];
 
+    // As the host has them: amber for copy, red for move.
+    const COPY: [f32; 4] = [0.94, 0.38, 0.09, 1.0];
+    const MOVE: [f32; 4] = [0.92, 0.07, 0.05, 1.0];
+
     fn each(check: impl Fn(&str, &Model)) {
-        for (name, build) in all() {
-            check(name, &build(MODE));
-        }
+        check("sort gun", &sort_gun(MODE));
     }
 
     #[test]
@@ -326,7 +313,7 @@ mod tests {
     }
 
     #[test]
-    fn each_design_is_a_hand_tool_in_size_with_the_grip_at_zero() {
+    fn it_is_a_hand_tool_in_size_with_the_grip_at_zero() {
         each(|name, m| {
             let side = |k: usize| {
                 let v = m.vertices.iter().map(|v| v.pos[k]);
@@ -359,6 +346,17 @@ mod tests {
         });
     }
 
+    /// The user sees where the laser starts, over the top edge of the picture's pane.
+    #[test]
+    fn the_pane_does_not_hide_the_start_of_the_laser() {
+        let m = sort_gun(MODE);
+        let (eye, s) = ([0.0, 0.28, 0.40], &m.picture_screen);
+        let (d, normal) = (sub(m.muzzle, eye), cross(s.right, s.up));
+        let t = dot(sub(s.center, eye), normal) / dot(d, normal);
+        let height = dot(sub(add(eye, scale(d, t)), s.center), s.up);
+        assert!(height > s.half[1] + 0.007, "{height}");
+    }
+
     fn blocked(m: &Model, from: V3, to: V3) -> bool {
         let d = sub(to, from);
         m.indices.chunks(3).any(|t| {
@@ -378,12 +376,24 @@ mod tests {
     }
 
     #[test]
-    fn the_mode_colour_shows() {
-        for (name, build) in all() {
-            let shows = |mode: [f32; 4]| {
-                build(mode).vertices.iter().filter(|v| v.color == mode && v.emissive > 0.0).count()
-            };
-            assert!(shows(MODE) > 50 && shows([0.2, 0.8, 0.4, 1.0]) > 50, "{name}");
+    fn copy_never_looks_red_and_move_never_amber() {
+        // Green against red: about 0.4 for the amber, under 0.1 for the red.
+        for v in sort_gun(COPY).vertices {
+            assert!(v.color[1] > 0.35 * v.color[0], "{:?}", v);
         }
+        for v in sort_gun(MOVE).vertices {
+            let [r, g, b, _] = v.color;
+            // What is not reddish has to be nearly colourless.
+            assert!(g < 0.2 * r || b > 0.55 * g, "{:?}", v);
+        }
+    }
+
+    #[test]
+    fn the_mode_colour_shows_in_the_front_half_too() {
+        let m = sort_gun(MODE);
+        let shows = |front: bool| {
+            m.vertices.iter().filter(|v| (v.pos[2] < -0.11) == front && v.color == MODE && v.emissive > 0.0).count()
+        };
+        assert!(shows(true) > 50 && shows(false) > 50);
     }
 }

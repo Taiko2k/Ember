@@ -1,8 +1,8 @@
-//! Draws the designs to PNG files, with exactly the shading that the crate's docs describe:
+//! Draws the Sort Gun to a PNG file, with exactly the shading that the crate's docs describe:
 //! `cargo run -p underworld-models --example preview -- <folder>`
 
 use ab_glyph::{Font, FontRef, ScaleFont};
-use underworld_models::{Model, Screen, all};
+use underworld_models::{Model, Screen, sort_gun};
 
 type V3 = [f32; 3];
 const SAMPLES: usize = 3;
@@ -394,37 +394,23 @@ fn main() {
     let own = Camera::new([-0.03, 0.30, 0.42], [0.0, 0.075, -0.05], 0.33);
     const W: usize = 600;
     const H: usize = 680;
-    let mode = |c: V3| [c[0], c[1], c[2], 1.0];
+    let views = [("three-quarter front", &front, false), ("side", &side, true), ("your own view", &own, true)];
 
-    let mut overview = Sheet::new(W * 3, H * 2 + 90);
-    for (i, (name, build)) in all().into_iter().enumerate() {
-        let letter = ["A", "B", "C"][i];
-        let model = build(mode(AMBER));
+    let mut sheet = Sheet::new(W * 3, H * 2 + 90);
+    sheet.write(&font, "Sort gun", 44.0, [30, 20], ink);
+    for (row, (mode, color)) in [("copy", AMBER), ("move", RED)].into_iter().enumerate() {
+        let model = sort_gun([color[0], color[1], color[2], 1.0]);
         let glass = (model.indices.len() - model.solid_indices) / 3;
-        println!("{letter} {name}: {} triangles, {glass} of them glass", model.indices.len() / 3);
-        let view = |cam: &Camera, model: &Model, hand: bool| {
-            let mut c = Canvas::new(W, H);
-            draw(&mut c, cam, model, &font, hand);
-            c
-        };
-        let mut sheet = Sheet::new(W * 3, H + 90);
-        sheet.write(&font, &format!("{letter}  {name}"), 44.0, [30, 20], ink);
-        let views = [("three-quarter front", &front, false), ("side", &side, true), ("your own view", &own, true)];
+        println!("{mode}: {} triangles, {glass} of them glass", model.indices.len() / 3);
         for (k, (label, cam, hand)) in views.into_iter().enumerate() {
-            let canvas = view(cam, &model, hand);
+            let mut canvas = Canvas::new(W, H);
+            draw(&mut canvas, cam, &model, &font, hand);
             let glass: Vec<f32> = canvas.layers.iter().filter(|&&n| n > 0).map(|&n| n as f32).collect();
             let most = glass.iter().copied().fold(0.0, f32::max);
             println!("  {label}: {:.1} layers of glass on average, {most} at most", glass.iter().sum::<f32>() / glass.len() as f32);
-            canvas.copy_to(&mut sheet, [W * k, 90]);
-            sheet.write(&font, label, 24.0, [W * k + 30, H + 48], dim);
+            canvas.copy_to(&mut sheet, [W * k, 90 + H * row]);
+            sheet.write(&font, &format!("{label}, {mode}"), 24.0, [W * k + 30, 90 + H * (row + 1) - 42], dim);
         }
-        sheet.save(&folder.join(format!("design-{}.png", letter.to_lowercase())));
-
-        view(&front, &model, false).copy_to(&mut overview, [W * i, 90]);
-        view(&own, &build(mode(RED)), true).copy_to(&mut overview, [W * i, 90 + H]);
-        overview.write(&font, &format!("{letter}  {name}"), 44.0, [W * i + 30, 20], ink);
     }
-    overview.write(&font, "copy (amber)", 24.0, [30, 90 + H - 42], dim);
-    overview.write(&font, "your own view, move (red)", 24.0, [30, 90 + 2 * H - 42], dim);
-    overview.save(&folder.join("overview.png"));
+    sheet.save(&folder.join("final.png"));
 }

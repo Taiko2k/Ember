@@ -61,7 +61,7 @@ pub struct Solid {
 
 impl Solid {
     /// Joins rings of equally many points; a ring of one point is a pole. Open ends are closed.
-    fn loft(rings: &[Vec<V3>], around: bool) -> Self {
+    fn loft(rings: &[Vec<V3>]) -> Self {
         let mut s = Solid { points: Vec::new(), triangles: Vec::new(), bevels: Vec::new() };
         let starts: Vec<u32> = rings
             .iter()
@@ -70,9 +70,8 @@ impl Solid {
                 (s.points.len() - r.len()) as u32
             })
             .collect();
-        let pairs = if around { rings.len() } else { rings.len() - 1 };
-        for i in 0..pairs {
-            let j = (i + 1) % rings.len();
+        for i in 0..rings.len() - 1 {
+            let j = i + 1;
             let (a, b, na, nb) = (starts[i], starts[j], rings[i].len(), rings[j].len());
             let n = na.max(nb) as u32;
             for k in 0..n {
@@ -85,18 +84,16 @@ impl Solid {
                 }
             }
         }
-        if !around {
-            for (i, flip) in [(0, true), (rings.len() - 1, false)] {
-                let ring = &rings[i];
-                if ring.len() > 1 {
-                    let middle = scale(ring.iter().fold([0.0; 3], |m, p| add(m, *p)), 1.0 / ring.len() as f32);
-                    let c = s.points.len() as u32;
-                    s.points.push(middle);
-                    let n = ring.len() as u32;
-                    for k in 0..n {
-                        let (a, b) = (starts[i] + k, starts[i] + (k + 1) % n);
-                        s.triangles.push(if flip { [c, b, a] } else { [c, a, b] });
-                    }
+        for (i, flip) in [(0, true), (rings.len() - 1, false)] {
+            let ring = &rings[i];
+            if ring.len() > 1 {
+                let middle = scale(ring.iter().fold([0.0; 3], |m, p| add(m, *p)), 1.0 / ring.len() as f32);
+                let c = s.points.len() as u32;
+                s.points.push(middle);
+                let n = ring.len() as u32;
+                for k in 0..n {
+                    let (a, b) = (starts[i] + k, starts[i] + (k + 1) % n);
+                    s.triangles.push(if flip { [c, b, a] } else { [c, a, b] });
                 }
             }
         }
@@ -133,7 +130,7 @@ impl Solid {
                     .collect()
             })
             .collect();
-        Self::loft(&rings, false)
+        Self::loft(&rings)
     }
 
     pub fn ball(radius: V3, sides: usize) -> Self {
@@ -149,35 +146,15 @@ impl Solid {
         s
     }
 
-    /// A ring of round section lying in the local xy plane.
-    pub fn ring(radius: f32, thick: f32, steps: usize, sides: usize) -> Self {
-        let path: Vec<[f32; 5]> = (0..steps)
-            .map(|i| {
-                let (s, c) = (i as f32 / steps as f32 * std::f32::consts::TAU).sin_cos();
-                [radius * c, radius * s, 0.0, thick, thick]
-            })
-            .collect();
-        Self::sweep(&path, [0.0, 0.0, 1.0], sides, true)
-    }
-
     /// A tube along a path of (x, y, z, half width, half height). `up` must never run along the
     /// path; the height is measured nearest to it. Open ends are rounded off.
-    pub fn sweep(path: &[[f32; 5]], up: V3, sides: usize, around: bool) -> Self {
-        Self::sweep_turning(path, &|_| up, sides, around)
-    }
-
-    /// As `sweep`, with an `up` of its own for each point of the path.
-    pub fn sweep_turning(path: &[[f32; 5]], up: &dyn Fn(usize) -> V3, sides: usize, around: bool) -> Self {
+    pub fn sweep(path: &[[f32; 5]], up: V3, sides: usize) -> Self {
         let n = path.len();
         let at = |i: usize| [path[i][0], path[i][1], path[i][2]];
         let section = |i: usize, shrink: f32, along: f32| -> Vec<V3> {
-            let (a, b) = if around {
-                ((i + n - 1) % n, (i + 1) % n)
-            } else {
-                (i.saturating_sub(1), (i + 1).min(n - 1))
-            };
+            let (a, b) = (i.saturating_sub(1), (i + 1).min(n - 1));
             let t = unit(sub(at(b), at(a)));
-            let side = unit(cross(t, up(i)));
+            let side = unit(cross(t, up));
             let top = cross(side, t);
             let middle = add(at(i), scale(t, along));
             if shrink <= 0.0 {
@@ -190,10 +167,6 @@ impl Solid {
                 })
                 .collect()
         };
-        if around {
-            let rings: Vec<_> = (0..n).map(|i| section(i, 1.0, 0.0)).collect();
-            return Self::loft(&rings, true);
-        }
         let end = |i: usize, sign: f32| -> Vec<Vec<V3>> {
             let reach = path[i][3].min(path[i][4]);
             (1..=5)
@@ -207,7 +180,7 @@ impl Solid {
         rings.reverse();
         rings.extend((0..n).map(|i| section(i, 1.0, 0.0)));
         rings.extend(end(n - 1, 1.0));
-        Self::loft(&rings, false)
+        Self::loft(&rings)
     }
 
     /// A plate with round corners and rounded edges, its middle at zero, facing local z.
@@ -230,7 +203,7 @@ impl Solid {
         if depth - 2.0 * bevel < 1e-4 {
             rings.remove(5);
         }
-        let mut s = Self::loft(&rings, false);
+        let mut s = Self::loft(&rings);
         s.bevels = s
             .triangles
             .iter()
@@ -330,18 +303,6 @@ impl Solid {
             faces.iter_mut().for_each(|f| f.reverse());
         }
         Self::cut(&points, &faces, bevel)
-    }
-
-    /// A pane of cut glass with this outline, its middle at zero, facing local z. Its narrow
-    /// sides count as bevels.
-    pub fn pane(outline: &[[f32; 2]], depth: f32, bevel: f32) -> Self {
-        let at = |z: f32| outline.iter().map(|p| [p[0], p[1], z]).collect();
-        let mut s = Self::crystal(&[at(-depth * 0.5), at(depth * 0.5)], bevel);
-        for (t, bevel) in s.triangles.iter().zip(&mut s.bevels) {
-            let z = t.map(|i| s.points[i as usize][2]);
-            *bevel = (z[0] - z[1]).abs() + (z[1] - z[2]).abs() > 1e-4;
-        }
-        s
     }
 
     pub fn placed(mut self, f: &Frame) -> Self {
