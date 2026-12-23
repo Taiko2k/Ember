@@ -90,7 +90,7 @@ impl Item {
     }
 
     /// From its sheet to a point.
-    fn to_point(&self, pos: Vec3, p: Vec3) -> f32 {
+    fn gap_to(&self, pos: Vec3, p: Vec3) -> f32 {
         ((self.rot.inverse() * (p - self.center(pos))).abs() - self.half).max(Vec3::ZERO).length()
     }
 }
@@ -284,7 +284,7 @@ fn close(x: &Item, a: Vec3, y: &Item, b: Vec3, p: &Pair) -> bool {
     }
     let axes = [x.rot * Vec3::X, x.rot * Vec3::Y, x.rot * Vec3::Z, y.rot * Vec3::X, y.rot * Vec3::Y, y.rot * Vec3::Z];
     let gap = axes.into_iter().map(|n| d.dot(n).abs() - x.reach(n) - y.reach(n)).fold(f32::MIN, f32::max);
-    gap < least || x.to_point(a, b) - y.inner < least || y.to_point(b, a) - x.inner < least
+    gap < least || x.gap_to(a, b) - y.inner < least || y.gap_to(b, a) - x.inner < least
 }
 
 /// The nearest place that the user reaches comfortably, or as well as where it was.
