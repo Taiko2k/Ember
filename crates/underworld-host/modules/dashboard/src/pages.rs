@@ -219,7 +219,6 @@ impl Pages {
 
     pub fn set_over_game(&mut self, over: bool) {
         self.over_game = over;
-        self.files.set_over_game(over);
         self.rebuild = true;
     }
 

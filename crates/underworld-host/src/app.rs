@@ -1429,6 +1429,9 @@ fn run_inner(
                 (raw[h], mhit[h], orb_hit[h], bhit[h], control_hit[h]) = (None, None, None, None, None);
                 on_file = true;
             }
+            if visible && files_page.is_some_and(|p| mhit[h].is_some_and(|m| m.0 == (p.0, crate::panels::module_panels::DRAWER))) {
+                files.on_drawer();
+            }
             if visible && focused && let Some((k, xy, p, _)) = mhit[h].filter(|m| Some(m.0) == files_page) {
                 files.on_page(h, retained.object_at(k.0, k.1, xy.0, xy.1).map(|o| o.object.id.as_str()), xy, p);
             }

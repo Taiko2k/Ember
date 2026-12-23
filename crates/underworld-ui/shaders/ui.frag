@@ -202,6 +202,10 @@ void main() {
         float clipDist;
         float width = aaRRect(p, inst.d[c], inst.d[c + 1u], clipDist);
         clipCoverage = min(clipCoverage, cov(clipDist, width));
+        // Towards the upper and the lower edge of a fading clip.
+        vec2 soft = inst.d[c + 2u].yz;
+        if (soft.x > 0.0) clipCoverage *= smoothstep(0.0, soft.x, p.y - inst.d[c].y);
+        if (soft.y > 0.0) clipCoverage *= smoothstep(0.0, soft.y, inst.d[c].y + inst.d[c].w - p.y);
         if (clipCoverage <= 0.0) { outColor = vec4(0.0); return; }
         clipId = uint(inst.d[c + 2u].x);
     }

@@ -47,6 +47,8 @@ pub struct Visual {
     pub hover: Option<Fill>,
     pub press: Option<Fill>,
     pub clip: bool,
+    /// Children fade out over so much at the top and the bottom, px (with `clip`).
+    pub fade: [f32; 2],
     pub interactive: bool,
     /// How far the node rises while hovered, px (it moves with the hover fade).
     pub lift: f32,
@@ -285,6 +287,16 @@ struct SliderLook {
     tick: Option<(f32, f32, f32, Rgba)>,
 }
 
+/// Between plates and clips, all halos go below all letters: else that of a line darkens the line
+/// above it.
+fn halos_first(prims: &mut [Primitive]) {
+    let halo = |p: &Primitive| matches!(p, Primitive::TextHalo { .. } | Primitive::ImageHalo { .. });
+    let flat = |p: &Primitive| halo(p) || matches!(p, Primitive::Text(_) | Primitive::Image(_));
+    for run in prims.chunk_by_mut(|a, b| flat(a) && flat(b)) {
+        run.sort_by_key(|p| !halo(p));
+    }
+}
+
 // Map two linear segments meeting at the given pivot. Swap the pivots to invert it.
 fn remap_slider_fraction(t: f32, from: f32, to: f32) -> f32 {
     if t <= from {
@@ -365,6 +377,7 @@ pub struct Ui {
     pressed: Option<Id>,
     drag: Option<Id>,
     animate: bool,
+    halo: Option<(Rgba, f32)>,
     /// Number of layout passes run (for tests / profiling).
     pub layout_passes: u32,
     /// Number of display lists generated (for tests / profiling).
@@ -391,6 +404,7 @@ impl Ui {
             pressed: None,
             drag: None,
             animate: false,
+            halo: None,
             layout_passes: 0,
             paint_passes: 0,
         };
@@ -580,6 +594,22 @@ impl Ui {
     /// Moves an absolutely positioned node (see [`Div::abs`]) without building it again.
     pub fn set_top(&mut self, id: Id, top: f32) {
         self.set_style(id, |s| s.inset.top = lpa(top));
+    }
+
+    /// How far what is in a clipping node fades out towards its top and bottom edge, px.
+    pub fn set_fade(&mut self, id: Id, fade: [f32; 2]) {
+        let n = self.node_mut(id);
+        if n.vis.fade != fade {
+            n.vis.fade = fade;
+            self.paint_dirty = true;
+        }
+    }
+
+    /// Letters and symbolic icons get a soft shadow of their own shape, for a panel without a
+    /// plate: its colour and blur, px.
+    pub fn set_halo(&mut self, halo: Option<(Rgba, f32)>) {
+        self.paint_dirty |= self.halo != halo;
+        self.halo = halo;
     }
 
     pub fn set_fill(&mut self, id: Id, fill: Option<Fill>) {
@@ -1051,6 +1081,9 @@ impl Ui {
         let mut dl = DisplayList::new(self.panel, self.theme.scale);
         dl.text_gamma = self.theme.text_gamma;
         self.paint(self.root, &mut dl.prims);
+        if self.halo.is_some() {
+            halos_first(&mut dl.prims);
+        }
         if dl.prims.iter().any(|p| matches!(p, Primitive::Text(_))) {
             dl.font_table_hash = Some(self.fonts.table_info().hash);
         }
@@ -1125,11 +1158,11 @@ impl Ui {
                     if *wrap { Some(rect.w) } else { None },
                 );
                 let y = rect.y + ((rect.h - s[1]) * 0.5).max(0.0);
-                out.extend(
-                    l.glyph_runs(&self.fonts, rect.x, y, rect.w, *align, style)
-                        .into_iter()
-                        .map(Primitive::Text),
-                );
+                let runs = l.glyph_runs(&self.fonts, rect.x, y, rect.w, *align, style);
+                if let Some((color, blur)) = self.halo {
+                    out.extend(runs.iter().map(|run| Primitive::TextHalo { run: GlyphRun { color, ..run.clone() }, blur }));
+                }
+                out.extend(runs.into_iter().map(Primitive::Text));
             }
             Kind::Graph {
                 values,
@@ -1144,11 +1177,16 @@ impl Ui {
                     s,
                     s,
                 );
-                out.push(Primitive::Image(Image {
+                let image = Image {
                     id: icon.clone(),
                     rect: r,
                     tint: *tint,
-                }));
+                };
+                if let (Some((color, blur)), Some(tint)) = (self.halo, *tint) {
+                    let tint = Some(color.with_alpha(tint.a()));
+                    out.push(Primitive::ImageHalo { image: Image { tint, ..image.clone() }, blur });
+                }
+                out.push(Primitive::Image(image));
             }
             Kind::Switch { on, look } => {
                 let h = rect.h;
@@ -1263,9 +1301,10 @@ impl Ui {
         self.node_mut(id).kind = kind;
         let clip = vis.clip;
         if clip {
-            out.push(Primitive::PushClip {
-                rect,
-                radii: vis.radii,
+            out.push(if vis.fade == [0.0; 2] {
+                Primitive::PushClip { rect, radii: vis.radii }
+            } else {
+                Primitive::PushFade { rect, top: vis.fade[0], bottom: vis.fade[1] }
             });
         }
         for c in self.node(id).children.clone() {

@@ -22,7 +22,7 @@
 
 use serde::{Deserialize, Serialize};
 
-pub const DISPLAY_LIST_VERSION: u32 = 3;
+pub const DISPLAY_LIST_VERSION: u32 = 4;
 pub const MAX_GRADIENT_STOPS: usize = 4;
 pub const MAX_CLIP_DEPTH: usize = 32;
 
@@ -284,6 +284,13 @@ pub enum Primitive {
     Line { from: [f32; 2], to: [f32; 2], width: f32, color: Rgba },
     /// An invisible hit area. A panel with any hit areas passes input through other pixels.
     InputRegion(Rect),
+    /// A soft shadow in the shape of the letters, in the run's colour. `blur` is about its sigma, px.
+    TextHalo { run: GlyphRun, blur: f32 },
+    /// The same for a symbolic icon, in its tint. One with its own colours has none.
+    ImageHalo { image: Image, blur: f32 },
+    /// A clip like `PushClip`, but what is in it fades out over so many px above the lower and
+    /// below the upper edge (0 = cut off there).
+    PushFade { rect: Rect, top: f32, bottom: f32 },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
