@@ -47,6 +47,10 @@ const MAX_PANEL_EXTENT: u32 = 4096;
 const PAGES: [PanelId; 4] = [PanelId(6), PanelId(20), PanelId(21), crate::files::browser::PANEL];
 /// The large preview of a file.
 const PREVIEW: PanelId = crate::files::browser::PREVIEW;
+/// The drawer of gizmos beside the system icons. The large preview stands in front of it, partly
+/// without a plate: meanwhile the drawer is this faint.
+pub const DRAWER: PanelId = PanelId(32);
+const COVERED: f32 = 0.15;
 /// The dashboard's media bars: they come and go with their players.
 pub(super) const MEDIA: [PanelId; 3] = [PanelId(8), PanelId(9), PanelId(10)];
 const FADE_IN: Duration = Duration::from_millis(160);
@@ -153,6 +157,8 @@ pub struct ModulePanels {
     /// File objects are drawn into the lasers layer ([`Self::objects`]) instead of being layers of
     /// their own: there can be many, and each layer costs the runtime time in every frame.
     pub files_in_scene: bool,
+    /// How far the drawer has stepped back behind the preview (0 to 1), and when that was so.
+    covered: (f32, Option<Instant>),
     /// The moving pictures on them.
     pub films: super::film::Films,
     format: vk::Format,
@@ -222,6 +228,7 @@ impl ModulePanels {
             file_opacity: Default::default(),
             map: BTreeMap::new(),
             files_in_scene: false,
+            covered: (0.0, None),
             films: Default::default(),
             format,
             drawing: Vec::new(),
@@ -248,6 +255,15 @@ impl ModulePanels {
 
     fn fades(&self, key: Key) -> bool {
         key.0 == super::notice::HOST_MODULE || (PAGES.contains(&key.1) || key.1 == PREVIEW || MEDIA.contains(&key.1)) && self.dashboard_curve.is_some_and(|(module, _)| key.0 == module)
+    }
+
+    /// The drawer steps back while there is a preview, and comes forward again after it. It does so
+    /// too when it isn't there, so that one that is opened then never shows through the preview.
+    fn cover_drawer(&mut self, retained: &Retained, now: Instant) {
+        let covers = self.dashboard_curve.is_some_and(|(module, _)| retained.panels.contains_key(&(module, PREVIEW)));
+        let dt = self.covered.1.map_or(0.0, |t| now.saturating_duration_since(t).as_secs_f32());
+        let step = if covers { dt / FADE_IN.as_secs_f32() } else { -dt / FADE_OUT.as_secs_f32() };
+        self.covered = ((self.covered.0 + step).clamp(0.0, 1.0), Some(now));
     }
 
     /// Redraws the panels that were removed a moment ago, fainter each time, and drops them after.
@@ -299,6 +315,7 @@ impl ModulePanels {
     ) -> Result<()> {
         let head = frames.head.map(|h| h.0);
         self.fade_out(vkc, retained, head, ui, over_game, draw, now)?;
+        self.cover_drawer(retained, now);
         for (k, p) in &retained.panels {
             let dl = &p.desc.display;
             let dashboard = self.dashboard_curve.filter(|(module, _)| k.0 == *module);
@@ -322,6 +339,8 @@ impl ModulePanels {
             // At least a trace on the first frame: it is submitted as soon as it exists.
             let opacity = if fades {
                 fade_in(now.duration_since(born) + Duration::from_millis(8))
+            } else if k.1 == DRAWER && dashboard.is_some() {
+                1.0 - (1.0 - COVERED) * self.covered.0
             } else if k.0 == crate::files::MODULE {
                 self.file_opacity.get(&k.1).copied().unwrap_or(1.0)
             } else {
@@ -534,8 +553,11 @@ impl ModulePanels {
                 }
                 continue;
             }
-            if let Some(film) = self.films.layer(*key, super::film::FAMILY, true) {
-                out.extend([s.layer(super::film::FAMILY, false), film]);
+            // The middle of the preview may be farther away than that of the drawer, but it is in
+            // front of it: they are ordered as one, first the drawer, then the preview and its film.
+            if matches!(key.1, DRAWER | PREVIEW) && self.dashboard_curve.is_some_and(|(module, _)| key.0 == module) {
+                out.push(s.layer(super::film::FAMILY, key.1 == PREVIEW));
+                out.extend(self.films.layer(*key, super::film::FAMILY, true));
                 continue;
             }
             out.push(s.layer(family, family != 0));

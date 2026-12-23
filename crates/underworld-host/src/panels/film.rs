@@ -21,7 +21,7 @@ const FORMAT: vk::Format = vk::Format::R8G8B8A8_SRGB;
 
 type Key = (ModuleId, PanelId);
 
-/// Panels with a film on them are families of their own, with an even number that no file object has.
+/// The large preview with its film, and what it stands in front of, are a family of their own, with an even number that no file object has.
 pub const FAMILY: u64 = u64::MAX - 1;
 
 /// A picture and where it is.

@@ -158,6 +158,49 @@ struct Slot {
     top: f32,
 }
 
+/// What a halo belongs to, with the bits of its size and blur in output px.
+#[derive(PartialEq, Eq, Hash)]
+enum HaloKey {
+    Glyph(u32, u16, u16, u32, u32),
+    Icon(String, u32, u32),
+}
+
+/// Blur of a halo in the atlas, px: it is kept that small, as nothing in it is sharp.
+const HALO_SIGMA: f32 = 1.5;
+/// Thin strokes lose most of their strength in the blur. This gives it back.
+const HALO_GAIN: f32 = 5.0;
+
+/// Blurs a coverage mask, with room for it on all sides: the new mask, its size and that room.
+fn halo_mask(mask: &[u8], w: u32, h: u32, sigma: f32) -> (Vec<u8>, u32, u32, u32) {
+    let pad = (sigma * 3.0).ceil() as usize;
+    let (w, h) = (w as usize, h as usize);
+    let (bw, bh) = (w + 2 * pad, h + 2 * pad);
+    let mut kernel: Vec<f32> = (0..=2 * pad).map(|i| (-0.5 * ((i as f32 - pad as f32) / sigma).powi(2)).exp()).collect();
+    let sum: f32 = kernel.iter().sum();
+    kernel.iter_mut().for_each(|k| *k /= sum);
+    // Across first, then down.
+    let mut across = vec![0.0f32; bw * h];
+    for y in 0..h {
+        for x in 0..w {
+            let v = mask[y * w + x] as f32 / 255.0;
+            for (k, weight) in kernel.iter().enumerate() {
+                across[y * bw + x + k] += v * weight;
+            }
+        }
+    }
+    let mut out = vec![0.0f32; bw * bh];
+    for y in 0..h {
+        for x in 0..bw {
+            let v = across[y * bw + x];
+            for (k, weight) in kernel.iter().enumerate() {
+                out[(y + k) * bw + x] += v * weight;
+            }
+        }
+    }
+    let out = out.into_iter().map(|a| ((1.0 - (-HALO_GAIN * a).exp()) * 255.0).round() as u8).collect();
+    (out, bw as u32, bh as u32, pad as u32)
+}
+
 struct Upload {
     x: u32,
     y: u32,
@@ -188,6 +231,8 @@ pub struct Renderer {
     atlas: Atlas,
     glyphs: HashMap<(u32, u16, u32, u16, u8), Option<Slot>>,
     icons: HashMap<(String, u32), Option<Slot>>,
+    /// Blurred letters and icons, with how much smaller they are than the output.
+    halos: HashMap<HaloKey, Option<(Slot, f32)>>,
     uploads: Vec<Upload>,
     /// Uploaded radiance maps; slot 0 is the neutral map. Freed slots are `None` and reused.
     envs: Vec<EnvSlot>,
@@ -360,6 +405,7 @@ impl Renderer {
                 atlas: Atlas::new(ATLAS_SIZE),
                 glyphs: HashMap::new(),
                 icons: HashMap::new(),
+                halos: HashMap::new(),
                 uploads: vec![],
                 envs: vec![],
                 font_hash: font_table_hash(fonts.iter().map(|b| b.as_slice())),
@@ -740,6 +786,7 @@ impl Renderer {
         self.atlas.clear();
         self.glyphs.clear();
         self.icons.clear();
+        self.halos.clear();
         self.uploads.clear();
         self.atlas_overflow = false;
         Ok(())
@@ -1078,6 +1125,56 @@ impl Renderer {
             });
         self.icons.insert(key, slot);
         slot
+    }
+
+    /// The mask of a glyph, with its place from the pen: left, and up from the baseline.
+    fn glyph_mask(&mut self, font: u32, glyph: u16, px: f32, weight: u16) -> Option<(Vec<u8>, u32, u32, f32, f32)> {
+        let data = self.fonts.get(font as usize)?.clone();
+        let fref = swash::FontRef::from_index(&data, 0)?;
+        let mut scaler = self.scale_ctx.builder(fref).size(px).hint(false).variations(&[("wght", weight as f32)]).build();
+        let img = swash::scale::Render::new(&[swash::scale::Source::Outline]).format(swash::zeno::Format::Alpha).render(&mut scaler, glyph)?;
+        let p = img.placement;
+        (p.width > 0 && p.height > 0).then_some((img.data, p.width, p.height, p.left as f32, p.top as f32))
+    }
+
+    /// A blurred letter or icon in the atlas, and its size there for each output px.
+    fn halo_slot(&mut self, key: HaloKey) -> Option<(Slot, f32)> {
+        if let Some(s) = self.halos.get(&key) {
+            return *s;
+        }
+        let (HaloKey::Glyph(.., px, blur) | HaloKey::Icon(_, px, blur)) = &key;
+        let (px, blur) = (f32::from_bits(*px), f32::from_bits(*blur));
+        let small = (HALO_SIGMA / blur).min(1.0);
+        let mask = match &key {
+            HaloKey::Glyph(font, glyph, weight, ..) => self.glyph_mask(*font, *glyph, px * small, *weight),
+            HaloKey::Icon(id, ..) => {
+                let data = self.source.load(id).or_else(|| icons::builtin(id).map(|s| ImageData::Svg(s.into_bytes())));
+                data.and_then(|d| icons::rasterize(d, (px * small).round().max(1.0) as u32))
+                    .filter(|(.., rgba)| icons::is_monochrome(rgba))
+                    .map(|(w, h, rgba)| (rgba.chunks_exact(4).map(|p| p[3]).collect(), w, h, 0.0, 0.0))
+            }
+        };
+        let slot = mask.and_then(|(mask, w, h, left, top)| {
+            let (mask, w, h, pad) = halo_mask(&mask, w, h, blur * small);
+            let rgba = mask.into_iter().flat_map(|a| [0, 0, 0, a]).collect();
+            let s = self.place(w, h, rgba)?;
+            Some((Slot { left: left - pad as f32, top: top + pad as f32, ..s }, small))
+        });
+        self.halos.insert(key, slot);
+        slot
+    }
+
+    /// A blurred shape whose own origin is at this place, output px.
+    fn halo_inst((slot, small): (Slot, f32), at: [f32; 2], color: Rgba, clip_id: usize) -> Inst {
+        let [x, y, w, h] = [at[0] + slot.left / small, at[1] - slot.top / small, slot.w / small, slot.h / small];
+        let mut i = Inst::new(3.0);
+        i.0[0..4].copy_from_slice(&[x, y, x + w, y + h]);
+        i.set_box([x, y, w, h], [0.0; 4]);
+        i.set_clip(clip_id);
+        i.0[3 * 4 + 1] = 1.0;
+        i.set4(8, lin(color));
+        i.set4(13, slot.uv);
+        i
     }
 
     // ---- rendering ----------------------------------------------------------------------
@@ -1422,7 +1519,12 @@ impl Renderer {
             let (bounds, clip_id) = *stack.last().unwrap();
             let clip = [bounds.x, bounds.y, bounds.right(), bounds.bottom()];
             match p {
-                Primitive::PushClip { rect, radii } => {
+                Primitive::PushClip { .. } | Primitive::PushFade { .. } => {
+                    let (rect, radii, soft) = match p {
+                        Primitive::PushClip { rect, radii } => (rect, *radii, [0.0; 2]),
+                        Primitive::PushFade { rect, top, bottom } => (rect, Default::default(), [*top, *bottom]),
+                        _ => unreachable!(),
+                    };
                     if stack.len() > MAX_CLIP_DEPTH || clips.len() == MAX_CLIPS {
                         return Err("display list clip limit exceeded".into());
                     }
@@ -1430,7 +1532,7 @@ impl Renderer {
                     clips.push([
                         [r.x, r.y, r.w, r.h],
                         radii.0.map(|r| r * s),
-                        [clip_id as f32, 0.0, 0.0, 0.0],
+                        [clip_id as f32, soft[0].max(0.0) * s, soft[1].max(0.0) * s, 0.0],
                     ]);
                     stack.push((bounds.intersect(&r), clips.len()));
                 }
@@ -1583,6 +1685,30 @@ impl Renderer {
                         i.set4(8, col);
                         i.set4(13, slot.uv);
                         out.push(i);
+                    }
+                }
+                Primitive::TextHalo { run, blur } => {
+                    let (px, blur) = (run.size * s, blur * s);
+                    if !px.is_finite() || px <= 0.0 || px > 512.0 || !blur.is_finite() || !(0.1..=64.0).contains(&blur) {
+                        return Err("invalid text halo".into());
+                    }
+                    for g in &run.glyphs {
+                        if out.len() >= MAX_INSTANCES {
+                            return Err("display list instance limit exceeded".into());
+                        }
+                        let key = HaloKey::Glyph(run.font.0, g.id, run.weight, px.to_bits(), blur.to_bits());
+                        if let Some(slot) = self.halo_slot(key) {
+                            let at = [(run.origin[0] + g.x) * s, (run.origin[1] + g.y) * s];
+                            out.push(Self::halo_inst(slot, at, run.color, clip_id));
+                        }
+                    }
+                }
+                Primitive::ImageHalo { image, blur } => {
+                    let (px, blur) = ((image.rect.w.min(image.rect.h) * s).round(), blur * s);
+                    let Some(color) = image.tint.filter(|t| px >= 1.0 && t.a() > 0.0 && (0.1..=64.0).contains(&blur)) else { continue };
+                    if let Some(slot) = self.halo_slot(HaloKey::Icon(image.id.clone(), px.to_bits(), blur.to_bits())) {
+                        let at = [(image.rect.x + image.rect.w * 0.5) * s - px * 0.5, (image.rect.y + image.rect.h * 0.5) * s - px * 0.5];
+                        out.push(Self::halo_inst(slot, at, color, clip_id));
                     }
                 }
                 Primitive::Image(img) => {

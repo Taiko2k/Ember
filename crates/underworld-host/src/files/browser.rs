@@ -334,6 +334,8 @@ pub(super) struct Browser {
     large_loader: Loader,
     revealed: f64,
     spots: [Option<Spot>; 2],
+    /// A laser is on the drawer of gizmos.
+    on_drawer: bool,
     press: Option<Press>,
     /// What a drop would go to, and files that are out in a hand, as the page shows them.
     aimed: Option<(On, Action)>,
@@ -379,6 +381,7 @@ impl Browser {
             large_loader: Loader::spawn(),
             revealed: 0.0,
             spots: [None; 2],
+            on_drawer: false,
             press: None,
             aimed: None,
             out: Vec::new(),
@@ -575,7 +578,9 @@ impl Browser {
         // What is dragged stays, whatever it is dragged over.
         let hovered = self.dragged.clone().or_else(|| self.spots.iter().find_map(on));
         self.wanted[PreviewOwner::Browser as usize] = hovered;
-        let want = self.wanted.iter().flatten().next().cloned();
+        // Nobody's preview is in front of a drawer that is being used.
+        let free = !self.on_drawer || self.dragged.is_some();
+        let want = self.wanted.iter().flatten().next().filter(|_| free).cloned();
         self.film.step(want.as_deref().filter(|f| preview::at_first(&[f.to_path_buf()], None).kind == Kind::Video), now, stores);
         match want {
             Some(file) => {
@@ -753,6 +758,12 @@ impl Files {
     pub fn show_page(&mut self, open: bool) {
         self.browser.set_open(open, self.now);
         self.browser.spots = [None; 2];
+        self.browser.on_drawer = false;
+    }
+
+    /// A laser is on the drawer of gizmos, which the large preview would cover.
+    pub fn on_drawer(&mut self) {
+        self.browser.on_drawer = true;
     }
 
     /// A hand's laser is on the page here; `object`: the id of what it is on there.

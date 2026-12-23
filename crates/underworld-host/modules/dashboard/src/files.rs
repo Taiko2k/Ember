@@ -8,7 +8,7 @@
 use serde::Deserialize;
 use serde_json::json;
 use underworld_proto::{Button, Command, CommandId, CommandKind, Hand, ObjectKind, ObjectRef, Output, PanelDesc, PanelId, PanelUpdate, Placement, PointerKind, Pose, SoundCue};
-use underworld_proto::display::{DisplayList, Fill, GlyphRun, Primitive, Rgba, Shadow};
+use underworld_proto::display::{Fill, Rgba, Shadow};
 use underworld_proto::object::ObjectUpdate;
 use underworld_ui::{AlignItemsReexport as Align, Div, Fonts, Id, PanelSize, TextStyle, Theme, Ui, shorten};
 
@@ -20,20 +20,30 @@ pub const SIGNAL: &str = "Files";
 pub const PREVIEW_SIGNAL: &str = "Preview";
 
 const MM: f32 = 0.001;
-/// Shortcuts column, the bar with the way to the folder, and the line below the files, px.
-const SIDE_W: f32 = 210.0;
+/// Neither the page nor the preview has a plate: this shadow in the shape of letters and symbols, its
+/// colour and blur in px, keeps them legible over a bright sky or window.
+const HALO: (Rgba, f32) = (Rgba([0, 0, 0, 225]), 3.6);
+/// What is closest to the edge of the page has room for its shadow, px.
+const EDGE: f32 = 10.0;
+/// A shortcut, the bar with the way to the folder, and the line below the files, px.
+const PLACE: f32 = 54.0;
+const PLACE_ICON: f32 = 30.0;
+const PLACE_GAP: f32 = 6.0;
+/// Beside the shortcut of the folder that is shown, as in the system rail.
+const MARKER: [f32; 2] = [4.0, 20.0];
 const BAR_H: f32 = 48.0;
 const FOOT_H: f32 = 26.0;
-const PLACE_H: f32 = 50.0;
 const PILL_CHARS: usize = 20;
 /// So wide is a character of a pill, at most, and its padding; pills that don't fit are left out.
 const PILL_CHAR_W: f32 = 10.0;
 const PILL_PAD: f32 = 16.0;
 
 /// A file: the cell is never narrower than this, px.
-const CELL_W: f32 = 158.0;
-const CELL_H: f32 = 184.0;
-const CELL_GAP: f32 = 8.0;
+const CELL_W: f32 = 148.0;
+const CELL_H: f32 = 174.0;
+const CELL_GAP: f32 = 4.0;
+/// Files fade out over so much where there are more above or below, px.
+const FADE: f32 = 44.0;
 const PICTURE: f32 = 100.0;
 const ICON: f32 = 66.0;
 const NAME_CHARS: usize = 16;
@@ -65,10 +75,21 @@ const LARGE_STEP: f32 = 12.0;
 const LARGE_CORNER: f32 = 0.022;
 /// The text may be this wide beside a narrow picture.
 const LARGE_TEXT: f32 = 380.0;
+/// Sizes of the name and the facts, px.
+const LARGE_NAME: f32 = 20.5;
+const LARGE_FACTS: f32 = 15.5;
 /// It is turned to the user about its right edge, rad.
 const LARGE_YAW: f32 = 0.35;
-/// Between the rail, or the open drawer, and the preview, m.
+/// Between the rail and the preview, m.
 const LARGE_GAP: f32 = 0.03;
+/// It stands so much nearer than the drawer of gizmos, which it covers while both are there, m. That
+/// is always so: then it stays where it is when the drawer opens.
+const LARGE_NEAR: f32 = 0.025;
+/// From the head to the dashboard's curve, about: what is nearer is made smaller, to look the same.
+const LARGE_FROM: f32 = 1.5;
+const LARGE_SMALLER: f32 = 1.0 - LARGE_NEAR / LARGE_FROM;
+/// The dashboard's height that is level with the eyes, m.
+const EYES: f32 = 0.28;
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 struct Item {
@@ -158,7 +179,7 @@ struct Grid {
 impl Grid {
     fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
         let w = w.max(CELL_W);
-        let columns = (((w - BAR_W - CELL_GAP + CELL_GAP) / (CELL_W + CELL_GAP)) as usize).max(1);
+        let columns = (((w - BAR_W) / (CELL_W + CELL_GAP)) as usize).max(1);
         let cell_w = (w - BAR_W - CELL_GAP) / columns as f32 - CELL_GAP;
         Self { x, y, w, h: h.max(1.0), columns, cell_w }
     }
@@ -201,6 +222,10 @@ pub struct FilePage {
     /// Moves the files, as they are only built again when others come into view.
     sheet: Option<Id>,
     knob: Option<Id>,
+    /// Shows the files, and lets them fade out at its edges.
+    port: Option<Id>,
+    /// The name of the shortcut that is pointed at.
+    tag: Option<(usize, Id)>,
     built: std::ops::Range<usize>,
     grid: Grid,
     scroll: f32,
@@ -213,7 +238,6 @@ pub struct FilePage {
     pointer: Option<(Hand, f32, f32)>,
     offered: Vec<ObjectUpdate>,
     size_px: [f32; 2],
-    over_game: bool,
     rebuild: bool,
     sent: Option<(Pose, [f32; 2])>,
 }
@@ -230,6 +254,8 @@ impl FilePage {
             targets: Vec::new(),
             sheet: None,
             knob: None,
+            port: None,
+            tag: None,
             built: 0..0,
             grid: Grid::new(0.0, 0.0, CELL_W, CELL_H),
             scroll: 0.0,
@@ -240,7 +266,6 @@ impl FilePage {
             pointer: None,
             offered: Vec::new(),
             size_px: [0.0; 2],
-            over_game: false,
             rebuild: true,
             sent: None,
         }
@@ -250,12 +275,8 @@ impl FilePage {
         let changed = if toml.trim().is_empty() { self.ui.set_theme(Theme::default()) } else { self.ui.reload_theme(toml).unwrap_or(false) };
         if changed {
             self.targets.clear();
-            (self.sheet, self.knob, self.rebuild) = (None, None, true);
+            (self.sheet, self.knob, self.port, self.tag, self.rebuild) = (None, None, None, None, true);
         }
-    }
-
-    pub fn set_over_game(&mut self, over: bool) {
-        (self.over_game, self.rebuild) = (over, true);
     }
 
     pub fn advance_motion(&mut self, dt_ms: f32) {
@@ -314,7 +335,31 @@ impl FilePage {
         if let (Some(knob), Some((y, _))) = (self.knob, self.knob_place()) {
             self.ui.set_top(knob, y);
         }
+        if let Some(port) = self.port {
+            self.ui.set_fade(port, self.fade());
+        }
         self.point();
+    }
+
+    /// Nothing fades at an end of the folder.
+    fn fade(&self) -> [f32; 2] {
+        [self.scroll, self.grid.most(self.list.total) - self.scroll].map(|more| more.clamp(0.0, FADE))
+    }
+
+    /// The name beside the shortcut that is pointed at. It takes no laser itself.
+    fn name_place(&mut self) {
+        let want = self.ui.hovered().and_then(|id| self.targets.iter().find(|t| t.0 == id)).and_then(|t| if let Target::Place(i) = t.1 { Some((i, t.0)) } else { None });
+        if self.tag.map(|t| t.0) == want.map(|w| w.0) {
+            return;
+        }
+        if let Some((_, tag)) = self.tag.take() {
+            self.ui.remove(tag);
+        }
+        let Some((i, id)) = want else { return };
+        self.ui.layout();
+        let (r, root) = (self.ui.rect(id), self.ui.root());
+        let place = Div::new().abs(Some(r.x + r.w + PLACE_GAP), Some(r.y + (r.h - crate::TIP_H) * 0.5), None, None);
+        self.tag = Some((i, crate::tooltip(&mut self.ui, root, place, &self.list.places[i].name)));
     }
 
     /// Other things are under a laser that hasn't moved.
@@ -333,50 +378,52 @@ impl FilePage {
         self.rebuild = false;
         self.targets.clear();
         let [w, h] = self.size_px;
-        let smoke = if self.over_game { 1.0 } else { 0.0 };
         let glow = self.ui.color(if self.list.moves { MOVES } else { COPIES });
-        let (pad, gap) = (self.ui.dim("space.lg"), self.ui.dim("space.md"));
-        let inner_h = h - 2.0 * pad;
-        self.grid = Grid::new(pad + SIDE_W + pad, pad + BAR_H + gap, w - SIDE_W - 3.0 * pad, inner_h - BAR_H - FOOT_H - 2.0 * gap);
+        let gap = self.ui.dim("space.md");
+        let left = EDGE + PLACE + gap;
+        let top = EDGE + BAR_H + gap * 0.5;
+        self.grid = Grid::new(left, top, w - left - EDGE, h - top - FOOT_H - gap * 0.5 - EDGE);
         self.scroll = self.scroll.clamp(0.0, self.grid.most(self.list.total));
         let (grid, scroll) = (self.grid, self.scroll);
-        let shown_lit = self.lit("shown");
+        let (shown_lit, fade) = (self.lit("shown"), self.fade());
+        self.tag = None;
         let ui = &mut self.ui;
+        ui.set_halo(Some(HALO));
         ui.clear();
         let root = ui.root();
-        let mut page = Div::new().size(w, h).card(ui.theme(), smoke).clip();
+        let page = ui.add(root, Div::new().size(w, h));
         if shown_lit {
-            page = page.border(3.0, glow);
+            let area = Div::new().abs(Some(grid.x), Some(grid.y), None, None).size(grid.w, grid.h);
+            ui.add(page, area.radius(ui.dim("radius.lg")).border(2.0, glow));
         }
-        let page = ui.add(root, page);
 
         // Shortcuts.
-        let side = ui.add(page, Div::new().abs(Some(pad), Some(pad), None, None).col().w(SIDE_W).h(inner_h).gap(4.0));
+        let side = ui.add(page, Div::new().abs(Some(EDGE), Some(EDGE), None, None).col().w(PLACE).gap(PLACE_GAP));
         for (i, p) in self.list.places.iter().enumerate() {
             let active = self.list.place == Some(i);
-            let mut row = Div::new().row().items(Align::CENTER).size(SIDE_W, PLACE_H).no_shrink().pad_xy(14.0, 0.0).gap(12.0)
-                .radius(ui.dim("radius.md")).hover(ui.fill("hover_fill")).press(ui.fill("press_fill"));
-            if active {
-                row = row.fill(ui.fill("selected_fill")).border(1.0, ui.color("selected_border"));
-            }
+            let mut spot = Div::new().size(PLACE, PLACE).no_shrink().center().radius(PLACE * 0.5)
+                .hover(ui.fill("hover_fill")).press(ui.fill("press_fill")).lift(crate::LIFT);
             if self.list.target.as_deref() == Some(&format!("p{i}")[..]) {
-                row = row.border(3.0, glow);
+                spot = spot.border(3.0, glow);
             }
-            let row = ui.add(side, row);
-            ui.icon(row, &p.icon, 26.0, Some(if active { "primary" } else { "text_variant" }));
-            ui.label(row, &p.name, if active { "label_selected" } else { "label" });
-            self.targets.push((row, Target::Place(i)));
+            let spot = ui.add(side, spot);
+            ui.icon(spot, &p.icon, PLACE_ICON, Some(if active { "rail_icon_active" } else { "rail_icon" }));
+            if active {
+                let mark = Div::new().abs(None, Some((PLACE - MARKER[1]) * 0.5), Some(0.0), None).size(MARKER[0], MARKER[1]).radius(MARKER[0] * 0.5);
+                ui.add(spot, mark.fill(ui.fill("rail_icon_active")));
+            }
+            self.targets.push((spot, Target::Place(i)));
         }
 
         // Back, forward, and the way here.
-        let bar = ui.add(page, Div::new().abs(Some(grid.x), Some(pad), None, None).row().items(Align::CENTER).size(grid.w, BAR_H).gap(6.0));
+        let bar = ui.add(page, Div::new().abs(Some(grid.x), Some(EDGE), None, None).row().items(Align::CENTER).size(grid.w, BAR_H).gap(6.0));
         for (icon, target, on) in [("icon:chevron-left", Target::Back, self.list.back), ("icon:chevron-right", Target::Forward, self.list.forward)] {
             let mut b = Div::new().size(BAR_H, BAR_H).no_shrink().center().radius(BAR_H * 0.5);
             if on {
                 b = b.hover(ui.fill("hover_fill")).press(ui.fill("press_fill"));
             }
             let b = ui.add(bar, b);
-            ui.icon(b, icon, 24.0, Some(if on { "text" } else { "dot_off" }));
+            ui.icon(b, icon, 24.0, Some(if on { "text" } else { "#E9EEF566" }));
             if on {
                 self.targets.push((b, target));
             }
@@ -391,7 +438,7 @@ impl FilePage {
             let last = i + 1 == self.list.crumbs.len();
             let mut pill = Div::new().row().items(Align::CENTER).h(40.0).no_shrink().pad_xy(PILL_PAD, 0.0).radius(20.0)
                 .fill(ui.fill(if last { "hover_fill_strong" } else { "hover_fill" })).hover(ui.fill("press_fill")).press(ui.fill("press_fill"));
-            if self.list.target.as_deref() == Some(&format!("c{i}")[..]) {
+            if self.list.target.as_deref() == Some(&format!("c{i}")[..]) || last && shown_lit {
                 pill = pill.border(3.0, glow);
             }
             let pill = ui.add(bar, pill);
@@ -401,14 +448,18 @@ impl FilePage {
 
         // The files: only those in view.
         let port = ui.add(page, Div::new().abs(Some(grid.x), Some(grid.y), None, None).size(grid.w, grid.h).clip());
+        ui.set_fade(port, fade);
+        self.port = Some(port);
         (self.sheet, self.knob) = (None, None);
         self.built = grid.view(scroll, self.list.total, 0);
         if self.list.total > 0 {
             let sheet = ui.add(port, Div::new().abs(Some(0.0), Some(-scroll), None, None).size(grid.w, grid.height(self.list.total)));
             self.sheet = Some(sheet);
+            // Lighter than on a plate.
+            let quiet = TextStyle { color: ui.color("secondary"), ..ui.text_style("media_time") };
             for i in self.built.clone() {
                 let [x, y] = grid.at(i);
-                let mut cell = Div::new().abs(Some(x), Some(y), None, None).col().items(Align::CENTER).size(grid.cell_w, CELL_H).pad_xy(4.0, 10.0).gap(3.0).radius(ui.dim("radius.lg"));
+                let mut cell = Div::new().abs(Some(x), Some(y), None, None).col().items(Align::CENTER).size(grid.cell_w, CELL_H).pad_xy(4.0, 6.0).gap(1.0).radius(ui.dim("radius.lg"));
                 let Some(item) = self.list.item(i) else {
                     // Its name is on its way.
                     ui.add(sheet, cell);
@@ -430,21 +481,23 @@ impl FilePage {
                 for line in crate::pages::two_lines(&item.name, NAME_CHARS).iter().filter(|l| !l.is_empty()) {
                     ui.label(cell, line, "app_name");
                 }
-                ui.label(cell, &item.sub, "media_time");
+                ui.label_styled(cell, &item.sub, quiet.clone(), 0.0, false);
                 self.targets.push((cell, Target::Item(i)));
             }
         } else if !self.list.message.is_empty() {
             let middle = ui.add(port, Div::new().size(grid.w, grid.h).col().center().gap(14.0));
-            ui.icon(middle, "file:folder", 64.0, Some("dot_off"));
+            ui.icon(middle, "file:folder", 64.0, Some("secondary"));
             ui.label(middle, &self.list.message, "help");
         }
         if let Some((y, long)) = self.knob_place() {
             let fill = self.ui.fill("scrollbar");
-            self.knob = Some(self.ui.add(port, Div::new().abs(None, Some(y), Some(0.0), None).size(BAR_W, long).radius(BAR_W * 0.5).fill(fill)));
+            let track = self.ui.add(page, Div::new().abs(Some(grid.x + grid.w - BAR_W), Some(grid.y), None, None).size(BAR_W, grid.h));
+            self.knob = Some(self.ui.add(track, Div::new().abs(None, Some(y), Some(0.0), None).size(BAR_W, long).radius(BAR_W * 0.5).fill(fill)));
         }
         let ui = &mut self.ui;
-        let foot = ui.add(page, Div::new().abs(Some(grid.x), None, None, Some(pad)).row().items(Align::CENTER).size(grid.w, FOOT_H));
-        ui.label(foot, &self.list.count(), "media_time");
+        let foot = ui.add(page, Div::new().abs(Some(grid.x), None, None, Some(EDGE)).row().items(Align::CENTER).size(grid.w, FOOT_H));
+        let quiet = TextStyle { color: ui.color("secondary"), ..ui.text_style("media_time") };
+        ui.label_styled(foot, &self.list.count(), quiet, 0.0, false);
         self.point();
     }
 
@@ -542,7 +595,8 @@ impl FilePage {
                 self.offer(Vec::new(), out);
                 self.ui.clear();
                 self.targets.clear();
-                (self.sheet, self.knob, self.pointer, self.asked, self.held) = (None, None, None, None, None);
+                (self.sheet, self.knob, self.port, self.tag) = (None, None, None, None);
+                (self.pointer, self.asked, self.held) = (None, None, None);
                 self.rebuild = true;
             }
             return;
@@ -554,6 +608,7 @@ impl FilePage {
         if self.rebuild {
             self.build();
         }
+        self.name_place();
         let display = self.ui.update().cloned().or_else(|| self.sent.is_none().then(|| self.ui.current().cloned()).flatten());
         let (pose, width_m) = frame.page(size);
         let placement = Placement::Anchor(pose);
@@ -623,28 +678,6 @@ impl Default for Preview {
     }
 }
 
-/// So far from the letters their shadow goes, px, and how dark it is there.
-const SHADE: [(f32, f32); 4] = [(1.2, 0.30), (2.6, 0.16), (4.6, 0.07), (7.0, 0.035)];
-
-/// Puts a soft shadow in the shape of the letters behind all text. A box behind a line would show
-/// its ends where no panel hides them.
-fn shade(mut list: DisplayList, color: Rgba) -> DisplayList {
-    let prims = std::mem::take(&mut list.prims);
-    for p in prims {
-        if let Primitive::Text(run) = &p {
-            for (far, dark) in SHADE.iter().rev() {
-                for turn in 0..12 {
-                    let (y, x) = (turn as f32 / 12.0 * std::f32::consts::TAU).sin_cos();
-                    let origin = [run.origin[0] + x * far, run.origin[1] + y * far + 1.0];
-                    list.prims.push(Primitive::Text(GlyphRun { origin, color: color.with_alpha(*dark), ..run.clone() }));
-                }
-            }
-        }
-        list.prims.push(p);
-    }
-    list
-}
-
 impl Preview {
     pub fn set_theme(&mut self, toml: &str) {
         let changed = if toml.trim().is_empty() { self.ui.set_theme(Theme::default()) } else { self.ui.reload_theme(toml).unwrap_or(false) };
@@ -667,10 +700,8 @@ impl Preview {
         self.rebuild = false;
         let Some(f) = &self.file else { return };
         let ui = &mut self.ui;
+        ui.set_halo(Some(HALO));
         ui.clear();
-        // That of the status row, but darker, as this may be over a bright window. The letters have
-        // their own, see [`shade`].
-        let halo = ui.theme().shadow("status").map(|h| Shadow { blur: 10.0, spread: 3.0, color: h.color.with_alpha(0.85), ..h });
         // All along the edge next to the icons.
         let side = Align::FLEX_END;
         let (root, [pad, top]) = (ui.root(), LARGE_PAD);
@@ -689,49 +720,46 @@ impl Preview {
             let middle = ui.add(frame, Div::new().abs(Some((w - long) * 0.5), Some((h - long) * 0.5), None, None).size(long, long));
             ui.icon(middle, &image.id, long, image.hidden.then_some("#00000000"));
         } else {
-            let mut spot = Div::new().size(LARGE_ICON, LARGE_ICON).no_shrink().radius(LARGE_ICON * 0.5);
-            if let Some(h) = halo {
-                spot = spot.shadow(Shadow { blur: 24.0, spread: -22.0, ..h });
-            }
-            let spot = ui.add(area, spot);
             // One that is still being read shows nothing, instead of an icon for a moment.
-            ui.icon(spot, &f.icon, LARGE_ICON, Some(if f.pending { "#00000000" } else { &f.tint }));
+            ui.icon(area, &f.icon, LARGE_ICON, Some(if f.pending { "#00000000" } else { &f.tint }));
         }
         // Always there, so that nothing moves when a film starts.
         let w = picture.map_or(0.0, |p| p.1);
         let line = ui.add(column, Div::new().size(w, 3.0).no_shrink().margin_xy(0.0, LARGE_STEP));
-        let float = |d: Div| if let Some(h) = halo { d.shadow(h).radius(8.0) } else { d };
         if f.film && f.part > 0.0 {
             let color = |c: &str| Fill::Solid(Rgba::from_hex(c).unwrap());
             ui.set_fill(line, Some(color("#FFFFFF38")));
-            ui.add(line, float(Div::new().abs(Some(0.0), Some(0.0), None, None).size(w, 3.0)));
+            let shade = Shadow { offset: [0.0; 2], blur: HALO.1, spread: 1.0, color: HALO.0 };
+            ui.add(line, Div::new().abs(Some(0.0), Some(0.0), None, None).size(w, 3.0).shadow(shade));
             ui.add(line, Div::new().size(w * f.part.min(1.0), 3.0).fill(color(COPIES)));
         }
         let text = ui.add(column, Div::new().col().items(side).no_shrink().gap(LARGE_STEP / 3.0));
         // A film without a still picture gets no narrower text when it starts.
         let own = picture.filter(|p| p.0.id != f.icon).map_or(LARGE_PICTURE[0], |p| p.1);
         let room = own.max(LARGE_TEXT);
-        for line in crate::pages::two_lines(&f.name, (room / 14.0) as usize).iter().filter(|l| !l.is_empty()) {
-            ui.label(text, line, "row_title");
+        for line in crate::pages::two_lines(&f.name, (room / 12.0) as usize).iter().filter(|l| !l.is_empty()) {
+            let style = TextStyle { size: LARGE_NAME, ..ui.text_style("row_title") };
+            ui.label_styled(text, line, style, 0.0, false);
         }
         // Until the length of a film is known, its place is kept.
         let length = f.length.as_deref().unwrap_or(if f.film { "–:––" } else { "" });
         let day = f.date.split(',').next().filter(|_| !f.film && own >= 420.0).unwrap_or_default();
         let facts: Vec<&str> = [&f.label, length, &f.size, day].into_iter().filter(|s| !s.is_empty()).collect();
-        let style = TextStyle { color: ui.text_style("row_title").color.with_alpha(0.86), weight: 500, ..ui.text_style("help") };
+        let style = TextStyle { color: ui.text_style("row_title").color.with_alpha(0.92), weight: 500, size: LARGE_FACTS, ..ui.text_style("help") };
         ui.label_styled(text, &facts.join("  ·  "), style, 0.0, false);
     }
 
-    /// `anchor`: the left edge of the rail's buttons, at the top. `beside`: how much of the space to
-    /// the left of it the open drawer takes, m.
-    fn pose(anchor: Pose, beside: f32) -> Pose {
+    /// `anchor`: the left edge of the rail's buttons, at the top.
+    fn pose(anchor: Pose) -> Pose {
         let [w, h] = LARGE.map(|v| v * MM);
-        let edge = anchor.pos[0] - beside - LARGE_GAP;
-        let pos = [edge - w * 0.5 * LARGE_YAW.cos(), anchor.pos[1] - h * 0.5, anchor.pos[2] + w * 0.5 * LARGE_YAW.sin()];
+        let edge = anchor.pos[0] - LARGE_GAP;
+        // Towards the eyes. Across, the dashboard's curve does that by itself.
+        let y = EYES + (anchor.pos[1] - h * 0.5 - EYES) * LARGE_SMALLER;
+        let pos = [edge - w * 0.5 * LARGE_YAW.cos(), y, anchor.pos[2] + w * 0.5 * LARGE_YAW.sin() + LARGE_NEAR];
         Pose { pos, rot: glam::Quat::from_rotation_y(LARGE_YAW).to_array() }
     }
 
-    pub fn output(&mut self, anchor: Pose, beside: f32, out: &mut Output) {
+    pub fn output(&mut self, anchor: Pose, out: &mut Output) {
         if self.file.is_none() {
             if self.sent.take().is_some() {
                 out.panels.push(PanelUpdate::Remove { id: PREVIEW });
@@ -741,14 +769,12 @@ impl Preview {
         if self.rebuild {
             self.build();
         }
-        let pose = Self::pose(anchor, beside);
+        let pose = Self::pose(anchor);
         let placement = Placement::Anchor(pose);
         let display = self.ui.update().cloned().or_else(|| self.sent.is_none().then(|| self.ui.current().cloned()).flatten());
-        let shadow = self.ui.theme().shadow("status").map(|h| h.color);
-        let display = display.map(|d| if let Some(c) = shadow { shade(d, c) } else { d });
         match display {
             Some(display) if self.sent.is_none() => {
-                out.panels.push(PanelUpdate::Set { id: PREVIEW, desc: PanelDesc { width_m: LARGE[0] * MM, placement, display, interactive: false, accepts: Vec::new() } });
+                out.panels.push(PanelUpdate::Set { id: PREVIEW, desc: PanelDesc { width_m: LARGE[0] * MM * LARGE_SMALLER, placement, display, interactive: false, accepts: Vec::new() } });
             }
             display => {
                 out.panels.extend(display.map(|display| PanelUpdate::Display { id: PREVIEW, display }));
@@ -862,39 +888,61 @@ mod tests {
     }
 
     #[test]
-    fn the_preview_is_left_of_the_rail_and_of_the_open_drawer() {
+    fn the_preview_is_left_of_the_rail_and_a_little_nearer_than_the_drawer() {
         let anchor = Pose { pos: [-0.5, 0.2, 0.0], rot: [0.0, 0.0, 0.0, 1.0] };
         let mut p = Preview::default();
         let mut out = Output::default();
-        p.output(anchor, 0.0, &mut out);
+        p.output(anchor, &mut out);
         assert!(out.panels.is_empty());
         p.set_file(r##"{"name":"a.png","label":"PNG","icon":"file:image","tint":"#80D6B0","image":{"id":"cover:1","w":960,"h":640}}"##).unwrap();
-        p.output(anchor, 0.0, &mut out);
+        p.output(anchor, &mut out);
         assert!(matches!(&out.panels[..], [PanelUpdate::Set { id: PREVIEW, desc }] if !desc.interactive));
-        let edge = |beside: f32| {
-            let pose = Preview::pose(anchor, beside);
-            (glam::Vec3::from(pose.pos) + glam::Quat::from_array(pose.rot) * glam::Vec3::X * LARGE[0] * MM * 0.5).x
-        };
-        assert!(edge(0.0) < -0.5 && edge(0.2) < -0.7);
+        let pose = Preview::pose(anchor);
+        let edge = glam::Vec3::from(pose.pos) + glam::Quat::from_array(pose.rot) * glam::Vec3::X * LARGE[0] * MM * 0.5 * LARGE_SMALLER;
+        assert!(edge.x < -0.5 && (0.02..0.03).contains(&(edge.z - anchor.pos[2])), "{edge}");
         let mut out = Output::default();
         p.set_file("{}").unwrap();
-        p.output(anchor, 0.0, &mut out);
+        p.output(anchor, &mut out);
         assert!(matches!(out.panels[..], [PanelUpdate::Remove { id: PREVIEW }]));
     }
 
     #[test]
-    fn the_shadow_of_the_preview_has_the_shape_of_its_letters() {
-        let mut p = Preview::default();
-        p.set_file(&json!({ "name": "Some notes.txt", "icon": "file:document", "tint": "#FFFFFF", "label": "TXT", "size": "6 bytes" }).to_string()).unwrap();
+    fn the_page_takes_the_laser_in_its_gaps_too() {
+        let mut p = FilePage::new();
+        p.set_list(&list(1, 500, 0, 48)).unwrap();
         let mut out = Output::default();
-        p.output(Pose { pos: [0.0; 3], rot: [0.0, 0.0, 0.0, 1.0] }, 0.0, &mut out);
+        p.output(true, &MainFrame::default(), &mut out);
         let [PanelUpdate::Set { desc, .. }] = &out.panels[..] else { panic!() };
-        let runs: Vec<_> = desc.display.prims.iter().filter_map(|p| if let Primitive::Text(r) = p { Some(r) } else { None }).collect();
-        let (letters, shadow): (Vec<&GlyphRun>, Vec<&GlyphRun>) = runs.iter().partition(|r| r.color.0[3] > 128);
-        assert!(!letters.is_empty() && shadow.len() == letters.len() * SHADE.len() * 12);
-        assert!(shadow.iter().all(|s| letters.iter().any(|l| l.glyphs == s.glyphs && (l.origin[0] - s.origin[0]).abs() < 8.0)));
-        // Only the icon still has a round one.
-        assert!(desc.display.prims.iter().all(|p| !matches!(p, Primitive::Rect { rect, shadow: Some(_), .. } if rect.w != LARGE_ICON)));
+        // With any of these the host would let the laser through elsewhere.
+        assert!(desc.interactive && !desc.display.prims.iter().any(|p| matches!(p, underworld_proto::display::Primitive::InputRegion(_))));
+        let (x, y) = (p.grid.x + p.grid.cell_w + CELL_GAP * 0.5, p.grid.y + 60.0);
+        assert!(p.ui.hit_test(x, y).is_none(), "between two files");
+        p.pointer(Hand::Right, x, y, PointerKind::Scroll { dx: 0.0, dy: 60.0 }, &mut out);
+        assert!(p.scroll > 0.0);
+    }
+
+    #[test]
+    fn nothing_that_is_clicked_lies_over_something_else() {
+        let mut p = FilePage::new();
+        let mut l: serde_json::Value = serde_json::from_str(&list(1, 500, 0, 48)).unwrap();
+        l["places"] = (0..7).map(|i| json!({ "name": format!("Place {i}"), "icon": "icon:home" })).collect();
+        p.set_list(&l.to_string()).unwrap();
+        p.output(true, &MainFrame::default(), &mut Output::default());
+        let all = rects(&p, "files:");
+        for (i, (a, r)) in all.iter().enumerate() {
+            for (b, q) in &all[..i] {
+                let apart = r[0] + r[2] <= q[0] + 0.01 || q[0] + q[2] <= r[0] + 0.01 || r[1] + r[3] <= q[1] + 0.01 || q[1] + q[3] <= r[1] + 0.01;
+                assert!(apart, "{a} {r:?} {b} {q:?}");
+            }
+        }
+        // The name of a shortcut takes no laser from what is below it.
+        let [x, y, w, h] = rects(&p, "files:p:1:2")[0].1;
+        p.pointer(Hand::Right, x + w * 0.5, y + h * 0.5, PointerKind::Move, &mut Output::default());
+        p.output(true, &MainFrame::default(), &mut Output::default());
+        let (_, tag) = p.tag.expect("its name is shown");
+        p.ui.layout();
+        let t = p.ui.rect(tag);
+        assert_ne!(p.ui.hit_test(t.x + t.w * 0.5, t.y + t.h * 0.5), Some(tag));
     }
 
     #[test]
@@ -904,7 +952,7 @@ mod tests {
             let mut p = Preview::default();
             let mut out = Output::default();
             p.set_file(&format!(r##"{{"name":"a.mp4","label":"MP4","icon":"file:video","tint":"#80D6B0","film":true,"image":{{"id":"cover:1","w":640,"h":360{more}}}"##)).unwrap();
-            p.output(Pose { pos: [-0.5, 0.2, 0.0], rot: [0.0, 0.0, 0.0, 1.0] }, 0.0, &mut out);
+            p.output(Pose { pos: [-0.5, 0.2, 0.0], rot: [0.0, 0.0, 0.0, 1.0] }, &mut out);
             let [PanelUpdate::Set { desc, .. }] = &out.panels[..] else { panic!() };
             // The host finds the place by the image, also when it can't be seen.
             desc.display.prims.iter().find_map(|p| if let Primitive::Image(i) = p { (i.id == "cover:1").then_some(i.rect) } else { None }).unwrap()
