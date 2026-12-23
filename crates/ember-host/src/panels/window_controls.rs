@@ -4,9 +4,10 @@ use std::collections::HashMap;
 
 use ember_layout::interact::{ButtonKind, quantize_window_scale};
 use ember_layout::spec::{WINDOW_SCALE_MAX, WINDOW_SCALE_MIN};
-use ember_proto::display::{Border, DisplayList, Fill, Image, Primitive, Radii, Rect, Rgba};
+use ember_proto::display::{Border, DisplayList, Fill, Image, Primitive, Radii, Rect, Rgba, Shadow};
 use ember_proto::windows::WindowInstance;
 use ember_proto::{ModuleId, Output, PanelDesc, PanelId, PanelUpdate, Placement};
+use ember_ui::Theme;
 use glam::{Vec2, Vec3};
 use serde_json::Value;
 
@@ -24,6 +25,13 @@ const GRIP_GAP: f32 = 0.006;
 const GRIP_HIT: Vec2 = Vec2::splat(0.024);
 const SLIDER_HALF: Vec2 = Vec2::new(0.072, 0.014);
 const SLIDER_TRAVEL: f32 = 0.064;
+/// Centre line of the bar and the slider below a detached window's edge.
+const ROW_DROP: f32 = 0.042;
+/// The slider's own row, under the bar of a window too narrow for both.
+const SECOND_ROW_DROP: f32 = 0.084;
+const BAR_GAP: f32 = 0.012;
+/// The least half width of the bar's target.
+const BAR_MIN_HALF: f32 = 0.045;
 const IVORY: Rgba = Rgba::new(232, 230, 227, 255);
 const AMBER: Rgba = Rgba::new(255, 184, 107, 255);
 
@@ -31,6 +39,64 @@ const AMBER: Rgba = Rgba::new(255, 184, 107, 255);
 pub enum Target {
     Resize(GripTarget),
     Scale { index: usize, frame: Frame, x: f32 },
+    /// The bar that carries a detached window: `local` is the point from the window's centre.
+    Move { index: usize, local: Vec2, world: Vec3 },
+}
+
+/// The dashboard's grab bar (`controls.*` in the theme), for the detached windows. Metres.
+struct BarStyle {
+    size: Vec2,
+    hit_half: Vec2,
+    idle: Fill,
+    lit: Fill,
+    shadow: Option<Shadow>,
+}
+
+impl BarStyle {
+    fn of(theme: &Theme) -> Self {
+        let mm = |name| theme.dim(name) / 1000.0;
+        BarStyle {
+            size: Vec2::new(mm("controls.grab_w"), mm("controls.grab_h")),
+            hit_half: Vec2::new(mm("controls.grab_hit_w"), mm("controls.h")) * 0.5,
+            idle: theme.fill("sheet.window_bar"),
+            lit: theme.fill("accent"),
+            shadow: theme.shadow("float"),
+        }
+    }
+
+    /// The bar's target half width and the slider's drop, for a window `half_w` wide each side:
+    /// the bar shrinks beside the slider, and a window too narrow for that gets two rows.
+    fn fit(&self, half_w: f32) -> (f32, f32) {
+        let beside = half_w - 2.0 * SLIDER_HALF.x - BAR_GAP;
+        if beside >= BAR_MIN_HALF {
+            (self.hit_half.x.min(beside), ROW_DROP)
+        } else {
+            // Clear of the resize grip at the corner.
+            let room = half_w + GRIP_GAP - GRIP_HIT.x;
+            (self.hit_half.x.min(room).max(BAR_MIN_HALF), SECOND_ROW_DROP)
+        }
+    }
+
+    fn display(&self, half: Vec2, highlight: bool) -> ([f32; 2], Vec<Primitive>) {
+        let panel = half * 2000.0;
+        let margin = self.hit_half.x * 2.0 - self.size.x;
+        let size = Vec2::new(half.x * 2.0 - margin, self.size.y) * 1000.0;
+        let at = (panel - size) * 0.5;
+        let bar = Primitive::Rect {
+            rect: Rect::new(at.x, at.y, size.x, size.y),
+            radii: Radii::all(size.y / 2.0),
+            fill: if highlight { self.lit.clone() } else { self.idle.clone() },
+            border: None,
+            shadow: self.shadow,
+        };
+        (panel.to_array(), vec![bar])
+    }
+}
+
+impl Default for BarStyle {
+    fn default() -> Self {
+        Self::of(&Theme::default())
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -44,6 +110,8 @@ struct Control {
 enum Kind {
     Grip { preview: bool },
     Slider { value: f32 },
+    /// Centre in the window's plane, half size of the target.
+    Bar { centre: Vec2, half: Vec2 },
 }
 
 impl Control {
@@ -51,14 +119,19 @@ impl Control {
         match self.kind {
             Kind::Grip { .. } => GRIP_HIT,
             Kind::Slider { .. } => SLIDER_HALF,
+            Kind::Bar { half, .. } => half,
         }
     }
 
-    fn display(self, highlight: bool) -> PanelDesc {
+    fn display(self, highlight: bool, bar: &BarStyle) -> PanelDesc {
         let (size, rotation, prims) = match self.kind {
             Kind::Grip { .. } => {
                 let color = if highlight { Rgba::new(168, 216, 255, 255) } else { IVORY };
                 ([32.0, 32.0], self.frame.rot, corner_mark(color))
+            }
+            Kind::Bar { half, .. } => {
+                let (size, prims) = bar.display(half, highlight);
+                (size, self.frame.rot, prims)
             }
             Kind::Slider { value } => {
                 let fraction = (value - WINDOW_SCALE_MIN) / (WINDOW_SCALE_MAX - WINDOW_SCALE_MIN);
@@ -131,9 +204,18 @@ pub struct WindowControls {
     monitor_scale: Option<f32>,
     drag: Option<Drag>,
     panel_count: usize,
+    bar: BarStyle,
 }
 
 impl WindowControls {
+    /// The theme the modules got (empty = the built-in one). A broken one changes nothing.
+    pub fn set_theme(&mut self, toml: &str) {
+        match Theme::default().parse_over(toml) {
+            Ok(theme) => self.bar = BarStyle::of(&theme),
+            Err(e) => log::warn!("[ui] theme rejected for the window bars: {e}"),
+        }
+    }
+
     /// Detached copies keep their physical size when the number of logical
     /// pixels in their source changes with the Wayland scale.
     pub fn set_monitor_scale(&mut self, scale: f32) {
@@ -229,6 +311,15 @@ impl WindowControls {
                     kind: Kind::Grip { preview: previewing },
                 });
             }
+            let (bar_half, slider_drop) = self.bar.fit(half.x);
+            if panel.instance == WindowInstance::Detached {
+                let centre = Vec2::new(0.0, -half.y - ROW_DROP);
+                controls.push(Control {
+                    index,
+                    frame: frame_at(panel, centre),
+                    kind: Kind::Bar { centre, half: Vec2::new(bar_half, self.bar.hit_half.y) },
+                });
+            }
             if panel.instance == WindowInstance::Detached
                 && let Some(scale) = self.scales.get(&panel.window)
             {
@@ -237,7 +328,7 @@ impl WindowControls {
                     .as_ref()
                     .filter(|d| d.window == panel.window)
                     .map(|d| d.frame)
-                    .unwrap_or_else(|| frame_at(panel, Vec2::new(half.x - SLIDER_HALF.x, -half.y - 0.042)));
+                    .unwrap_or_else(|| frame_at(panel, Vec2::new(half.x - SLIDER_HALF.x, -half.y - slider_drop)));
                 controls.push(Control {
                     index,
                     frame,
@@ -283,12 +374,18 @@ impl WindowControls {
                         frame: control.frame,
                         x,
                     },
+                    Kind::Bar { centre, .. } => Target::Move {
+                        index: control.index,
+                        local: centre + Vec2::new(x, y),
+                        world: origin + dir * t,
+                    },
                 };
                 Some((t, target))
             })
             .min_by(|a, b| a.0.total_cmp(&b.0))
     }
 
+    /// `carried`: the window each hand holds by its bar.
     pub fn sync(
         &mut self,
         retained: &mut Retained,
@@ -296,6 +393,7 @@ impl WindowControls {
         layout: &Value,
         preview: Option<&Shown>,
         hover: [Option<Target>; 2],
+        carried: [Option<&str>; 2],
         overlay_buttons: Option<&super::buttons::Buttons>,
     ) -> Vec<u64> {
         // The predicted row can temporarily replace a detached panel during a drop preview.
@@ -319,6 +417,12 @@ impl WindowControls {
                             .iter()
                             .any(|hit| matches!(hit, Some(Target::Resize(t)) if t.index == control.index))
                 }
+                Kind::Bar { .. } => {
+                    carried.contains(&Some(panel.window.as_str()))
+                        || hover
+                            .iter()
+                            .any(|hit| matches!(hit, Some(Target::Move { index, .. }) if *index == control.index))
+                }
                 Kind::Slider { .. } => {
                     self.drag.as_ref().is_some_and(|d| d.window == panel.window)
                         || hover
@@ -326,7 +430,7 @@ impl WindowControls {
                             .any(|hit| matches!(hit, Some(Target::Scale { index, .. }) if *index == control.index))
                 }
             };
-            descs.push((super::windows::family_of(panel), control.display(highlight)));
+            descs.push((super::windows::family_of(panel), control.display(highlight, &self.bar)));
         }
         if let Some(buttons) = overlay_buttons {
             for (panel, button, alpha, hover) in buttons.visible(panels) {
@@ -480,7 +584,7 @@ mod tests {
         popup.pos += Vec3::new(0.2, -0.1, 0.01);
         let mut windows = [first.clone(), second.clone(), popup.clone()];
         controls.apply_scales(&mut windows);
-        let slider = controls.controls(&windows, &Value::Null, None)[0];
+        let slider = *controls.controls(&windows, &Value::Null, None).iter().find(|c| matches!(c.kind, Kind::Slider { .. })).unwrap();
         assert!(controls.start(0, &first, slider.frame, SLIDER_TRAVEL));
         controls.release();
         controls.apply_scales(std::slice::from_mut(&mut windows[1]));
@@ -495,5 +599,50 @@ mod tests {
         assert_eq!(windows[1].size, second.size);
         assert!((windows[2].size.0 - 1.6).abs() < 1e-6);
         assert!(windows[2].pos.abs_diff_eq(first.pos + Vec3::new(0.32, -0.16, 0.01), 1e-6));
+    }
+
+    #[test]
+    fn only_detached_windows_have_a_bar() {
+        let controls = WindowControls::default();
+        let y = -0.3 - ROW_DROP;
+        let pick = |p: WinPanel| controls.pick(&[p], &Value::Null, None, Vec3::new(0.1, y, 0.0), Vec3::NEG_Z);
+        let Some((_, Target::Move { index: 0, local, world })) = pick(panel("a", WindowInstance::Detached)) else { panic!("no bar") };
+        assert!(local.abs_diff_eq(Vec2::new(0.1, y), 1e-5));
+        assert!(world.abs_diff_eq(Vec3::new(0.1, y, -1.0), 2e-3));
+        for instance in [WindowInstance::Tile, WindowInstance::DockedLeft, WindowInstance::DockedRight] {
+            assert!(pick(panel("a", instance)).is_none());
+        }
+        let mut popup = panel("menu", WindowInstance::Detached);
+        popup.popup_of = Some("a".into());
+        assert!(pick(popup).is_none());
+    }
+
+    #[test]
+    fn the_bar_and_slider_never_overlap() {
+        let layout = serde_json::json!({"pinned": [{"id": "a", "limits": {"min": [100, 100], "max": [3000, 2000]}}]});
+        for cm in 13..200 {
+            let mut controls = WindowControls::default();
+            let mut window = panel("a", WindowInstance::Detached);
+            window.size.0 = cm as f32 / 100.0;
+            controls.apply_scales(std::slice::from_mut(&mut window));
+            let all = controls.controls(std::slice::from_ref(&window), &layout, None);
+            let bar = all.iter().find(|c| matches!(c.kind, Kind::Bar { .. })).unwrap();
+            assert!(bar.half().x >= BAR_MIN_HALF);
+            for other in all.iter().filter(|c| !matches!(c.kind, Kind::Bar { .. })) {
+                let apart = (bar.frame.pos - other.frame.pos).truncate().abs() - bar.half() - other.half();
+                assert!(apart.max_element() > -1e-4, "{cm} cm: {apart}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_bar_follows_the_theme() {
+        let mut controls = WindowControls::default();
+        let theme = Theme::default();
+        assert_eq!(controls.bar.size.x, theme.dim("controls.grab_w") / 1000.0);
+        controls.set_theme("[dims]\ncontrols.grab_w = 100\n");
+        assert_eq!(controls.bar.size.x, 0.1);
+        controls.set_theme("not a theme");
+        assert_eq!(controls.bar.size.x, 0.1);
     }
 }

@@ -13,6 +13,8 @@
 //!   stays open while its window is carried, and takes it back (`SetPin(id, "")`). Released
 //!   near the other hand's wrist it docks there (`SetPin(id, "left" | "right")`); anywhere else
 //!   it stays where it is.
+//! * Hold the trigger on the bar under a detached window (`panels/window_controls.rs`): the
+//!   same carry, held by the bar.
 //! * Grip a wrist-docked copy: it undocks into a detached window under the laser.
 //!
 //! The module places detached windows relative to the anchor at a default spot; the host keeps
@@ -28,6 +30,7 @@ use ember_proto::windows::WindowInstance;
 use glam::{Quat, Vec2, Vec3};
 
 use super::placement::WinPanel;
+use super::resize::Source;
 use crate::xr::surface;
 
 /// Something for the frame loop to do.
@@ -68,6 +71,10 @@ struct Grab {
     reach: f32,
     /// Gripped point as a fraction of the window (centre-relative, y up).
     frac: Vec2,
+    /// Metres from that point to the held one: the bar hangs a fixed distance below the window.
+    offset: Vec2,
+    /// The button that holds it; only its release lets go.
+    button: Source,
     phase: Phase,
     drop: RowDrop,
     wrist: Option<Wrist>,
@@ -229,6 +236,8 @@ impl WindowGrab {
             window: panel.window.clone(),
             reach: world.distance(origin).max(0.05),
             frac: grab::grip_fraction(px, panel.source),
+            offset: Vec2::ZERO,
+            button: Source::Grip,
             phase,
             drop: RowDrop::default(),
             wrist: None,
@@ -246,6 +255,29 @@ impl WindowGrab {
             side: None,
         });
         (true, out)
+    }
+
+    /// Trigger down on the bar of the detached `panel`, `local` metres from its centre (outside
+    /// the window). False when the window is already held or is not a detached one.
+    pub fn begin_bar(&mut self, hand: usize, panel: &WinPanel, local: Vec2, world: Vec3, origin: Vec3) -> bool {
+        if panel.instance != WindowInstance::Detached || self.grabs.get(hand).is_none_or(Option::is_some) {
+            return false;
+        }
+        let [x, y, w, h] = panel.source;
+        if !self.begin(hand, panel, (x + w * 0.5, y + h), world, origin).0 {
+            return false;
+        }
+        if let Some(g) = self.grabs[hand].as_mut() {
+            g.frac = Vec2::new(0.0, -0.5);
+            g.offset = local + Vec2::new(0.0, panel.size.1 * 0.5);
+            g.button = Source::Trigger;
+        }
+        true
+    }
+
+    /// The window `hand` holds by its bar, and how far along the laser.
+    pub fn bar_held(&self, hand: usize) -> Option<(&str, f32)> {
+        self.grabs[hand].as_ref().filter(|g| g.button == Source::Trigger).map(|g| (g.window.as_str(), g.reach))
     }
 
     /// Thumbstick of `hand` this frame: x tilts the window it carries, y pushes it away
@@ -293,7 +325,7 @@ impl WindowGrab {
                 .max_by_key(|p| p.instance == WindowInstance::Detached)
                 .map(|p| Vec2::new(p.size.0, p.size.1));
             let Some(size) = size else { continue };
-            self.poses.insert(g.window.clone(), grab::drag_pose_tilted(head, point, g.frac * size, g.tilt));
+            self.poses.insert(g.window.clone(), grab::drag_pose_tilted(head, point, g.frac * size + g.offset, g.tilt));
             self.tilts.insert(g.window.clone(), g.tilt);
 
             // Targets: the other hand's wrist first, then the row.
@@ -388,8 +420,12 @@ impl WindowGrab {
         }
     }
 
-    /// Grip opened on `hand`.
-    pub fn release(&mut self, hand: usize) -> Vec<Action> {
+    /// `button` opened on `hand`: lets go if that is what holds the window.
+    pub fn release_button(&mut self, hand: usize, button: Source) -> Vec<Action> {
+        if self.grabs.get(hand).and_then(Option::as_ref).is_some_and(|g| g.button == button) { self.release(hand) } else { Vec::new() }
+    }
+
+    fn release(&mut self, hand: usize) -> Vec<Action> {
         let mut out = Vec::new();
         let Some(g) = self.grabs.get_mut(hand).and_then(Option::take) else { return out };
         if g.phase != Phase::Moving {
@@ -812,5 +848,107 @@ mod tests {
         g.update(frame(&mut panels, 0, origin, target - origin, [None, None]));
         let offset = panels[1].pos - panels[0].pos;
         assert!((offset.length() - Vec3::new(0.1, 0.0, 0.01).length()).abs() < 1e-4, "popup keeps its offset");
+    }
+
+    #[test]
+    fn the_bar_carries_a_detached_window_without_a_jump() {
+        let size = Vec2::new(0.8, 0.45);
+        let local = Vec2::new(0.06, -size.y * 0.5 - 0.042);
+        for tilt in [0.0, 0.5] {
+            // Where an earlier carry left it: facing the head, tilted.
+            let pose = grab::drag_pose_tilted(HEAD, Vec3::new(0.9, 1.4, -1.0), Vec2::ZERO, tilt);
+            let mut a = panel("a", WindowInstance::Detached, pose.position);
+            a.rot = pose.rotation;
+            let mut g = WindowGrab::default();
+            g.poses.insert("a".into(), pose);
+            g.tilts.insert("a".into(), tilt);
+            let world = pose.transform_point(local.extend(0.0));
+            let origin = Vec3::new(0.2, 1.3, -0.4);
+            assert!(g.begin_bar(1, &a, local, world, origin));
+            let mut panels = vec![a];
+            assert!(g.update(frame(&mut panels, 1, origin, world - origin, [None, None])).is_empty());
+            assert!(panels[0].pos.distance(pose.position) < 5e-3, "{} {}", panels[0].pos, pose.position);
+            assert!(panels[0].rot.angle_between(pose.rotation) < 1e-2);
+            // The held point stays on the laser, also when the window's size changes.
+            panels[0].size = (1.2, 0.7);
+            let dir = Vec3::new(0.6, 0.3, -0.6).normalize();
+            g.update(frame(&mut panels, 1, origin, dir, [None, None]));
+            let held = panels[0].pos + panels[0].rot * Vec3::new(local.x, -0.35 - 0.042, 0.0);
+            assert!(held.distance(origin + dir * world.distance(origin)) < 1e-3);
+        }
+    }
+
+    #[test]
+    fn only_the_button_that_holds_a_window_lets_go() {
+        let a = panel("a", WindowInstance::Detached, Vec3::new(1.2, 1.6, -0.8));
+        let origin = Vec3::new(0.2, 1.3, -0.4);
+        let bar = Vec2::new(0.0, -0.267);
+        let mut g = WindowGrab::default();
+        assert!(g.begin_bar(0, &a, bar, a.pos, origin));
+        assert_eq!(g.bar_held(0).map(|b| b.0), Some("a"));
+        assert!(!g.begin_bar(1, &a, bar, a.pos, origin), "already held");
+        g.release_button(0, Source::Grip);
+        assert!(g.holding(0));
+        g.release_button(0, Source::Trigger);
+        assert!(!g.holding(0));
+
+        g.begin(0, &a, (500.0, 281.25), a.pos, origin);
+        assert!(g.bar_held(0).is_none());
+        g.release_button(0, Source::Trigger);
+        assert!(g.holding(0));
+        g.release_button(0, Source::Grip);
+        assert!(!g.holding(0));
+        for instance in [WindowInstance::Tile, WindowInstance::DockedLeft] {
+            assert!(!g.begin_bar(0, &panel("b", instance, a.pos), bar, a.pos, origin));
+        }
+    }
+
+    #[test]
+    fn a_window_held_by_its_bar_drops_into_the_row_and_on_a_wrist() {
+        let origin = Vec3::new(0.2, 1.3, -0.4);
+        let start = || {
+            let panels = vec![panel("a", WindowInstance::Detached, Vec3::new(1.2, 1.6, -0.8)), panel("b", WindowInstance::Tile, Vec3::new(0.0, 1.68, -1.55))];
+            let world = panels[0].pos - Vec3::Y * 0.267;
+            let mut g = WindowGrab::default();
+            assert!(g.begin_bar(1, &panels[0], Vec2::new(0.0, -0.267), world, origin));
+            (g, panels, world)
+        };
+        let (mut g, mut panels, world) = start();
+        g.update(frame(&mut panels, 1, origin, world - origin, [None, None]));
+        g.update(frame(&mut panels, 1, origin, Vec3::new(0.0, 1.68, -1.55) - origin, [None, None]));
+        assert_eq!(g.release_button(1, Source::Trigger)[0], Action::Lock { window: "a".into(), slot: 0 });
+
+        let (mut g, mut panels, _) = start();
+        let aim = (Vec3::new(-0.3, 1.2, -0.4), Quat::IDENTITY);
+        let wrist = Pose::new(aim.0, aim.1).transform_point(grab::wrist_in_aim(Wrist::Left).position);
+        g.update(frame(&mut panels, 1, origin, wrist - origin, [Some(aim), None]));
+        assert_eq!(g.release_button(1, Source::Trigger)[0], Action::SetPin { window: "a".into(), mode: "left" });
+    }
+
+    #[test]
+    fn the_stick_tilts_and_pushes_a_window_held_by_its_bar() {
+        let origin = Vec3::new(0.2, 1.3, -0.4);
+        let mut panels = vec![panel("a", WindowInstance::Detached, Vec3::new(1.2, 1.6, -0.8))];
+        let world = panels[0].pos - Vec3::Y * 0.267;
+        let dir = (world - origin).normalize();
+        let mut g = WindowGrab::default();
+        assert!(g.begin_bar(1, &panels[0], Vec2::new(0.0, -0.267), world, origin));
+        g.update(frame(&mut panels, 1, origin, dir, [None, None]));
+        let level = panels[0].rot;
+        let bar = |p: &WinPanel| p.pos + p.rot * Vec3::new(0.0, -0.267, 0.0);
+
+        g.stick(1, (1.0, 0.0), 0.5);
+        g.update(frame(&mut panels, 1, origin, dir, [None, None]));
+        assert!((panels[0].rot * Vec3::Y).dot(level * Vec3::Z) > 0.3, "right tips the top towards the user");
+        assert!(bar(&panels[0]).distance(world) < 1e-3, "it tilts about the bar");
+
+        g.stick(1, (0.0, 1.0), 0.5);
+        g.update(frame(&mut panels, 1, origin, dir, [None, None]));
+        assert!((bar(&panels[0]).distance(origin) - world.distance(origin) - 0.45).abs() < 1e-3, "forward pushes");
+
+        let tilted = panels[0].rot;
+        g.release_button(1, Source::Trigger);
+        g.update(frame(&mut panels, 1, origin, dir, [None, None]));
+        assert!(panels[0].rot.angle_between(tilted) < 1e-3, "the tilt is kept");
     }
 }

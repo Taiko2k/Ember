@@ -489,6 +489,9 @@ fn run_inner(
     let mut last_mpp: Option<f32> = None;
     let mut resizer = Resizer::default();
     let mut window_controls = WindowControls::default();
+    window_controls.set_theme(&theme_text);
+    // The window whose bar each hand's laser is on (hover pulse).
+    let mut last_bar_hover: [Option<String>; 2] = [None, None];
     let mut window_shadows = crate::panels::window_shadow::WindowShadows::default();
     let mut backdrop = 0.0f32;
     let debug_borders = std::env::var_os(border::DEBUG_ENV).is_some();
@@ -737,6 +740,7 @@ fn run_inner(
                                 curve_radius = dashboard_curve_radius(&theme_text, can_curve);
                                 log::info!("[ui] theme {} changed; sent to the modules", args.theme.display());
                                 notices.set_theme(&theme_text);
+                                window_controls.set_theme(&theme_text);
                                 modules.broadcast(Topic::Theme, Event::Theme(theme_text.clone()));
                             }
                         } else {
@@ -770,6 +774,7 @@ fn run_inner(
             theme_afterglow = afterglow;
             theme_text = theme_for_sky(&theme_file, afterglow);
             notices.set_theme(&theme_text);
+            window_controls.set_theme(&theme_text);
             modules.broadcast(Topic::Theme, Event::Theme(theme_text.clone()));
         }
 
@@ -1276,6 +1281,15 @@ fn run_inner(
                     orb_hit[h] = Some(hit);
                 }
             }
+            // A window carried by its bar: the laser ends at the bar (over a slot the preview shows
+            // the window there instead), and nothing else is pointed at.
+            let bar_reach = win_grab.bar_held(h).map(|(_, reach)| reach);
+            if let Some(reach) = bar_reach {
+                if win_grab.target().is_none() {
+                    len = reach.min(floor_distance);
+                }
+                (raw[h], mhit[h], orb_hit[h], bhit[h], control_hit[h]) = (None, None, None, None, None);
+            }
             // A file object is in front of what is behind it, but not in the way of a drag.
             let dragging = pressed_by == Some(h) || right_down_by == Some(h) || mod_pressed[h].is_some() || resizer.is_dragging() || window_controls.dragging_hand() == Some(h) || win_grab.holding(h);
             let mut on_file = false;
@@ -1286,7 +1300,7 @@ fn run_inner(
                     on_file = true;
                 }
             }
-            let hit_any = on_file || raw[h].is_some() || mhit[h].is_some() || orb_hit[h].is_some() || bhit[h].is_some() || control_hit[h].is_some();
+            let hit_any = on_file || bar_reach.is_some() || raw[h].is_some() || mhit[h].is_some() || orb_hit[h].is_some() || bhit[h].is_some() || control_hit[h].is_some();
             ember_hit[h] = (hit_any || files.engaged(h)) && visible;
             let mid = origin + dir * (len * 0.5);
             let rot = Quat::from_rotation_arc(Vec3::NEG_Z, dir);
@@ -1402,6 +1416,12 @@ fn run_inner(
                 peek = Peek::default();
                 continue;
             }
+            if src == Some(Source::Trigger) && win_grab.bar_held(hand).is_some() {
+                if !pressed {
+                    window_grab_actions(win_grab.release_button(hand, Source::Trigger), cmd_tx.as_ref(), &mut haptics, &mut stage, now);
+                }
+                continue;
+            }
             if window_controls.dragging_hand() == Some(hand) {
                 if src == Some(Source::Trigger) && !pressed {
                     window_controls.release();
@@ -1448,6 +1468,9 @@ fn run_inner(
                 }
                 (Some(Source::Trigger), Some(WindowControl::Scale { index, frame, x })) if can_start => {
                     window_controls.start(hand, &shown_panels[index], frame, x)
+                }
+                (Some(Source::Trigger), Some(WindowControl::Move { index, local, world })) if can_start => {
+                    rays[hand].is_some_and(|(origin, _)| win_grab.begin_bar(hand, &shown_panels[index], local, world, origin))
                 }
                 _ => false,
             };
@@ -1502,7 +1525,7 @@ fn run_inner(
                     if let Some(o) = orb.as_mut() {
                         o.release_grab(hand, GrabButton::Grip);
                     }
-                    window_grab_actions(win_grab.release(hand), cmd_tx.as_ref(), &mut haptics, &mut stage, now);
+                    window_grab_actions(win_grab.release_button(hand, Source::Grip), cmd_tx.as_ref(), &mut haptics, &mut stage, now);
                     if let Some(k) = grip_panel[hand].take() {
                         let h = if hand == 0 { Hand::Left } else { Hand::Right };
                         let (x, y) = mhit[hand].filter(|m| m.0 == k).map(|m| m.1).unwrap_or((-1.0, -1.0));
@@ -1586,6 +1609,18 @@ fn run_inner(
                 haptics.pulse(h, Haptic::Hover);
             }
             last_hover_obj[h] = obj;
+            if !win_grab.holding(h) {
+                let on_bar = match control_hit[h] {
+                    Some(WindowControl::Move { index, .. }) => Some(shown_panels[index].window.as_str()),
+                    _ => None,
+                };
+                if on_bar != last_bar_hover[h].as_deref() {
+                    if on_bar.is_some() {
+                        haptics.pulse(h, Haptic::Hover);
+                    }
+                    last_bar_hover[h] = on_bar.map(str::to_owned);
+                }
+            }
             let on_orb = orb_hit[h].is_some();
             if on_orb && !last_orb_hit[h] {
                 haptics.pulse(h, Haptic::Hover);
@@ -2476,6 +2511,7 @@ fn run_inner(
         let redraws_before = mpanels.redraws;
         mpanels.window_control_families = window_controls.sync(
             &mut retained, shown_panels, &layout_json, resizer.shown().as_ref(), control_hit,
+            [0, 1].map(|h| win_grab.bar_held(h).map(|(window, _)| window)),
             (!projection_layers).then_some(&buttons),
         );
         mpanels.window_shadows = window_shadows.sync(&mut retained, windows.drawn(shown_panels));
