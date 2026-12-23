@@ -13,6 +13,7 @@ mod haptics;
 mod input;
 mod keymap;
 mod logging;
+mod media;
 mod modules;
 #[cfg(feature = "openvr")]
 mod openvr;

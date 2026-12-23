@@ -11,6 +11,7 @@ pub mod controls;
 pub mod drag;
 pub mod games;
 pub mod keyboard;
+pub mod media;
 pub mod model;
 pub mod pages;
 mod patchbay;
@@ -174,6 +175,8 @@ pub struct Dashboard {
     /// The window controls (grab bar, size slider) and the status row (clock, batteries).
     ctl: WindowControls,
     status: status::Status,
+    /// One bar per media player, above the status row.
+    media: media::MediaBars,
     /// The main window's frame the panels hang off.
     frame: MainFrame,
     dock_pose: Option<Pose>,
@@ -229,6 +232,7 @@ impl Dashboard {
             scale: Scale::default(),
             ctl: WindowControls::new(),
             status: status::Status::new(),
+            media: media::MediaBars::default(),
             frame: MainFrame::default(),
             dock_pose: None,
             power_armed: None,
@@ -257,6 +261,7 @@ impl Dashboard {
         self.kb.set_theme(&self.st.theme);
         self.games.set_theme(&self.st.theme);
         self.status.set_theme(&self.st.theme);
+        self.media.set_theme(&self.st.theme);
         self.ctl.set_theme(&self.st.theme);
         self.pages.set_theme(&self.st.theme);
         self.rail.set_theme(&self.st.theme);
@@ -928,6 +933,7 @@ impl Module for Dashboard {
         self.ui.advance_motion(u.dt_ms);
         self.rail.ui.advance_motion(u.dt_ms);
         self.ctl.ui.advance_motion(u.dt_ms);
+        self.media.advance_motion(u.dt_ms);
         self.kb.advance_motion(u.dt_ms);
         self.games.advance_motion(u.dt_ms);
         self.pages.advance_motion(u.dt_ms);
@@ -963,6 +969,11 @@ impl Module for Dashboard {
                         log_string(LOG_WARN, format!("dashboard: {e}"));
                     }
                 }
+                Event::BusSignal { name, body } if name == media::SIGNAL => {
+                    if let Err(e) = self.media.set_players(body, u.time_ns) {
+                        log_string(LOG_WARN, format!("dashboard: {e}"));
+                    }
+                }
                 Event::BusSignal { name, body } if name == TextFocus::SIGNAL => self.kb.text_focus(body),
                 Event::BusSignal { name, body } if name == SCALE_KEY => {
                     if self.scale.load(body) {
@@ -978,6 +989,7 @@ impl Module for Dashboard {
                             self.press.reset();
                             self.kb.release_all(&mut out);
                             self.games.hidden();
+                            self.media.hidden();
                             self.pages.close();
                             self.ui.pointer_leave();
                             self.rail.hidden();
@@ -998,6 +1010,7 @@ impl Module for Dashboard {
                         self.st.over_game = *g;
                         self.kb.set_over_game(*g);
                         self.games.set_over_game(*g);
+                        self.media.set_over_game(*g);
                         self.pages.set_over_game(*g);
                         self.extra.page.set_over_game(*g);
                         self.rebuild = true;
@@ -1016,6 +1029,9 @@ impl Module for Dashboard {
                     }
                 }
                 Event::Pointer { panel: games::PANEL, hand, x, y, kind } => self.games.pointer(*hand, *x, *y, *kind, u.time_ns, &mut out),
+                Event::Pointer { panel, hand, x, y, kind } if media::PANELS.contains(panel) => {
+                    self.media.pointer(*panel, *hand, *x, *y, *kind, u.time_ns, &mut out)
+                }
                 Event::Pointer { panel: controls::PANEL, hand, x, y, kind } => self.controls_pointer(*hand, *x, *y, *kind, &mut out),
                 Event::Pointer { panel: pages::PANEL | patchbay::PANEL, hand, x, y, kind } => {
                     let mut next = self.next_cmd;
@@ -1103,6 +1119,7 @@ impl Module for Dashboard {
         out.windows = self.windows();
         let frame = self.frame;
         self.status.output(&frame, true, &mut out);
+        self.media.output(&frame, self.st.visible, u.time_ns, &mut out);
         let patchbay_open = self.pages.current() == Some(pages::Page::Audio);
         if patchbay_open {
             if let Some(hand) = self.ctl.cancel() {
@@ -1173,6 +1190,7 @@ impl Module for Dashboard {
         self.last_windows = None;
         self.dock_pose = None;
         self.status.resend();
+        self.media.resend();
         self.ctl.resend();
         self.pages.resend();
         Ok(())

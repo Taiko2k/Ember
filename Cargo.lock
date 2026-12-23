@@ -785,6 +785,7 @@ dependencies = [
  "serde_json",
  "shaderc",
  "toml",
+ "ureq",
  "wasm-encoder",
  "wasmtime",
  "xkbcommon",

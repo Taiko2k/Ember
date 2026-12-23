@@ -88,6 +88,19 @@ fn body(id: &str) -> Option<&'static str> {
         "icon:minimize" => {
             "<path d='M6 12h12' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/>"
         }
+        // Media bars
+        "icon:play" => {
+            "<path d='M8 5v14l11-7z' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/>"
+        }
+        "icon:pause" => {
+            "<path d='M7 5h3v14H7zM14 5h3v14h-3z' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/>"
+        }
+        "icon:previous" => {
+            "<path d='M18.5 5.5v13L8.5 12zM5.5 5.5v13' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/>"
+        }
+        "icon:next" => {
+            "<path d='M5.5 5.5v13l10-6.5zM18.5 5.5v13' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/>"
+        }
         // Dashboard rail (concept2): outline glyphs
         "icon:home" => {
             "<path d='M3.5 11L12 4l8.5 7M6 9.5V20h4.5v-5.5h3V20H18V9.5' fill='none' stroke='#fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/>"
@@ -278,7 +291,7 @@ mod tests {
 
     #[test]
     fn window_button_glyphs_share_the_stroke_and_round_caps() {
-        for id in ["icon:close", "icon:minimize", "icon:arrow-left", "icon:volume", "icon:settings", "icon:power", "icon:check", "icon:hide-all", "icon:keyboard"] {
+        for id in ["icon:close", "icon:minimize", "icon:arrow-left", "icon:volume", "icon:settings", "icon:power", "icon:check", "icon:hide-all", "icon:keyboard", "icon:play", "icon:pause", "icon:previous", "icon:next"] {
             let svg = builtin(id).unwrap_or_else(|| panic!("{id}"));
             assert!(svg.contains("stroke-width='1.7'") && svg.contains("stroke-linecap='round'"), "{id}");
         }

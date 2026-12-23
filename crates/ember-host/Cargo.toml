@@ -54,6 +54,8 @@ postcard = { version = "1.1", features = ["alloc"] }
 png = "0.18"
 # Steam's cached game icons are JPEGs (games sub-dock).
 zune-jpeg = "0.5"
+# Cover art behind https links (media bars).
+ureq = { version = "3", default-features = false, features = ["rustls"] }
 libc = "0.2"
 
 [dev-dependencies]

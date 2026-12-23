@@ -20,6 +20,9 @@
 //! `ember_block_game_input = true` (top level) stops controller input reaching the game while
 //! pointing at Ember; `--block-game-input` / `--no-block-game-input` override it for the session.
 //!
+//! `ember_web_covers = true` (top level) lets media bars load album covers behind https links;
+//! `--no-web-covers` turns it off for the session.
+//!
 //! Two more keys hold the preferred audio devices (pactl names, unset = desktop default):
 //! `ember_audio_output` and `ember_audio_input` (see panels/audio.rs).
 //!
@@ -69,11 +72,14 @@ pub struct Values {
     /// Hold the system button to save a screenshot (FEATURES 1.x).
     #[serde(default = "default_true")]
     pub screenshot_shortcut: bool,
+    /// Load album covers from the web for the media bars.
+    #[serde(default = "default_true")]
+    pub web_covers: bool,
 }
 
 impl Default for Values {
     fn default() -> Self {
-        Self { afterglow: default_afterglow(), afterglow_unavailable: false, agent: false, agent_backend: Backend::Codex, sounds: true, key_sounds: true, hover_haptics: true, block_game_input: true, screenshot_shortcut: true }
+        Self { afterglow: default_afterglow(), afterglow_unavailable: false, agent: false, agent_backend: Backend::Codex, sounds: true, key_sounds: true, hover_haptics: true, block_game_input: true, screenshot_shortcut: true, web_covers: true }
     }
 }
 
@@ -97,6 +103,7 @@ pub struct Overrides {
     pub hover_haptics: Option<bool>,
     pub block_game_input: Option<bool>,
     pub screenshot_shortcut: Option<bool>,
+    pub web_covers: Option<bool>,
 }
 
 // ---------------------------------------------------------------- the file
@@ -117,6 +124,9 @@ struct File {
     /// Hold the system button to take a screenshot (default true).
     #[serde(default = "default_true")]
     ember_screenshot_shortcut: bool,
+    /// Load album covers from the web (default true).
+    #[serde(default = "default_true")]
+    ember_web_covers: bool,
     /// Main speech model size: "large", "medium" or "small" (unset: the backend's default).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     voice_model_size: Option<String>,
@@ -169,6 +179,7 @@ fn parse(text: &str) -> Result<(Values, u32)> {
         hover_haptics: f.feedback.hover_haptics,
         block_game_input: f.ember_block_game_input,
         screenshot_shortcut: f.ember_screenshot_shortcut,
+        web_covers: f.ember_web_covers,
     };
     Ok((v, f.version))
 }
@@ -194,6 +205,7 @@ fn render(v: &Values, audio: &[Option<String>; 2], voice_size: Option<ember_voic
         ember_audio_input: audio[1].clone(),
         ember_block_game_input: v.block_game_input,
         ember_screenshot_shortcut: v.screenshot_shortcut,
+        ember_web_covers: v.web_covers,
         voice_model_size: voice_size.map(|m| m.as_str().to_string()),
         components: Components { agent: v.agent, agent_backend: v.agent_backend.id().into() },
         feedback: Feedback { sounds: v.sounds, key_sounds: v.key_sounds, hover_haptics: v.hover_haptics },
@@ -303,6 +315,7 @@ impl Store {
             hover_haptics: o.hover_haptics.unwrap_or(s.hover_haptics),
             block_game_input: o.block_game_input.unwrap_or(s.block_game_input),
             screenshot_shortcut: o.screenshot_shortcut.unwrap_or(s.screenshot_shortcut),
+            web_covers: o.web_covers.unwrap_or(s.web_covers),
         }
     }
 
@@ -357,6 +370,7 @@ impl Store {
         set(patch.hover_haptics, &mut s.hover_haptics, &mut o.hover_haptics);
         set(patch.block_game_input, &mut s.block_game_input, &mut o.block_game_input);
         set(patch.screenshot_shortcut, &mut s.screenshot_shortcut, &mut o.screenshot_shortcut);
+        set(patch.web_covers, &mut s.web_covers, &mut o.web_covers);
         let change = Change { old, new: self.effective() };
         self.pending = true;
         self.save()?;
@@ -655,6 +669,16 @@ mod tests {
         let s2 = Store::load(Some(p), Overrides::default());
         assert!(!s2.effective().screenshot_shortcut);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn web_covers_default_on_and_round_trip() {
+        assert!(parse("version = 1\n").unwrap().0.web_covers);
+        let p = dir("covers").join("settings.toml");
+        let load = |o| Store::load(Some(p.clone()), o);
+        assert!(!load(Overrides { web_covers: Some(false), ..Default::default() }).effective().web_covers);
+        assert!(!load(Overrides::default()).set(r#"{"web_covers":false}"#).unwrap().new.web_covers);
+        assert!(!load(Overrides::default()).effective().web_covers);
     }
 
     #[test]

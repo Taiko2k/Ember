@@ -78,6 +78,8 @@ src/
                 swapchain per module panel, ember-ui render on change, hit test)
   modules/      wasmtime runtime: a worker per module, a loader thread, epoch CPU limit,
                 swap/rollback/freeze, the retained output tree
+  media/        media players over MPRIS (mod.rs: worker and `media.*` host calls; model.rs: metadata,
+                which players get a bar; cover.rs: cover art) -> the `Media` bus signal
   context.rs    the state GetContext returns: lasers, gaze, windows, modules, env, recent actions
   dev/          org.ember.Dev (D-Bus);  stats.rs (HUD);  watch.rs (hot reload)
   bin/emberctl.rs

@@ -367,6 +367,8 @@ fn run_inner(
     let batteries = libmonado.then(crate::input::monado::Batteries::start);
     // Data for the dashboard's pages (apps, patch bay, system monitor, files).
     let mut pages = crate::pages::Pages::new(args.headless || args.fake_bridge, icons.clone());
+    // Media players (MPRIS) for the dashboard's media bars.
+    let mut media = if args.fake_bridge { crate::media::Media::fake(&icons) } else { crate::media::Media::start(icons.clone(), settings.effective().web_covers) };
     let mut audio_profile_started = false;
     // Voice models load on voice's worker thread; the agent process starts on the first request.
     // In-headset download of missing speech models (offer on a dictate press, progress, reload).
@@ -1912,6 +1914,9 @@ fn run_inner(
         if let Some(j) = games.as_mut().and_then(|g| g.poll_json()) {
             modules.broadcast(Topic::Bridge, Event::BusSignal { name: "Games".into(), body: j });
         }
+        if let Some(j) = media.poll_json() {
+            modules.broadcast(Topic::Bridge, Event::BusSignal { name: crate::media::SIGNAL.into(), body: j });
+        }
         if let Some(j) = voice.as_mut().and_then(|v| v.widget_json()) {
             last_voice_json = j.clone();
             modules.broadcast(Topic::Bridge, Event::BusSignal { name: "Voice".into(), body: j });
@@ -1998,6 +2003,7 @@ fn run_inner(
                         if let Some(j) = audio.last_json() {
                             modules.push_subscribed(module, Topic::Bridge, Event::BusSignal { name: crate::panels::audio::SIGNAL.into(), body: j });
                         }
+                        modules.push_subscribed(module, Topic::Bridge, Event::BusSignal { name: crate::media::SIGNAL.into(), body: media.json() });
                         if let Some(g) = &games {
                             modules.push_subscribed(module, Topic::Bridge, Event::BusSignal { name: "Games".into(), body: g.last_json().to_string() });
                         }
@@ -2092,6 +2098,8 @@ fn run_inner(
                                         None if args.fake_bridge => Ok(r#"[{"role":"head","percent":68,"charging":false},{"role":"left","percent":90,"charging":false},{"role":"right","percent":14,"charging":false},{"role":"tracker","percent":52,"charging":false}]"#.into()),
                                         None => Ok("[]".into()),
                                     }
+                                } else if name.starts_with("media.") {
+                                    media.call(name, args_json)
                                 } else if name == "games.quit" {
                                     games.as_ref().zip(rt.as_ref()).ok_or_else(|| "no games watcher in this mode".to_string()).and_then(|(g, r)| r.quit_game(g, args_json))
                                 } else {
@@ -2146,6 +2154,7 @@ fn run_inner(
                                     ui.select_sky(&mut env, new.afterglow);
                                     mpanels.mark_all_dirty();
                                 }
+                                media.set_web_covers(new.web_covers);
                                 crate::panels::settings::apply_feedback(&new, &args.sound, &mut haptics);
                                 let switched = std::mem::replace(&mut agent_backend, new.agent_backend) != new.agent_backend;
                                 if new.agent != agent.is_some() || (new.agent && switched) {

@@ -29,7 +29,7 @@ pub fn hover_haptics() -> bool {
 pub const KEY: &str = "ember_settings";
 
 /// A sky's picture on its card, px.
-const SKY_H: f32 = 116.0;
+const SKY_H: f32 = 104.0;
 
 /// The host's `Settings` signal.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -43,13 +43,14 @@ pub struct Values {
     pub hover_haptics: bool,
     pub block_game_input: bool,
     pub screenshot_shortcut: bool,
+    pub web_covers: bool,
     /// Whether the host can decode `CommandKind::Sound`.
     pub ui_sound_commands: bool,
 }
 
 impl Default for Values {
     fn default() -> Self {
-        Values { afterglow: false, afterglow_unavailable: false, agent: false, sounds: true, key_sounds: true, hover_haptics: true, block_game_input: true, screenshot_shortcut: true, ui_sound_commands: false }
+        Values { afterglow: false, afterglow_unavailable: false, agent: false, sounds: true, key_sounds: true, hover_haptics: true, block_game_input: true, screenshot_shortcut: true, web_covers: true, ui_sound_commands: false }
     }
 }
 
@@ -83,6 +84,7 @@ pub enum Field {
     HoverHaptics,
     BlockGameInput,
     ScreenshotShortcut,
+    WebCovers,
 }
 
 const CONTROLS: [Field; 2] = [Field::BlockGameInput, Field::ScreenshotShortcut];
@@ -97,6 +99,7 @@ impl Field {
             Field::HoverHaptics => "hover_haptics",
             Field::BlockGameInput => "block_game_input",
             Field::ScreenshotShortcut => "screenshot_shortcut",
+            Field::WebCovers => "web_covers",
         }
     }
 
@@ -108,6 +111,7 @@ impl Field {
             Field::HoverHaptics => "Hover haptics",
             Field::BlockGameInput => "Block game input",
             Field::ScreenshotShortcut => "Screenshot shortcut",
+            Field::WebCovers => "Load covers from the web",
         }
     }
 
@@ -119,6 +123,7 @@ impl Field {
             Field::HoverHaptics => "A light pulse when the laser reaches a control.",
             Field::BlockGameInput => "Stop controller input reaching the game while you point at Ember.",
             Field::ScreenshotShortcut => "Hold the system button to save a screenshot to Pictures/Ember.",
+            Field::WebCovers => "Some players only link to them.",
         }
     }
 
@@ -130,6 +135,7 @@ impl Field {
             Field::HoverHaptics => v.hover_haptics,
             Field::BlockGameInput => v.block_game_input,
             Field::ScreenshotShortcut => v.screenshot_shortcut,
+            Field::WebCovers => v.web_covers,
         }
     }
 
@@ -141,6 +147,7 @@ impl Field {
             Field::HoverHaptics => v.hover_haptics = on,
             Field::BlockGameInput => v.block_game_input = on,
             Field::ScreenshotShortcut => v.screenshot_shortcut = on,
+            Field::WebCovers => v.web_covers = on,
         }
     }
 }
@@ -507,9 +514,12 @@ impl Page {
 
         let controls = Self::card(&mut self.ui, third, "Controls", smoke);
         self.switch_rows(controls, &CONTROLS);
+        let display = Self::card(&mut self.ui, second, "Display", smoke);
+        self.switch_rows(display, &[Field::WebCovers]);
         if self.ui_scales.len() > 1 {
             let ui = &mut self.ui;
-            let display = Self::card(ui, second, "Display", smoke);
+            let rule = ui.fill("card_rule");
+            ui.add(display, Div::new().h(ui.dim("border.hair")).w_pct(1.0).fill(rule).no_shrink());
             let row = ui.add(display, Div::new().row().items(Align::CENTER).w_pct(1.0).gap(ui.dim("space.md")));
             let text = ui.add(row, Div::new().col().w(0.0).grow(1.0));
             ui.label(text, "App UI scale", "card_row");
@@ -719,7 +729,7 @@ mod tests {
     fn every_setting_is_on_the_board_and_sends_its_own_key() {
         assert!(Values::default().screenshot_shortcut);
         let mut p = opened();
-        for field in [Field::Agent, Field::Sounds, Field::KeySounds, Field::HoverHaptics, Field::BlockGameInput, Field::ScreenshotShortcut] {
+        for field in [Field::Agent, Field::Sounds, Field::KeySounds, Field::HoverHaptics, Field::BlockGameInput, Field::ScreenshotShortcut, Field::WebCovers] {
             let xy = p.page.switch_center(field).unwrap_or_else(|| panic!("{field:?} is missing"));
             let on = !field.get(&p.page.values);
             let mut out = Output::default();
@@ -737,7 +747,7 @@ mod tests {
         let frame = MainFrame::default().size;
         assert!(h / w <= frame.y / frame.x, "the board is {w} x {h} px, the window {frame} m");
         let display = p.page.ui.current().unwrap();
-        // Five or six cards and nothing behind them.
+        // Six cards and nothing behind them.
         let cards = display.prims.iter().filter(|p| matches!(p, ember_ui::display::Primitive::Glass { .. })).count();
         assert_eq!(cards, 6);
         assert!(display.prims.iter().all(|p| !matches!(p, ember_ui::display::Primitive::Rect { rect, fill, .. } if rect.w > w * 0.5 && *fill != Fill::None)));

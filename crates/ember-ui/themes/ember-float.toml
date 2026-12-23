@@ -191,6 +191,18 @@ status.pad = 12
 status.icon = 32
 status.battery_w = 35
 status.battery_h = 20
+# Media bars above the status row (margin: room for the card's shadow)
+media.w = 640
+media.h = 104
+media.margin = 20
+media.gap = 12
+media.pad = 12
+media.art = 80
+media.art_radius = 10
+media.art_icon = 48
+media.button = 52
+media.play = 60
+media.glyph = 26
 # Window controls under the main window
 controls.h = 44
 controls.grab_w = 204
@@ -353,6 +365,20 @@ tabular = true
 size = 22
 weight = 600
 color = "battery_low"
+tabular = true
+
+[text.media_title]
+size = 24
+weight = 500
+color = "text"
+[text.media_artist]
+size = 18
+weight = 400
+color = "text_variant"
+[text.media_time]
+size = 16
+weight = 400
+color = "text_dim"
 tabular = true
 
 [glass.default]

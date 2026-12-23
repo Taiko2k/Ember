@@ -44,6 +44,8 @@ const MIN_PANEL_SPAN: u32 = 64;
 const MAX_PANEL_EXTENT: u32 = 4096;
 /// The dashboard's page panels: apps and monitor, settings, audio.
 const PAGES: [PanelId; 3] = [PanelId(6), PanelId(20), PanelId(21)];
+/// The dashboard's media bars: they come and go with their players.
+const MEDIA: [PanelId; 3] = [PanelId(8), PanelId(9), PanelId(10)];
 const FADE_IN: Duration = Duration::from_millis(160);
 const FADE_OUT: Duration = Duration::from_millis(100);
 /// Size of a page as it starts to appear.
@@ -232,7 +234,7 @@ impl ModulePanels {
     }
 
     fn fades(&self, key: Key) -> bool {
-        key.0 == super::notice::HOST_MODULE || PAGES.contains(&key.1) && self.dashboard_curve.is_some_and(|(module, _)| key.0 == module)
+        key.0 == super::notice::HOST_MODULE || (PAGES.contains(&key.1) || MEDIA.contains(&key.1)) && self.dashboard_curve.is_some_and(|(module, _)| key.0 == module)
     }
 
     /// Redraws the panels that were removed a moment ago, fainter each time, and drops them after.

@@ -178,6 +178,18 @@ target/host/release/emberctl context
 `--headless --fake-bridge --fake-aim` does the same without OpenXR. Dock item x positions:
 read `lasers[1].widget` in `emberctl context` while moving the aim.
 
+## Media bars
+
+`--fake-bridge` shows three made-up players; their buttons work (`emberctl aim panel:8,618,72` is
+the lowest bar's next button, panels 8 to 10 are the bars). Without it the host follows the
+players on its session bus. In the headset:
+
+- [ ] With no player running there is no bar. Start one: its bar fades in above the status row, with cover, title and time.
+- [ ] Play, pause, skip and drag the progress line. The time follows, also after seeking in the player itself.
+- [ ] Start a second and third player, then close the first: its bar fades out and the others slide down.
+- [ ] Is the third bar comfortable to look at, at the smallest and the largest window size?
+- [ ] Turn off **Load covers from the web**: a player that links to its covers shows its icon.
+
 ## SteamVR headset checks
 
 These checks need a headset and an already running SteamVR session. Build from

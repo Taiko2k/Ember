@@ -34,6 +34,7 @@ ember-host [options]
   --module-deadline-ms N CPU limit per module call (250)
   --block-game-input     block the game's controller input while you point at Ember (default on)
   --no-block-game-input  never block the game's input (this session)
+  --no-web-covers        never load album covers from the web (this session)
   --no-system-buttons-ext
   --no-voice             do not load the speech model (B hold only logs)
   --voice-model FILE  --voice-partial-model FILE|none  --voice-source NAME  --voice-cpu  --voice-lang CODE
@@ -141,6 +142,7 @@ pub fn grants_for(name: &str) -> Vec<Capability> {
             Capability::Other("anchor".into()),
             Capability::Other("system".into()),
             Capability::Other("apps".into()),
+            Capability::Other("media".into()),
         ],
         "agent" => vec![Capability::Settings, Capability::Other("agent".into())],
         _ => vec![Capability::Settings],
@@ -258,6 +260,7 @@ pub fn parse() -> Result<Args> {
             "--module-deadline-ms" => a.module_deadline_ms = val("N")?.parse()?,
             "--block-game-input" => a.overrides.block_game_input = Some(true),
             "--no-block-game-input" => a.overrides.block_game_input = Some(false),
+            "--no-web-covers" => a.overrides.web_covers = Some(false),
             "--fake-bridge" => a.fake_bridge = true,
             "--theme" => a.theme = val("FILE")?.into(),
             "--aim-at" => a.aim_at = Some(val("TARGET")?),
