@@ -45,6 +45,8 @@ const MIN_PANEL_SPAN: u32 = 64;
 const MAX_PANEL_EXTENT: u32 = 4096;
 /// The dashboard's page panels: apps and monitor, settings, audio, files.
 const PAGES: [PanelId; 4] = [PanelId(6), PanelId(20), PanelId(21), crate::files::browser::PANEL];
+/// The large preview of a file.
+const PREVIEW: PanelId = crate::files::browser::PREVIEW;
 /// The dashboard's media bars: they come and go with their players.
 pub(super) const MEDIA: [PanelId; 3] = [PanelId(8), PanelId(9), PanelId(10)];
 const FADE_IN: Duration = Duration::from_millis(160);
@@ -245,7 +247,7 @@ impl ModulePanels {
     }
 
     fn fades(&self, key: Key) -> bool {
-        key.0 == super::notice::HOST_MODULE || (PAGES.contains(&key.1) || MEDIA.contains(&key.1)) && self.dashboard_curve.is_some_and(|(module, _)| key.0 == module)
+        key.0 == super::notice::HOST_MODULE || (PAGES.contains(&key.1) || key.1 == PREVIEW || MEDIA.contains(&key.1)) && self.dashboard_curve.is_some_and(|(module, _)| key.0 == module)
     }
 
     /// Redraws the panels that were removed a moment ago, fainter each time, and drops them after.
@@ -325,7 +327,7 @@ impl ModulePanels {
             } else {
                 1.0
             };
-            let grow = if fades { GROW_FROM + (1.0 - GROW_FROM) * opacity } else { 1.0 };
+            let grow = if fades && k.1 != PREVIEW { GROW_FROM + (1.0 - GROW_FROM) * opacity } else { 1.0 };
             let size = (p.desc.width_m, p.height_m());
             let has_size = size.0.is_finite() && size.1.is_finite() && size.0 > 0.0 && size.1 > 0.0;
             if let Some(s) = self.map.get_mut(k) {
