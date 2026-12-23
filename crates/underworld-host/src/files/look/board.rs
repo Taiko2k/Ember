@@ -28,7 +28,7 @@ const BAR: f32 = 38.0;
 const BAR_GAP: f32 = 6.0;
 const MORE: f32 = 20.0;
 /// Between the gizmo and the lowest bar.
-const ABOVE: f32 = 12.0;
+const ABOVE: f32 = 18.0;
 
 /// Where its parts are, px from the upper left corner.
 struct Places {
@@ -143,7 +143,7 @@ impl Look {
     pub(super) fn board(&mut self, b: &Board, picture: Option<&(String, (u32, u32))>, run: &str, lit: Option<usize>, origin: Vec2, out: &mut Vec<Primitive>) {
         let p = places(b);
         let moved = |r: Rect| Rect::new(origin.x + r.x, origin.y + r.y, r.w, r.h);
-        out.push(plate(moved(Rect::new(0.0, 0.0, p.size.x, p.size.y)), vertical(&[(0.0, Rgba::new(30, 36, 46, 248)), (1.0, Rgba::new(14, 17, 24, 252))]), 1.0, CYAN.with_alpha(0.45)));
+        out.push(plate(moved(Rect::new(0.0, 0.0, p.size.x, p.size.y)), vertical(&[(0.0, Rgba::new(30, 36, 46, 255)), (1.0, Rgba::new(14, 17, 24, 255))]), 1.0, CYAN.with_alpha(0.45)));
 
         let frame = moved(Rect::new(PAD, PAD, PICTURE.x, PICTURE.y));
         out.push(rounded(frame, 10.0, DARK.with_alpha(0.7), None));
@@ -167,7 +167,8 @@ impl Look {
             y += 15.5;
         }
         y += 5.0;
-        for l in self.wrap(&b.outcome, 12.0, room, 2) {
+        let lines: Vec<_> = b.outcome.lines().flat_map(|l| self.wrap(l, 12.0, room, 2)).collect();
+        for l in lines {
             self.text(&l, 12.0, 700, if b.problem { RED } else { CYAN }, x, y, room + 2.0, out);
             y += 15.0;
         }
@@ -213,9 +214,9 @@ impl Look {
             let (tone, ink) = match b.doing {
                 Doing::Running(_) => (CYAN, 1.0),
                 Doing::Failed => (RED, 1.0),
-                Doing::Waiting => (PALE, 0.55),
+                Doing::Waiting => (PALE, 0.65),
             };
-            out.push(rounded(r, 10.0, Rgba::new(18, 22, 30, 246), None));
+            out.push(rounded(r, 10.0, Rgba::new(18, 22, 30, 255), None));
             if let Doing::Running(Some(percent)) = b.doing {
                 out.push(Primitive::PushClip { rect: r, radii: Radii::all(10.0) });
                 let done = Rect::new(r.x, r.y, r.w * f32::from(percent.min(100)) / 100.0, r.h);
@@ -238,7 +239,7 @@ impl Look {
         }
         if s.more > 0 {
             let r = Rect::new(size.x * 0.5 - 42.0, 1.0, 84.0, MORE - 1.0);
-            out.push(rounded(r, 9.0, Rgba::new(18, 22, 30, 246), Some((1.0, PALE.with_alpha(0.25)))));
+            out.push(rounded(r, 9.0, Rgba::new(18, 22, 30, 255), Some((1.0, PALE.with_alpha(0.25)))));
             self.centered(&format!("+{} more", s.more), 11.0, 600, PALE, r.x, r.y + 2.0, r.w, out);
         }
         list.font_table_hash = Some(self.fonts.table_info().hash);

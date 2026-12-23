@@ -85,7 +85,8 @@ impl Maker for Converter {
     fn designs(&self) -> Vec<Design> {
         vec![Design {
             id: VIDEO.into(),
-            label: "Video converter".into(),
+            // As long as the drawer has room for.
+            label: "Convert video".into(),
             icon: "file:video".into(),
             inputs: vec![InputDesign { id: INPUT.into(), label: "Video".into(), takes: Takes::Files, kinds: vec![Kind::Video], extensions: Vec::new() }],
             output: true,
@@ -468,7 +469,7 @@ impl Keeper {
         (b.problem, b.ready) = (false, true);
         let name = g.settings.format.name();
         let most: Option<u64> = plans.iter().map(|p| p.most).sum();
-        let at_most = most.map(|m| format!(", {} {}", if g.settings.format == settings::Format::Audio { "about" } else { "at most" }, human(m))).unwrap_or_default();
+        let at_most = most.map(|m| format!("\n{} {}", if g.settings.format == settings::Format::Audio { "about" } else { "at most" }, human(m))).unwrap_or_default();
         b.outcome = match &plans[..] {
             [one] if sources.len() == 1 => match one.size {
                 Some((w, h)) => format!("{w} × {h} {name}{at_most}"),

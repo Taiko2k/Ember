@@ -303,7 +303,7 @@ impl Object {
             Stuff::Folder(files) if !files.is_empty() => Some("It is saved nowhere. The files stay where they are"),
             Stuff::Text(t) if !t.text().trim().is_empty() => Some("Its text is saved nowhere"),
             Stuff::Files if self.text_dirty() => Some("Your text changes have not been saved"),
-            Stuff::Gizmo(g) if g.unfinished() => Some("It is still working. What isn't finished is stopped"),
+            Stuff::Gizmo(g) if g.unfinished() => Some("Unfinished work will be stopped"),
             _ => None,
         }
     }
