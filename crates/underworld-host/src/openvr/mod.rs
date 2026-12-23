@@ -21,7 +21,7 @@ use ash::vk;
 use underworld_openvr_sys as vr;
 use glam::{Quat, Vec3};
 use openxr as xr;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const STANDING: vr::ETrackingUniverseOrigin = vr::ETrackingUniverseOrigin_TrackingUniverseStanding;
 
@@ -42,6 +42,8 @@ pub struct VrRuntime {
     period_ms: f32,
     photons: f32,
     head: Option<(Vec3, Quat)>,
+    pads: [Option<crate::legend::Pad>; 2],
+    pads_read: Option<Instant>,
     pub(crate) timeouts: u64,
 }
 
@@ -81,6 +83,8 @@ impl VrRuntime {
                 period_ms,
                 photons,
                 head: None,
+                pads: [None; 2],
+                pads_read: None,
                 timeouts: 0,
             },
         ))
@@ -152,6 +156,11 @@ impl VrRuntime {
         if running && let Some(watch) = &mut self.games {
             watch.tick(&self.api);
         }
+        if running && self.pads_read.is_none_or(|t| t.elapsed() > Duration::from_secs(2)) {
+            self.pads_read = Some(Instant::now());
+            self.pads = [vr::ETrackedControllerRole_TrackedControllerRole_LeftHand, vr::ETrackedControllerRole_TrackedControllerRole_RightHand]
+                .map(|role| Some(crate::legend::Pad::of_steamvr(&self.api.controller(role)?)));
+        }
     }
     pub fn begin_frame(&mut self) -> Result<FrameInfo> {
         self.transfers.wait()?;
@@ -218,6 +227,9 @@ impl VrRuntime {
     }
     pub fn pulse(&mut self, hand: usize, strength: f32, ms: u32) {
         self.input.pulse(&self.api, hand, strength, ms);
+    }
+    pub fn pads(&self) -> [Option<crate::legend::Pad>; 2] {
+        self.pads
     }
     pub fn set_input_block(&mut self, on: bool) {
         self.input.block = on && self.focused;

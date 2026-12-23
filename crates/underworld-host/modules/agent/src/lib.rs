@@ -13,6 +13,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use underworld_proto::display::Fill;
+use underworld_proto::hints::{Button as HintButton, Hint, SET_CALL, SetHints, Way};
 use underworld_proto::guest::{LOG_INFO, LOG_WARN, Module, log_string};
 use underworld_proto::{
     Button, Capability, Command, CommandId, CommandKind, Event, Hand, Init, ModuleInfo, Output, PanelDesc, PanelId, PanelUpdate, Placement,
@@ -489,6 +490,15 @@ impl AgentModule {
         sync(&mut self.transcript, TRANSCRIPT, transcript_wanted, tr_place, &|s| s[0] * TRANSCRIPT_MM, false, out);
         sync(&mut self.bubbles, BUBBLES, bubbles_wanted, bub_place, &|s| s[0] * MM_PER_PX, true, out);
         sync(&mut self.stop, STOP, stop_wanted, stop_place, &|s| s[0] * MM_PER_PX, true, out);
+        if self.full {
+            // For the control legend; the transcript takes no input.
+            for (panel, scrolls) in [(BUBBLES, true), (STOP, false)] {
+                let mut hints = [HintButton::Trigger, HintButton::A].map(|b| Hint::new(b, Way::Press, "Press")).to_vec();
+                hints.extend(scrolls.then(|| Hint::new(HintButton::Stick, Way::UpDown, "Scroll")));
+                let args_json = serde_json::to_string(&SetHints { panel: panel.0, hints }).unwrap_or_default();
+                out.commands.push(Command { id: CommandId(0), kind: CommandKind::Host { name: SET_CALL.into(), args_json } });
+            }
+        }
         self.full = false;
     }
 }

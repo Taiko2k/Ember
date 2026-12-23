@@ -14,6 +14,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
+use crate::input::hints::Button as HintButton;
 use glam::Vec3;
 
 pub use area::{Area, Handle, Turn};
@@ -134,6 +135,11 @@ impl Crop {
 
     pub fn wish(&self) -> Wish {
         Wish { part: self.on.then_some(self.area), turn: self.turn, format: self.format.or(self.facts.own).unwrap_or(Format::Png) }
+    }
+
+    /// What its button says.
+    pub fn verb(&self) -> &'static str {
+        self.wish().verb(self.facts.own)
     }
 
     /// Of the result, px.
@@ -545,18 +551,26 @@ impl Files {
         self.feel.push(Feel::Click(hand));
     }
 
+    /// The mark that a grip would take.
+    pub(super) fn on_mark(&self, hand: usize) -> Option<(u32, Handle)> {
+        let (Some((id, Part::Crop(handle))), Some(at)) = (self.on_part[hand], self.crops.aims[hand]) else { return None };
+        let body = &self.objects[&id].body;
+        let (away, on) = body.beside(at, Vec3::ZERO, body.half, self.eye)?;
+        let reaches = away > 0.0 && body.distance(at.0) <= GRIP_REACH;
+        (!reaches && self.crop_face(id)?.handle_at(on, away) == Some((handle, true))).then_some((id, handle))
+    }
+
+    /// The button that this hand holds a part of a frame with.
+    pub(super) fn pulls_crop(&self, hand: usize) -> Option<HintButton> {
+        self.crops.pulls[hand].as_ref()?;
+        Some(if self.gripping[hand] { HintButton::Grip } else { HintButton::Trigger })
+    }
+
     /// The grip went down: on one of the marks it takes that, and not the gizmo. A hand that reaches
     /// for the gizmo itself gets the gizmo, whatever its laser is on.
     pub(super) fn grip_handle(&mut self, hand: usize, at: Pose) -> bool {
-        let Some((id, Part::Crop(handle))) = self.on_part[hand] else { return false };
-        let Some(face) = self.crop_face(id) else { return false };
-        let body = &self.objects[&id].body;
-        let Some((away, on)) = body.beside(at, Vec3::ZERO, body.half, self.eye) else { return false };
-        let reaches = away > 0.0 && body.distance(at.0) <= GRIP_REACH;
-        if reaches || face.handle_at(on, away) != Some((handle, true)) {
-            return false;
-        }
         self.crops.aims[hand] = Some(at);
+        let Some((id, handle)) = self.on_mark(hand) else { return false };
         self.take_handle(hand, id, handle);
         self.crops.pulls[hand].is_some()
     }

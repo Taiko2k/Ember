@@ -2,6 +2,8 @@
 //! buttons. While something it needs is missing: a question mark, the one node for that, and the
 //! buttons that help. Also the sheet of the text gizmo.
 
+use std::sync::Arc;
+
 use underworld_proto::display::{Border, Fill, Image, Primitive, Radii, Rect, Rgba, Shadow};
 use glam::Vec2;
 
@@ -48,6 +50,8 @@ pub struct Face {
     pub busy: Option<(Option<u8>, String)>,
     /// The crop gizmo, once it has a picture.
     pub crop: Option<CropFace>,
+    /// It is the control legend, and shows only this.
+    pub legend: Option<Arc<crate::legend::Sheet>>,
 }
 
 impl Face {
@@ -71,6 +75,7 @@ impl Face {
             question: g.needs.as_ref().map(|n| n.text.clone()),
             busy: g.busy.clone(),
             crop,
+            legend: (g.design.id == super::super::legend::LEGEND).then(|| g.legend.clone()),
         }
     }
 
@@ -81,6 +86,9 @@ impl Face {
     fn size(&self) -> Vec2 {
         if let Some(c) = &self.crop {
             return c.sheet_px();
+        }
+        if self.legend.is_some() {
+            return super::legend::SIZE;
         }
         Vec2::new(WIDTH, HEAD + self.text() + self.rows.len() as f32 * ROW + self.buttons.len() as f32 * (BUTTON + 6.0) + PAD + 4.0)
     }
@@ -136,6 +144,9 @@ impl Look {
         if let Some(c) = &f.crop {
             self.crop_face(f, c, origin, out);
             return self.inputs(f, origin, out);
+        }
+        if let Some(sheet) = &f.legend {
+            return self.legend(sheet, origin, out);
         }
         let size = f.size();
         let sheet = Rect::new(origin.x, origin.y, size.x, size.y);

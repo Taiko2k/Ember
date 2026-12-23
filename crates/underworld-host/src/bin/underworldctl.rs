@@ -11,6 +11,7 @@
 //!   underworldctl get-snapshot [ID] GetSnapshot (0 / none = latest)
 //!   underworldctl aim TARGET       SetAim (--fake-aim): dock:X,Y | win:N,X,Y | default
 //!   underworldctl voice ACTION [ARG]  dictate-start|dictate-stop|agent-start|agent-stop|cancel|stop|say TEXT|phrase TEXT|approve [ID]|deny [ID]|state
+//!   underworldctl pads [NAME]      Controllers that the control legend shows: index | touch | generic | simple | steamvr:TYPE; none = the real ones
 //!   underworldctl click [BUTTON]   Click (--fake-aim): left (default) | right
 
 use anyhow::{Context, Result, bail};
@@ -65,13 +66,17 @@ fn run() -> Result<()> {
             let b = args.get(1).map(String::as_str).unwrap_or("left");
             proxy.call_method("Click", &(b,)).context("Click")?;
         }
+        Some("pads") => {
+            let name = args.get(1).map(String::as_str).unwrap_or("");
+            proxy.call_method("Pads", &(name,)).context("Pads")?;
+        }
         Some("voice") => {
             let a = args.get(1).context("voice ACTION [ARG]")?;
             let arg = args.get(2..).map(|r| r.join(" ")).unwrap_or_default();
             let r: String = proxy.call("Voice", &(a.as_str(), arg.as_str())).context("Voice")?;
             println!("{r}");
         }
-        _ => bail!("usage: underworldctl voice ACTION [ARG] |  underworldctl capture [DIR] | screenshot | reload | list | toggle | stats | context | snapshot [LABEL] | get-snapshot [ID] | aim TARGET | click [left|right]"),
+        _ => bail!("usage: underworldctl voice ACTION [ARG] |  underworldctl capture [DIR] | screenshot | reload | list | toggle | stats | context | snapshot [LABEL] | get-snapshot [ID] | aim TARGET | pads [NAME] | click [left|right]"),
     }
     Ok(())
 }

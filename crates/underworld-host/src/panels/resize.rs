@@ -8,6 +8,7 @@ use glam::{Quat, Vec2, Vec3};
 use serde_json::Value;
 
 use super::placement::WinPanel;
+use crate::input::hints::{Button, Hints};
 use crate::xr::surface;
 
 /// After release, keep the requested grip position this long if the layout never reports the size.
@@ -126,6 +127,13 @@ fn slot(s: Source) -> usize {
 impl Resizer {
     pub fn dragging_hand(&self) -> Option<usize> {
         self.drag.as_ref().map(|d| d.hand)
+    }
+
+    /// While `hand` resizes.
+    pub fn held_hints(&self, hand: usize, out: &mut Hints) {
+        if let Some(d) = self.drag.as_ref().filter(|d| d.hand == hand) {
+            out.release(if d.src == Source::Trigger { Button::Trigger } else { Button::Grip }, "Set size");
+        }
     }
 
     /// Whether this hand's trigger/grip events belong to the resize (the app must not also use them).

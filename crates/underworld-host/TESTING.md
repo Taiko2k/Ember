@@ -180,6 +180,15 @@ target/host/release/underworldctl context
 `--headless --fake-bridge --fake-aim` does the same without OpenXR. Dock item x positions:
 read `lasers[1].widget` in `underworldctl context` while moving the aim.
 
+## Control legend
+
+Take "Controls" out of the gizmo drawer. Without a headset, `underworldctl pads index` (or `touch`, `generic`, `simple`,
+`steamvr:knuckles`, `steamvr:vive_controller`) sets the controllers it shows; without a name it shows the real ones again.
+`UNDERWORLD_LEGEND_OUT=DIR cargo test -p underworld-host legend_pictures -- --ignored` draws it straight on for each controller.
+
+- [ ] In the headset: the drawing is that of the controllers in use, the texts can be read at arm's length, and the texts of each hand follow what it points at and holds.
+- [ ] Every text is true for the button it is at, also with SteamVR.
+
 ## Media bars
 
 `--fake-bridge` shows three made-up players; their buttons work (`underworldctl aim panel:8,618,72` is

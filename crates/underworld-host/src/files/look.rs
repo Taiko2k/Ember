@@ -9,6 +9,7 @@ mod crop;
 mod folder;
 mod gizmo;
 mod gun;
+mod legend;
 mod menu;
 mod pills;
 pub mod player;
@@ -135,6 +136,9 @@ impl Kind {
 
 /// The picture of a kind, by its image id.
 pub fn icon_svg(id: &str) -> Option<String> {
+    if let Some(pad) = id.strip_prefix("file:pad-") {
+        return legend::pads::svg(pad);
+    }
     let path = match id.strip_prefix("file:")? {
         "document" => "M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6",
         "image" => "M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M15.5 8.5h.01",
@@ -159,6 +163,7 @@ pub fn icon_svg(id: &str) -> Option<String> {
         "more" => "M9 5l7 7-7 7",
         "gizmos" => "M12 3l8 4.500v9L12 21l-8-4.500v-9zM4 7.500l8 4.500 8-4.500M12 12v9",
         "gun" => "M3 7.500h17.500v4.500H12.500l-1 3H9.500L8 20H4l1.800-8H3zM16 7.500V5",
+        "legend" => "M8 3.500h8a2 2 0 012 2V11a6 6 0 01-3 5.200V20a1 1 0 01-1 1h-4a1 1 0 01-1-1v-3.800A6 6 0 016 11V5.500a2 2 0 012-2zM12 10.500a1.800 1.800 0 10.01 0M9.500 6.500h.01M14.500 6.500h.01",
         "into" => "M3 12h13M11 6.500L16.500 12 11 17.500M20.500 4.500v15",
         "out" => "M12 3v13M6.500 11L12 16.500 17.500 11M4.500 20.500h15",
         "clock" => "M20.500 12a8.500 8.500 0 11-17 0 8.500 8.500 0 0117 0zM12 7v5.500l3.500 2",
@@ -167,7 +172,7 @@ pub fn icon_svg(id: &str) -> Option<String> {
         _ => return None,
     };
     // Those of the nodes and the menu are shown small.
-    let width = if matches!(id, "file:copy" | "file:move" | "file:folder-small" | "file:open" | "file:away" | "file:trash" | "file:more" | "file:rename" | "file:no" | "file:into" | "file:gizmos" | "file:manager" | "file:out" | "file:clock") { 2.0 } else { 1.3 };
+    let width = if matches!(id, "file:copy" | "file:move" | "file:folder-small" | "file:open" | "file:away" | "file:trash" | "file:more" | "file:rename" | "file:no" | "file:into" | "file:gizmos" | "file:manager" | "file:legend" | "file:out" | "file:clock") { 2.0 } else { 1.3 };
     Some(format!(
         "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='{path}' fill='none' stroke='#fff' stroke-width='{width}' stroke-linecap='round' stroke-linejoin='round'/></svg>"
     ))

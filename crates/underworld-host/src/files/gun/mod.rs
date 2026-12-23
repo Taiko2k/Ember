@@ -19,6 +19,7 @@ use glam::{Mat3, Mat4, Quat, Vec2, Vec3};
 use underworld_proto::PanelId;
 use underworld_proto::display::DisplayList;
 
+use super::browser::PreviewOwner;
 use super::desk::{After, Did};
 use super::drag::Button;
 use super::gizmo::{self, Design, InputDesign, Takes, Value};
@@ -28,7 +29,7 @@ use super::preview::{Entry, Found};
 use super::{Feel, Files, Object, PANELS, Pose, REPEAT, Stuff, make};
 use crate::gfx::icons::Icons;
 use crate::gfx::mesh;
-use latch::Latch;
+pub use latch::Latch;
 use magazine::{Dest, Magazine};
 use model::{Model, Screen};
 use shots::{Order, Shot, Shots};
@@ -105,6 +106,14 @@ struct Aim {
     spot: Spot,
     ray: (Vec3, Vec3),
     end: Vec3,
+}
+
+/// What the buttons of a hand with a gun do.
+pub(super) struct Says {
+    /// A shot moves the file, or copies it. None: there is nothing to shoot, or nowhere to.
+    pub shot: Option<bool>,
+    pub skips: bool,
+    pub latch: Latch,
 }
 
 /// Where a shot would go.
@@ -275,20 +284,7 @@ impl Object {
 }
 
 impl Files {
-    // ---- seams, for the orchestrator to connect with `files::Files::browser_target` and
-    // `files::Files::show_preview` of the file manager page
-
-    /// SEAM: the folder that the laser of this hand points at on the file manager page.
-    fn page_target(&self, _hand: usize) -> Option<PathBuf> {
-        None
-    }
-
-    /// SEAM: the file that is ready also shows left of the system icons; none without a gun in a
-    /// hand. Called every frame.
-    fn preview_ready(&mut self, _file: Option<PathBuf>) {}
-
     /// What a shot now does on that page, for its glow: the gun, whether it moves, and the folder.
-    #[allow(dead_code, reason = "for the file manager page, which comes with its own branch")]
     pub(super) fn gun_page(&self, hand: usize) -> Option<(u32, bool, PathBuf)> {
         let id = self.gun_in(hand)?;
         let on_page = matches!(self.objects[&id].gun()?.aim.as_ref()?.spot, Spot::Page(_));
@@ -305,13 +301,11 @@ impl Files {
         self.objects.iter().find(|(_, o)| o.gun().is_some() && o.body.holder() == Some(hand)).map(|(id, _)| *id)
     }
 
-    /// For the control legend. None: no gun in this hand. Else whether it moves files or copies
-    /// them, if it has a folder, and whether one is ready to be shot.
-    #[allow(dead_code, reason = "the control legend comes with another branch")]
-    pub fn gun_mode(&self, hand: usize) -> Option<(Option<bool>, bool)> {
-        let id = self.gun_in(hand)?;
-        let node = self.gun_node(id);
-        Some(((node != Node::Input(0)).then_some(node == Node::Move), self.objects[&id].gun()?.magazine.active().is_some()))
+    /// For the control legend.
+    pub(super) fn gun_says(&self, id: u32) -> Option<Says> {
+        let gun = self.objects.get(&id)?.gun()?;
+        let shot = self.gun_target(id).is_ok().then(|| self.gun_node(id) == Node::Move);
+        Some(Says { shot, skips: gun.magazine.len() > 0, latch: gun.latch })
     }
 
     fn gun(&mut self, id: u32) -> Option<&mut Gun> {
@@ -368,7 +362,7 @@ impl Files {
         let (spot, len) = match (near, behind) {
             (Some((object, d)), _) => (Spot::Object(object), d),
             (None, Behind::Window(key)) => (Spot::Window(key.into()), len),
-            (None, Behind::Panel) => (self.page_target(hand).map_or(Spot::Panel, Spot::Page), len),
+            (None, Behind::Panel) => (self.browser_target(hand).map_or(Spot::Panel, Spot::Page), len),
             (None, Behind::Nothing) => (Spot::Nothing, len),
         };
         let lands = spot != Spot::Nothing;
@@ -583,7 +577,8 @@ impl Files {
         for (id, path, why) in failed {
             self.shot_failed(id, &path, None, why);
         }
-        self.preview_ready(ready);
+        // Also left of the system icons.
+        self.show_preview(PreviewOwner::Gun, ready);
     }
 
     /// A picture that was asked for.
@@ -619,6 +614,7 @@ impl Files {
                 if moved {
                     done.iter().for_each(|(from, to)| self.now_at(from, to));
                 }
+                self.browser.touch();
                 self.came_into(&done);
                 if let Some(why) = problem {
                     return self.shot_failed(object, &path, Some(&Dest::Folder(to)), &why);

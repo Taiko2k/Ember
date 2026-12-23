@@ -13,6 +13,7 @@ use serde_json::Value;
 
 use super::placement::WinPanel;
 use super::resize::{self, Frame, GripTarget, Shown};
+use crate::input::hints::{Button, Hints, Way};
 use crate::modules::retained::Retained;
 use crate::xr::math::proto_pose;
 use crate::xr::surface;
@@ -41,6 +42,18 @@ pub enum Target {
     Scale { index: usize, frame: Frame, x: f32 },
     /// The bar that carries a detached window: `local` is the point from the window's centre.
     Move { index: usize, local: Vec2, world: Vec3 },
+}
+
+/// The laser is on it.
+pub fn hints(target: &Target, out: &mut Hints) {
+    match target {
+        Target::Resize(_) => {
+            out.press("Resize");
+            out.add(Button::Grip, Way::Press, "Resize");
+        }
+        Target::Scale { .. } => out.press("Set size"),
+        Target::Move { .. } => out.press("Move"),
+    }
 }
 
 /// The dashboard's grab bar (`controls.*` in the theme), for the detached windows. Metres.
@@ -251,6 +264,13 @@ impl WindowControls {
             let depth = (p.pos - origin).dot(*normal) * *normal;
             p.pos = *origin + depth + (p.pos - origin - depth) * *factor;
             scale_panel(p, *factor);
+        }
+    }
+
+    /// While `hand` drags the slider.
+    pub fn held_hints(&self, hand: usize, out: &mut Hints) {
+        if self.dragging_hand() == Some(hand) {
+            out.release(Button::Trigger, "Set size");
         }
     }
 

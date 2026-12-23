@@ -74,7 +74,6 @@ const HISTORY: usize = 60;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PreviewOwner {
     /// The file that the sort gun has loaded.
-    #[allow(dead_code, reason = "the sort gun comes with its own branch")]
     Gun,
     /// The one under a laser on the page.
     Browser,
@@ -755,7 +754,8 @@ impl Files {
         let was = std::mem::replace(&mut self.browser.aimed, aimed.map(|a| (a.1, a.2)));
         if self.browser.aimed != was {
             self.browser.news[0] = true;
-            if let Some((hand, ..)) = aimed {
+            // A gun says so itself, wherever it points.
+            if let Some((hand, ..)) = aimed.filter(|a| self.gun_in(a.0).is_none()) {
                 self.feel.push(Feel::Hover(hand));
             }
         }
@@ -859,7 +859,6 @@ impl Files {
 
     /// Shows a file in the large preview to the left of the system icons, or takes it away. The gun's
     /// file wins over the one under the laser.
-    #[allow(dead_code, reason = "the sort gun comes with its own branch")]
     pub fn show_preview(&mut self, owner: PreviewOwner, file: Option<PathBuf>) {
         self.browser.wanted[owner as usize] = file;
     }
@@ -885,6 +884,17 @@ impl Files {
         let Some(entry) = b.rows.get(i).map(|r| r.entry.clone()) else { return false };
         b.press = Some(Press { hand, entry, px, at });
         true
+    }
+
+    /// The laser is on a file of the page, which nothing else is in front of: whether it is a folder.
+    pub(super) fn item_on_page(&self, hand: usize) -> Option<bool> {
+        let Some(Spot { on: On::Item(i), .. }) = self.browser.spots[hand] else { return None };
+        self.browser.rows.get(i).map(|r| r.entry.kind == Kind::Folder)
+    }
+
+    /// The same for one that the trigger is held on, and that is not dragged yet.
+    pub(super) fn pressed_on_page(&self, hand: usize) -> Option<bool> {
+        self.browser.press.as_ref().filter(|p| p.hand == hand).map(|p| p.entry.kind == Kind::Folder)
     }
 
     fn drag_from_page(&mut self) {
@@ -960,8 +970,12 @@ impl Files {
         Some((pull.object?, Action::Move))
     }
 
-    /// The object that would go into a folder if the hand let go now, how, and into which.
+    /// The object that would go into a folder if the hand let go now, how, and into which. Of a gun
+    /// it is what a shot would do.
     pub(super) fn page_drop(&self, hand: usize) -> Option<(u32, Action, PathBuf)> {
+        if self.gun_in(hand).is_some() {
+            return self.gun_page(hand).map(|(id, moved, folder)| (id, if moved { Action::Move } else { Action::Copy }, folder));
+        }
         let folder = self.browser_target(hand)?;
         let (id, action) = self.page_item(hand)?;
         let o = self.objects.get(&id)?;
@@ -979,7 +993,7 @@ impl Files {
 
     /// A held object is let go over the page. False: not to go into it.
     pub(super) fn drop_on_page(&mut self, hand: usize) -> bool {
-        if !self.holding(hand) {
+        if !self.holding(hand) || self.gun_in(hand).is_some() {
             return false;
         }
         let Some((id, action, folder)) = self.page_drop(hand) else { return false };
@@ -1362,12 +1376,14 @@ mod tests {
         assert_eq!(name(&r), "new.txt", "for a moment between two files");
         (0..20).for_each(|_| r.frame());
         assert_eq!(name(&r), "", "a folder has none");
-        r.files.show_preview(PreviewOwner::Gun, Some(r.home("old.txt")));
         r.point(Some(r.item("new.txt")));
-        assert_eq!(name(&r), "old.txt");
-        r.files.show_preview(PreviewOwner::Gun, None);
-        r.frame();
-        assert_eq!(name(&r), "new.txt");
+        // A frame of all objects asks the guns, and there is none.
+        for (ready, wanted) in [(Some(r.home("old.txt")), "old.txt"), (None, "new.txt")] {
+            r.files.show_preview(PreviewOwner::Gun, ready);
+            let (now, icons, stores) = (r.now, r.files.icons.clone(), r.files.stage.stores.clone());
+            r.files.browser.frame_large(&icons, &stores, now);
+            assert_eq!(name(&r), wanted);
+        }
     }
 
     #[test]

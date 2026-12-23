@@ -56,7 +56,7 @@ pub struct CropFace {
 fn pill(c: &Crop, control: Control) -> Option<Pill> {
     let offer = c.offers(control)?;
     let (label, icon) = match control {
-        Control::Run => (c.wish().verb(c.facts.own), None),
+        Control::Run => (c.verb(), None),
         Control::Switch => ("Crop", None),
         Control::Shape(i) => (SHAPES[i].0, None),
         Control::Turn(Turn::LEFT) => ("Left", Some("file:turn-left")),

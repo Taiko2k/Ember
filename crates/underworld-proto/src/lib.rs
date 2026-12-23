@@ -27,6 +27,7 @@
 extern crate alloc;
 
 pub mod display;
+pub mod hints;
 pub mod object;
 pub mod scene;
 pub mod windows;

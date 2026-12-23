@@ -167,7 +167,8 @@ fn a_wire_says_whether_it_copies_or_moves() {
     // Only the other mode: the place in the list stays.
     r.load(Node::Move);
     assert_eq!((r.files.gun_node(r.gun), r.ready()), (Node::Move, "2.txt".into()));
-    assert_eq!(r.files.gun_mode(H), Some((Some(true), true)));
+    let says = r.files.gun_says(r.gun).unwrap();
+    assert!(says.shot.is_none() && says.skips, "aimed at nothing");
     // From its own input: what it lands on decides.
     let (gun, source) = (r.gun, r.source);
     r.files.let_go(0.0);

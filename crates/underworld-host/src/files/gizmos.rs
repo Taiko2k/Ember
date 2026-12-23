@@ -44,7 +44,7 @@ impl Meet {
 }
 
 impl Files {
-    /// Scaffolds bring theirs here.
+    /// Underworld's own ones that work, and later those of scaffolds.
     pub fn add_maker(&mut self, maker: Box<dyn Maker>) {
         self.makers.push(maker);
     }

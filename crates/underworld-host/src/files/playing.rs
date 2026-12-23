@@ -195,6 +195,11 @@ impl Files {
         Some(distance)
     }
 
+    /// The object whose bar this hand drags.
+    pub(super) fn bar_of(&self, hand: usize) -> Option<u32> {
+        self.stage.bar.filter(|b| b.0 == hand).map(|b| b.1)
+    }
+
     /// The trigger of this hand went up.
     pub fn release_bar(&mut self, hand: usize) {
         let Some((_, id)) = self.stage.bar.take_if(|b| b.0 == hand) else { return };

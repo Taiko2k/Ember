@@ -216,6 +216,20 @@ impl Api {
             default
         }
     }
+    /// SteamVR's name for the kind of controller in this hand, as in its binding files.
+    pub fn controller(&self, role: vr::ETrackedControllerRole) -> Option<String> {
+        let (mut name, mut err) = ([0u8; 64], 0);
+        unsafe {
+            let device = self.system.GetTrackedDeviceIndexForControllerRole.unwrap()(role);
+            if device == u32::MAX {
+                return None;
+            }
+            let kind = vr::ETrackedDeviceProperty_Prop_ControllerType_String;
+            self.system.GetStringTrackedDeviceProperty.unwrap()(device, kind, name.as_mut_ptr().cast(), name.len() as u32, &mut err);
+        }
+        let name = CStr::from_bytes_until_nul(&name).ok()?.to_str().ok()?;
+        (err == 0 && !name.is_empty()).then(|| name.to_owned())
+    }
 }
 
 fn extensions(query: impl Fn(*mut c_char, u32) -> u32) -> Result<Vec<CString>> {

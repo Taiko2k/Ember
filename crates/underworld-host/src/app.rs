@@ -550,6 +550,10 @@ fn run_inner(
     let mut block_machine = crate::input::block::BlockMachine::default();
     let mut block_worker = libmonado.then(|| crate::input::block::BlockWorker::spawn(PlaySpace::connect, crate::input::block::RESCAN));
     let mut btn_down = 0u32;
+    // The control legend (legend.rs), and controllers for it without a headset.
+    let mut legend = crate::legend::Legend::default();
+    let mut fake_pads = None;
+    let mut panel_hints = crate::input::hints::PanelHints::default();
     let mut last_ids: Vec<String> = Vec::new();
     let module_names: HashMap<u32, String> = modules.ids().into_iter().map(|(id, n)| (id.0, n)).collect();
     let dashboard_module = module_names.iter().find_map(|(&id, name)| (name == "dashboard").then_some(underworld_proto::ModuleId(id)));
@@ -731,6 +735,10 @@ fn run_inner(
                             reply.send(Ok(()));
                         }
                     }
+                }
+                Request::Pads { name, reply } => {
+                    fake_pads = crate::legend::Pad::named(&name);
+                    reply.send(if fake_pads.is_some() || name.is_empty() { Ok(()) } else { Err(format!("unknown controllers {name}")) });
                 }
                 Request::Voice { action, arg, reply } => {
                     let r = dev_voice(&action, &arg, &mut dev_actions, &mut voice, &mut agent, &ctx, &haptics, orb.as_ref());
@@ -1286,8 +1294,11 @@ fn run_inner(
                 if let Some((i, t, ..)) = placement::hit(shown_panels, from, way).filter(|hit| hit.1 < len) {
                     (len, behind) = (t, Behind::Window(&shown_panels[i].key));
                 }
-                if let Some((_, t, ..)) = mpanels.hit(from, way).filter(|hit| visible && hit.1 < len) {
+                if let Some((k, t, xy, p, _)) = mpanels.hit(from, way).filter(|hit| visible && hit.1 < len) {
                     (len, behind) = (t, Behind::Panel);
+                    if focused && Some(k) == files_page {
+                        files.on_page(h, retained.object_at(k.0, k.1, xy.0, xy.1).map(|o| o.object.id.as_str()), xy, p);
+                    }
                 }
                 if let Some(b) = files.aim_gun(h, behind, len).filter(|_| visible) {
                     let color = wire_color(b.node);
@@ -2636,6 +2647,8 @@ fn run_inner(
                                     })
                                 } else if name.starts_with("files.") {
                                     files.page_call(name, args_json)
+                                } else if name == underworld_proto::hints::SET_CALL {
+                                    panel_hints.set(module, args_json)
                                 } else if name.starts_with("media.") {
                                     media.call(name, args_json)
                                 } else if name == "games.quit" {
@@ -2643,7 +2656,7 @@ fn run_inner(
                                 } else {
                                     host_call(name, args_json, agent.as_mut())
                                 };
-                                if name != "audio.graph" && name != "files.view" {
+                                if name != "audio.graph" && name != "files.view" && name != underworld_proto::hints::SET_CALL {
                                     log::info!("[modules] {}: {name}({args_json}) -> {r:?}", modules.name(module));
                                 }
                                 if c.id.0 == 0 {
@@ -2831,6 +2844,69 @@ fn run_inner(
         );
         mpanels.window_shadows = window_shadows.sync(&mut retained, windows.drawn(shown_panels));
         files.fade_in_front_of_keyboard(&keyboard_rays);
+        // The control legend: everything that handles input says what a press would do, in the
+        // order in which it gets that above. The first claim counts (input/hints.rs).
+        if !files.has_legend() {
+            legend.rest();
+        } else if visible && focused {
+            use crate::input::hints::Button;
+            let agent_busy = agent.as_ref().is_some_and(|a| a.busy);
+            for (h, out) in legend.hints.iter_mut().enumerate() {
+                out.clear();
+                crate::screenshot::Hold::hints(shortcut_on, out);
+                if keyboard_input_blocked[h] {
+                    if dragging_keyboard[h] {
+                        out.release(Button::Grip, "Place");
+                    }
+                    out.block_all();
+                    continue;
+                }
+                let speaking = voice.as_ref().is_some_and(|v| v.active());
+                if let Some(v) = voice.as_ref().filter(|_| speaking) {
+                    v.hints(h, agent.is_some(), out);
+                }
+                if grab_hand == Some(h) {
+                    crate::input::gestures::space_hints(h, true, out);
+                }
+                // What the hand holds, and then what it points at.
+                if swing.is_some_and(|s| s.hand == h) {
+                    crate::input::swing::hints(out);
+                }
+                win_grab.held_hints(h, out);
+                window_controls.held_hints(h, out);
+                resizer.held_hints(h, out);
+                if let Some(o) = &orb {
+                    o.held_hints(h, agent_busy, out);
+                }
+                files.hints(h, speaking, out);
+                if let Some(b) = &bhit[h] {
+                    crate::panels::buttons::hints(b, out);
+                } else if let Some(c) = &control_hit[h] {
+                    crate::panels::window_controls::hints(c, out);
+                } else if orb_hit[h].is_some() {
+                    crate::orb::hints(agent_busy, out);
+                } else if let Some((k, ..)) = mhit[h] {
+                    panel_hints.hints(h, k, out);
+                } else if let Some((_, i)) = raw[h] {
+                    window_grab::WindowGrab::hints(&shown_panels[i], out);
+                    crate::input::pointer::hints(h, h == owner, out);
+                }
+                if let Some(v) = &voice {
+                    v.hints(h, agent.is_some(), out);
+                }
+                if playspace.is_some() {
+                    crate::input::gestures::space_hints(h, false, out);
+                }
+            }
+            let pads = fake_pads.map_or_else(|| rt.as_ref().map_or([None; 2], |r| r.pads()), |p| [Some(p); 2]);
+            // As in `btn_down`. A also clicks, which is not the trigger then.
+            let held = [0, 1].map(|h| {
+                let down = |bit: usize| btn_down & (1 << (h * 5 + bit)) != 0;
+                let buttons = [(0, Button::Trigger), (1, Button::Menu), (2, Button::B), (3, Button::A), (4, Button::Grip)];
+                buttons.into_iter().filter(|b| down(b.0) && !(b.0 == 0 && down(3))).fold(0, |all, b| all | 1 << b.1 as u8)
+            });
+            files.show_legend(&legend.step(pads, held, now));
+        }
         mpanels.file_opacity = files.sync(&mut retained, head.map_or(Vec3::ZERO, |h| h.0), now);
         for f in files.take_feel() {
             match f {

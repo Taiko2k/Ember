@@ -9,6 +9,7 @@
 //!
 //! Times are plain seconds (f64) so the logic is testable without a clock.
 
+use crate::input::hints::{Button, Hints, Way};
 use glam::Vec3;
 
 /// One Euro filter (Casiez et al. 2012) over a 2D point: a low-pass whose cutoff rises with
@@ -175,6 +176,20 @@ impl ClickHold {
             Some(h) => Some((h.at.world, true)),
             None => live.map(|l| (l, false)),
         }
+    }
+}
+
+/// The laser of `hand` is on a desktop window. `scrolls`: it is also the hand that has the pointer.
+pub fn hints(hand: usize, scrolls: bool, out: &mut Hints) {
+    out.press("Click");
+    out.add(Button::Trigger, Way::Hold, "Drag");
+    if scrolls {
+        out.add(Button::Stick, Way::UpDown, "Scroll");
+    }
+    out.add(Button::B, Way::Press, "Right-click");
+    if hand == 0 {
+        // Y is the right button itself there (gestures.rs), so it has no second use.
+        out.block(Button::B);
     }
 }
 

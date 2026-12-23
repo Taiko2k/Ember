@@ -7,6 +7,7 @@
 pub mod actions;
 pub mod block;
 pub mod gestures;
+pub mod hints;
 pub mod monado;
 pub mod pointer;
 pub mod swing;
