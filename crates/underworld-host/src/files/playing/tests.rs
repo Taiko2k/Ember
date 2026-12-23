@@ -121,19 +121,19 @@ fn the_laser_presses_play_and_drags_the_bar_and_nothing_else() {
         r.frame(hand, Some(r.at(1, 30)));
         assert!(r.files.press(hand) && !r.files.start_drag(hand, r.now));
         r.frame(hand, Some(r.at(1, 60)));
-        assert!((r.show(1).strip(60.0, None).at - 6.0).abs() < 0.1);
+        assert!((r.show(1).strip(Card::Film(320, 180)).at - 6.0).abs() < 0.1);
         // Past its end, and off the object.
         r.frame(hand, Some(r.at(1, 100) + Vec3::X * 0.5));
-        assert!((r.show(1).strip(60.0, None).at - 10.0).abs() < 0.1);
+        assert!((r.show(1).strip(Card::Film(320, 180)).at - 10.0).abs() < 0.1);
         // The other hand can't take it away.
         r.frame(1 - hand, Some(r.at(1, 10)));
         assert!(r.files.press(1 - hand));
         r.files.release_bar(1 - hand);
-        assert!(r.show(1).strip(60.0, None).held);
+        assert!(r.show(1).strip(Card::Film(320, 180)).held);
         r.files.release_bar(hand);
-        assert!(!r.show(1).strip(60.0, None).held);
+        assert!(!r.show(1).strip(Card::Film(320, 180)).held);
         r.frame(hand, Some(r.at(1, 50)));
-        assert!(!r.show(1).strip(60.0, None).held, "it is let go");
+        assert!(!r.show(1).strip(Card::Film(320, 180)).held, "it is let go");
     }
 }
 

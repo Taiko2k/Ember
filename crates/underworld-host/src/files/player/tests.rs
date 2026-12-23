@@ -75,14 +75,14 @@ fn a_film_starts_by_itself_and_stays_with_its_sound() {
         r.s.drag(0.2 + i as f32 * 0.02);
         r.frame();
     }
-    assert!(r.s.strip(60.0, None).held && r.s.phase == Phase::Paused);
+    assert!(r.s.strip(Card::Film(320, 180)).held && r.s.phase == Phase::Paused);
     r.s.drop_bar();
     assert!((r.s.at() - 0.78 * 4.0).abs() < 0.1, "{}", r.s.at());
     r.until("goes on there", |s| s.at() > 3.2);
     assert!(r.worst(0.3) < 0.05);
     // At its end it starts over by itself.
     r.until("again", |s| (0.1..1.0).contains(&s.at()));
-    assert!(r.s.wanted() && r.s.strip(60.0, None).at < 1.0);
+    assert!(r.s.wanted() && r.s.strip(Card::Film(320, 180)).at < 1.0);
     assert!(r.worst(0.3) < 0.05);
 }
 
@@ -168,7 +168,7 @@ fn without_sound_a_plain_clock_runs() {
     let (from, t) = (r.s.at(), Instant::now());
     r.run(1.0);
     assert!((r.s.at() - from - t.elapsed().as_secs_f64()).abs() < 0.05);
-    assert_eq!(r.s.strip(60.0, None).message, None, "that it has no sound is nothing wrong");
+    assert_eq!(r.s.strip(Card::Film(320, 180)).message, None, "that it has no sound is nothing wrong");
 }
 
 #[test]
@@ -190,7 +190,7 @@ fn a_sound_file_plays_and_its_bar_moves() {
     r.until("starts", |s| s.at() > 0.1);
     r.s.drag(0.5);
     r.run(0.05);
-    assert_eq!(r.s.strip(42.0, None).at, 1.5);
+    assert_eq!(r.s.strip(Card::Sound).at, 1.5);
     r.s.drop_bar();
     r.until("goes on there", |s| s.at() > 1.6);
     assert!(r.s.at() < 2.0);
@@ -214,7 +214,7 @@ fn what_cannot_be_played_says_so() {
         std::fs::write(&p, [7; 3000]).unwrap();
         let mut r = Rig::new(&p, kind);
         r.until("fails", |s| s.trouble.is_some());
-        assert!(matches!(r.s.strip(60.0, None).message, Some((_, true))), "{name}");
+        assert!(matches!(r.s.strip(Card::Film(320, 180)).message, Some((_, true))), "{name}");
         assert!(r.s.shown().is_none());
     }
 }

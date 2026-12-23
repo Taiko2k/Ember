@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use super::look::Kind;
-use super::look::player::{Button, Strip};
+use super::look::player::{Card, Strip, Touch};
 use crate::film::{Clock, Film, LARGEST, ROUND, Scrub, Shown, Stores};
 use crate::sound::player::{Phase, Player};
 
@@ -44,6 +44,8 @@ pub struct Show {
     begun: f64,
     scrub: Option<Scrub>,
     trouble: Option<&'static str>,
+    /// How the hands light its controls.
+    pub touch: Touch,
     #[cfg(test)]
     fixed: bool,
 }
@@ -68,6 +70,7 @@ impl Show {
             begun: f64::NEG_INFINITY,
             scrub: None,
             trouble: None,
+            touch: Touch::default(),
             #[cfg(test)]
             fixed: false,
         };
@@ -101,7 +104,7 @@ impl Show {
             let kind = if self.film.is_some() { Kind::Video } else { Kind::Audio };
             let path = std::mem::take(&mut self.path);
             let sound = std::mem::take(&mut self.sound);
-            *self = Self { size: self.size, ..Self::open(&path, kind, sound, stores) };
+            *self = Self { size: self.size, touch: self.touch, ..Self::open(&path, kind, sound, stores) };
         } else if self.wanted {
             self.pause();
         } else {
@@ -110,6 +113,7 @@ impl Show {
                 self.go_to(0.0);
             }
         }
+        self.touch.pressed();
     }
 
     fn go_to(&mut self, seconds: f64) {
@@ -139,6 +143,7 @@ impl Show {
 
     /// For each frame, with a time that only goes forward. True: its size has changed.
     pub fn step(&mut self, now: f64) -> bool {
+        self.touch.step(now, self.scrub.is_some());
         #[cfg(test)]
         if self.fixed {
             return false;
@@ -229,8 +234,8 @@ impl Show {
         self.clock.at()
     }
 
-    /// What its controls show. `lit`: a press would be on this.
-    pub fn strip(&self, width: f32, lit: Option<Button>) -> Strip {
+    /// What its controls show.
+    pub fn strip(&self, card: Card) -> Strip {
         let length = self.length;
         let at = self.scrub.as_ref().map_or(self.clock.at(), Scrub::to);
         let at = match length {
@@ -247,13 +252,13 @@ impl Show {
             _ => None,
         });
         Strip {
-            width,
+            card,
             plays: self.wanted,
             over: self.over,
             at: shown,
             length,
             held: self.scrub.is_some(),
-            lit,
+            light: self.touch.light(),
             message: message.map(|(t, bad)| (t.into(), bad)),
         }
     }
