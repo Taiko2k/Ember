@@ -39,6 +39,8 @@ pub struct FrameInfo {
 pub struct Pointer {
     pub beam: Option<(Vec3, Vec3, f32, Vec3)>,
     pub ring: Option<(Vec3, Quat, glam::Vec4)>,
+    /// From the node of a file object to where the laser ends, like `beam`.
+    pub wire: Option<(Vec3, Vec3, f32, Vec3)>,
 }
 
 pub enum RtEvent {

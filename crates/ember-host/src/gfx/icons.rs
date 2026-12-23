@@ -253,6 +253,9 @@ impl ImageSource for Icons {
             let g = self.0.lock().unwrap();
             return g.covers.get(id).map(|png| ImageData::Png(png.clone()));
         }
+        if let Some(svg) = crate::files::look::icon_svg(id) {
+            return Some(ImageData::Svg(svg.into_bytes()));
+        }
         if id == "asset:ember-mascot-front" {
             return Some(ImageData::Png(
                 include_bytes!("../../../../data/branding/ember-mascot-front.png").to_vec(),

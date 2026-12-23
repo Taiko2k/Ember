@@ -33,6 +33,7 @@ anyhow = { workspace = true }
 log = { workspace = true }
 env_logger = { workspace = true }
 ember-env = { path = "../ember-env" }
+ember-dnd = { path = "../ember-dnd" }
 ember-proto = { path = "../ember-proto" }
 ember-ui = { path = "../ember-ui", features = ["render"] }
 ember-layout = { path = "../ember-layout" }

@@ -69,9 +69,10 @@ impl Lasers {
                     order: BASE_PANELS + order,
                 });
             };
-            if let Some((o, d, len, col)) = p.beam {
+            // Only one hand can drag a wire, so this is one overlay more at most.
+            for (key, (o, d, len, col)) in p.beam.map(|b| (Key::Beam(h), b)).into_iter().chain(p.wire.map(|w| (Key::Beam(2), w))) {
                 add(
-                    Key::Beam(h),
+                    key,
                     self.beam,
                     laser_quad(o, d, len, eye),
                     (0.006, len),

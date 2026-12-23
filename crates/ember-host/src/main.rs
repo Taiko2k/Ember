@@ -7,6 +7,7 @@ mod capture;
 mod config;
 mod context;
 mod dev;
+mod files;
 mod games;
 mod gfx;
 mod haptics;

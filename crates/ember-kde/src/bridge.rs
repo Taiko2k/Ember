@@ -89,6 +89,9 @@ struct Facts {
     cls: String,
     name: String,
     eligible: bool,
+    /// The host's own window for drags (crates/ember-dnd).
+    #[serde(default)]
+    drag: bool,
     menu: bool,
     shell: bool,
     parent: Option<String>,
@@ -270,6 +273,7 @@ enum Reply {
     Nothing,
     Text(String),
     Number(u32),
+    Bool(bool),
     /// Answered later.
     Later,
 }
@@ -356,6 +360,8 @@ pub struct Bridge {
     held: HashSet<Held>,
     typing: VecDeque<u32>,
     pointer: Option<VrPointer>,
+    /// The drag window is under the pointer.
+    drag_up: bool,
     pointer_waits: Option<(f64, f64)>,
     desk: Option<(f64, f64)>,
     vr_input: Option<Instant>,
@@ -413,7 +419,7 @@ impl Bridge {
             saved: HashMap::new(), desktop: HashMap::new(), natural: HashMap::new(), keep: HashMap::new(), keep_until: now, restoring: HashMap::new(),
             last_shown: vec![], last_locked: vec![], pending_apps: HashMap::new(), opened_from: HashMap::new(),
             streams: HashMap::new(), next_stream: 1,
-            held: HashSet::new(), typing: VecDeque::new(), pointer: None, pointer_waits: None, desk: None,
+            held: HashSet::new(), typing: VecDeque::new(), pointer: None, drag_up: false, pointer_waits: None, desk: None,
             vr_input: None, vr_press: None, desk_input: None, desk_busy: false, quiet_until: now,
             text_sent: None, last_layout: String::new(), unused_since: now, quit: false,
         }
@@ -668,6 +674,7 @@ impl Bridge {
                 match answer {
                     Ok(Reply::Nothing) => self.reply(&m, &()),
                     Ok(Reply::Text(t)) => self.reply(&m, &(t,)),
+                    Ok(Reply::Bool(b)) => self.reply(&m, &(b,)),
                     Ok(Reply::Number(n)) => self.reply(&m, &(n,)),
                     Ok(Reply::Later) => {}
                     Err(e) => {
@@ -864,6 +871,11 @@ impl Bridge {
             "PointerButton" => {
                 let (button, pressed): (u32, bool) = body.deserialize()?;
                 self.pointer_button(button, pressed);
+            }
+            "DragSurface" => {
+                let up: bool = body.deserialize()?;
+                let caller = caller_pid(&self.bus, from).unwrap_or(0);
+                return Ok(Reply::Bool(self.drag_surface(up, caller)));
             }
             "PointerScroll" => {
                 let (dx, dy): (f64, f64) = body.deserialize()?;
@@ -1079,6 +1091,9 @@ impl Bridge {
 
     fn on_created(&mut self, n: u32) {
         self.queue_layout(false);
+        if self.facts(n).drag {
+            return self.drag_window_aside();
+        }
         if !self.eligible(n) {
             return;
         }
@@ -2197,6 +2212,49 @@ impl Bridge {
         self.order.iter().rev().copied().find(|n| self.in_vr(*n) && !self.facts(*n).minimized)
     }
 
+    // ---- drag and drop with VR
+    //
+    // While a button is held and the laser is off every window, the host asks for its own window
+    // to come up under the pointer, which stays where it is. A drag from an app is then over it;
+    // any other use of the button goes on as if nothing had happened.
+
+    fn drag_window(&self) -> Option<u32> {
+        self.windows.iter().find(|(_, (_, f))| f.drag).map(|(n, _)| *n)
+    }
+
+    /// Below the windows VR shows, on their monitor.
+    fn drag_window_aside(&mut self) {
+        self.drag_up = false;
+        if let (Some(n), Some(m)) = (self.drag_window(), self.monitor().map(|m| m.rect)) {
+            let focus = self.order.iter().rev().find(|w| **w != n && self.in_vr(**w)).map(|w| self.windows[w].0.clone());
+            let r = self.facts(n).rect;
+            self.command("aside", n, json!({"rect": [m.x, m.y, r.w, r.h], "focus": focus}));
+        }
+    }
+
+    fn drag_surface(&mut self, up: bool, caller: u32) -> bool {
+        let ours = self.drag_window().filter(|n| self.facts(*n).pid == i64::from(caller));
+        let (Some(n), Some(m), Some((x, y)), true) =
+            (ours, self.monitor().map(|m| m.rect), self.pointer.as_ref().map(|p| (p.x, p.y)), up && self.input_allowed())
+        else {
+            if self.drag_up {
+                self.drag_window_aside();
+            }
+            return false;
+        };
+        let r = self.facts(n).rect;
+        let within = |v: f64, from: f64, size: f64, room: f64| (v - size / 2.0).min(from + room - size).max(from).round();
+        self.command("under", n, json!({"rect": [within(x, m.x, r.w, m.w), within(y, m.y, r.h, m.h), r.w, r.h]}));
+        self.sync();
+        self.drag_up = true;
+        self.note_vr_input(false);
+        self.pointer = Some(VrPointer { x, y, at: Instant::now() });
+        // The pointer has to move for the window under it to be looked up again.
+        self.kwin.motion(if x > m.x + 1.0 { x - 1.0 } else { x + 1.0 }, y);
+        self.kwin.motion(x, y);
+        true
+    }
+
     /// Moves the pointer to a position from VR. The window it is on has to be on top, as all of
     /// them lie in the same place. While another one has a menu open, passing over this one must
     /// not cover the menu: the position is kept until VR clicks (`force`).
@@ -2204,6 +2262,10 @@ impl Bridge {
         let (cell, on_monitor) = from_cell(x);
         let Some(n) = self.cells.iter().find(|(n, c)| **c == cell && self.in_vr(**n)).map(|(n, _)| *n) else { return };
         let Some(m) = self.monitor().map(|m| m.rect) else { return };
+        if self.drag_up {
+            self.drag_window_aside();
+            self.sync();
+        }
         let top = self.top_window();
         if top != Some(n) {
             if !force && self.popups().iter().any(|(p, parent)| Some(*parent) == top && self.facts(*p).menu) {
@@ -2380,6 +2442,7 @@ const INTROSPECTION: &str = r#"<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS 
 <method name="GetLayout"><arg type="s" direction="out" name="layout_json"/></method>
 <method name="PointerMotion"><arg type="d" direction="in" name="x"/><arg type="d" direction="in" name="y"/></method>
 <method name="PointerButton"><arg type="u" direction="in" name="button"/><arg type="b" direction="in" name="pressed"/></method>
+<method name="DragSurface"><arg type="b" direction="in" name="under_pointer"/><arg type="b" direction="out" name="done"/></method>
 <method name="PointerScroll"><arg type="d" direction="in" name="dx"/><arg type="d" direction="in" name="dy"/></method>
 <method name="Key"><arg type="u" direction="in" name="keyval"/><arg type="b" direction="in" name="pressed"/></method>
 <method name="KeyCode"><arg type="u" direction="in" name="evdev_keycode"/><arg type="b" direction="in" name="pressed"/></method>

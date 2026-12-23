@@ -28,6 +28,9 @@ function timer(ms, repeat, fn) {
     return t;
 }
 
+// The host's own transparent window (crates/ember-dnd) that takes drops and starts drags for VR.
+const isDragSurface = w => w.desktopFileName === "org.ember.DragSurface";
+
 const idOf = w => String(w.internalId);
 const find = id => workspace.stackingOrder.find(w => idOf(w) === id && !w.deleted);
 const rect = r => [r.x, r.y, r.width, r.height];
@@ -36,11 +39,12 @@ const alive = w => w && !w.deleted && w.managed;
 function facts(w) {
     return {
         title: w.caption, pid: w.pid, app: w.desktopFileName, cls: String(w.resourceClass), name: String(w.resourceName),
-        eligible: w.normalWindow && !w.skipTaskbar && !w.transient,
+        drag: isDragSurface(w),
+        eligible: w.normalWindow && !w.skipTaskbar && !w.transient && !isDragSurface(w),
         // Closes as soon as the user does something else, and is always on top.
         // X11 menus are only known by placing themselves (not managed by KWin).
         menu: !w.managed || w.popupWindow || w.popupMenu || w.dropdownMenu || w.tooltip || w.comboBox || w.dndIcon,
-        shell: w.desktopWindow || w.dock || w.notification || w.criticalNotification || w.onScreenDisplay || w.splash || w.inputMethod,
+        shell: isDragSurface(w) || w.desktopWindow || w.dock || w.notification || w.criticalNotification || w.onScreenDisplay || w.splash || w.inputMethod,
         parent: w.transientFor ? idOf(w.transientFor) : null,
         rect: rect(w.frameGeometry), output: w.output ? w.output.name : "",
         min: [w.minSize.width, w.minSize.height], max: [w.maxSize.width, w.maxSize.height],
@@ -224,6 +228,21 @@ const commands = {
             w.fullScreen = true;
         if (c.minimized)
             w.minimized = true;
+    },
+    // The drag window: under the pointer, or out of the way below everything.
+    under(c, w) {
+        w.keepBelow = false;
+        w.frameGeometry = {x: c.rect[0], y: c.rect[1], width: c.rect[2], height: c.rect[3]};
+        workspace.raiseWindow(w);
+    },
+    aside(c, w) {
+        w.skipTaskbar = w.skipSwitcher = w.skipPager = true;
+        w.noBorder = true;
+        w.desktops = [];
+        w.frameGeometry = {x: c.rect[0], y: c.rect[1], width: c.rect[2], height: c.rect[3]};
+        w.keepBelow = true;
+        if (workspace.activeWindow === w)
+            workspace.activeWindow = c.focus ? find(c.focus) || null : null;
     },
     raise(c, w) {
         workspace.raiseWindow(w);

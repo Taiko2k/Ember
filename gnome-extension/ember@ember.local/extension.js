@@ -104,6 +104,10 @@ const IFACE_XML = `
       <arg type="u" direction="in" name="button"/>
       <arg type="b" direction="in" name="pressed"/>
     </method>
+    <method name="DragSurface">
+      <arg type="b" direction="in" name="under_pointer"/>
+      <arg type="b" direction="out" name="done"/>
+    </method>
     <method name="PointerScroll">
       <arg type="d" direction="in" name="dx"/>
       <arg type="d" direction="in" name="dy"/>
@@ -234,15 +238,20 @@ function isEligible(w) {
     // rendered at 1x and upscaled, so they look softer than native Wayland apps.
     if (!w)
         return false;
-    if (w.get_window_type() !== Meta.WindowType.NORMAL)
+    if (w.get_window_type() !== Meta.WindowType.NORMAL || isDragSurface(w))
         return false;
     if (w.is_skip_taskbar() || w.get_transient_for())
         return false;
     return true;
 }
 
+// The host's own transparent window (crates/ember-dnd) that takes drops and starts drags for VR.
+// It is no app window: it is never listed, tiled or shown as a panel.
+const DRAG_SURFACE = 'org.ember.DragSurface';
+const isDragSurface = w => w.get_wm_class() === DRAG_SURFACE;
+
 function allWindows() {
-    return global.get_window_actors().map(a => a.meta_window).filter(w => w);
+    return global.get_window_actors().map(a => a.meta_window).filter(w => w && !isDragSurface(w));
 }
 
 function rectOf(w) {
@@ -357,6 +366,9 @@ export default class EmberExtension extends Extension {
         this._vrInputAt = this._vrPressAt = 0; // monotonic us: VR's last input, and last click or key
         this._openedFrom = new WeakMap(); // new MetaWindow -> {vr, pressed}: where the user was then
         this._vrPointer = null; // {x, y, at (monotonic us), desk: [x, y]}: the last VR motion
+        this._dragSurface = null; // the host's window for drags, once it is there
+        this._dragSurfaceUp = false;
+        this._dragSignals = new Map(); // MetaWindow -> its signal ids for that
         this._timeouts = new Set(); // one-shot GLib timeouts to cancel on disable
         this._layoutRead = null; // GetCurrentState in flight while the dashboard opens
         this._layoutRestore = null; // the running _restoreLayoutAfter
@@ -458,6 +470,10 @@ export default class EmberExtension extends Extension {
         this._timeouts.clear();
         this._stopMapEffectHook();
         this._stopSizeEffectHook();
+        for (const [w, ids] of this._dragSignals)
+            ids.forEach(id => w.disconnect(id));
+        this._dragSignals.clear();
+        this._dragSurface = null;
         for (const w of this._pendingShows.keys())
             this._forgetFirstShow(w);
         this._hideIndicator();
@@ -513,13 +529,18 @@ export default class EmberExtension extends Extension {
         return true;
     }
 
+    async _callerPid(sender) {
+        const reply = await Gio.DBus.session.call('org.freedesktop.DBus',
+            '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'GetConnectionUnixProcessID',
+            new GLib.Variant('(s)', [sender]), new GLib.VariantType('(u)'),
+            Gio.DBusCallFlags.NONE, -1, null);
+        return reply.deepUnpack()[0];
+    }
+
     // The program behind a bus name. The path is only meaningful in our own mount
     // namespace: a Flatpak, Snap or container can put anything at any path inside its own.
     async _callerExe(sender) {
-        const pidOf = async () => (await Gio.DBus.session.call('org.freedesktop.DBus',
-            '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'GetConnectionUnixProcessID',
-            new GLib.Variant('(s)', [sender]), new GLib.VariantType('(u)'),
-            Gio.DBusCallFlags.NONE, -1, null)).deepUnpack()[0];
+        const pidOf = () => this._callerPid(sender);
         const pid = await pidOf();
         if (GLib.file_read_link(`/proc/${pid}/ns/mnt`) !== GLib.file_read_link('/proc/self/ns/mnt'))
             throw denied('programs in another mount namespace (Flatpak, Snap, containers) cannot use the bridge');
@@ -977,6 +998,7 @@ export default class EmberExtension extends Extension {
     // them lie in the same place. While another window has a menu open, passing over this one
     // must not cover the menu: the position is kept until VR clicks (`force`).
     _pointWindow(mon, x, y, force = false) {
+        this._lowerDragSurface();
         const at = fromCell(x);
         const w = this._windowInCell(at.cell);
         if (!w)
@@ -993,6 +1015,74 @@ export default class EmberExtension extends Extension {
         const cx = Math.min(Math.max(at.x, 0), mon.width - 1);
         const cy = Math.min(Math.max(y, 0), mon.height - 1);
         this._vrPointerTo(mon, mon.x + cx, mon.y + cy);
+    }
+
+    // ---- drag and drop with VR
+    //
+    // While a button is held and the laser is off every window, the host asks for its own window
+    // to come up under the pointer, which stays where it is. A drag from an app is then over it;
+    // any other use of the button (selecting text, a slider) goes on as if nothing had happened,
+    // since the app that got the press keeps the pointer until the release.
+
+    _keepDragSurfaceAside(w) {
+        const focused = global.display.focus_window;
+        // Again when it is shown: that puts a window on top.
+        const aside = () => {
+            if (!isDragSurface(w))
+                return;
+            this._dragSurface = w;
+            w.hide_from_window_list?.();
+            w.stick();
+            this._lowerDragSurface(true);
+            if (global.display.focus_window === w && focused)
+                focused.activate(global.get_current_time());
+        };
+        const ids = ['notify::wm-class', 'shown'].map(signal => w.connect(signal, aside));
+        ids.push(w.connect('unmanaged', () => {
+            this._dragSignals.delete(w);
+            if (this._dragSurface === w)
+                this._dragSurface = null;
+        }));
+        this._dragSignals.set(w, ids);
+        aside();
+    }
+
+    _lowerDragSurface(force = false) {
+        const mon = this._dashMonitor();
+        if (!this._dragSurface || !(force || this._dragSurfaceUp))
+            return;
+        this._dragSurfaceUp = false;
+        if (mon)
+            this._dragSurface.move_frame(false, mon.x, mon.y);
+        this._dragSurface.lower();
+    }
+
+    DragSurfaceAsync([up], invocation) {
+        this._guard(invocation, async () => {
+            const mon = up ? this._inputMonitor() : null;
+            const w = this._dragSurface;
+            const pid = w && await this._callerPid(invocation.get_sender());
+            if (!mon || !w || w.get_pid() !== pid || !this._pointerOn(mon)) {
+                this._lowerDragSurface();
+                return new GLib.Variant('(b)', [false]);
+            }
+            const [x, y] = global.get_pointer();
+            const {width, height} = w.get_frame_rect();
+            const within = (v, from, size, room) => Math.round(Math.min(Math.max(v - size / 2, from), from + room - size));
+            w.move_frame(false, within(x, mon.x, width, mon.width), within(y, mon.y, height, mon.height));
+            w.raise();
+            this._dragSurfaceUp = true;
+            // The pointer has to move for the window under it to be looked up again, and not
+            // before the new stacking is in place.
+            await new Promise(done => global.compositor.get_laters().add(Meta.LaterType.BEFORE_REDRAW, () => {
+                done();
+                return GLib.SOURCE_REMOVE;
+            }));
+            this._noteVrInput();
+            for (const nudge of [x > mon.x + 1 ? -1 : 1, 0])
+                this._pointerDevice().notify_absolute_motion(GLib.get_monotonic_time(), x + nudge, y);
+            return new GLib.Variant('(b)', [true]);
+        }, {owner: true});
     }
 
     _cellOf(w) {
@@ -1932,6 +2022,7 @@ export default class EmberExtension extends Extension {
     }
 
     _onWindowCreated(w) {
+        this._keepDragSurfaceAside(w);
         // Menus, popovers and dialogs on the dashboard become their own panels in VR, so the
         // layout must follow them too.
         if (this._dash) {

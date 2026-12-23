@@ -10,6 +10,8 @@ use std::time::Duration;
 /// Largest encoded image and longest side that are read.
 const MAX_BYTES: u64 = 12 << 20;
 const MAX_SIDE: usize = 4096;
+/// Largest picture that is decoded, whatever its shape (4 bytes each).
+const MAX_PIXELS: usize = 64_000_000;
 /// Covers are kept at most this many px a side.
 const SIDE: usize = 256;
 const WEB_TIMEOUT: Duration = Duration::from_secs(6);
@@ -108,13 +110,13 @@ fn base64(text: &str) -> Option<Vec<u8>> {
 }
 
 /// Width, height and RGBA pixels of a PNG or JPEG (told apart by content, not by name).
-fn decode(bytes: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
+pub fn decode(bytes: &[u8], max_side: usize) -> Option<(usize, usize, Vec<u8>)> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         let mut dec = png::Decoder::new(std::io::Cursor::new(bytes));
         dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
         let mut rd = dec.read_info().ok()?;
         let (w, h) = (rd.info().width as usize, rd.info().height as usize);
-        if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE {
+        if w == 0 || h == 0 || w > max_side || h > max_side || w * h > MAX_PIXELS {
             return None;
         }
         let mut buf = vec![0; rd.output_buffer_size()?];
@@ -130,8 +132,12 @@ fn decode(bytes: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
     }
     if bytes.starts_with(&[0xFF, 0xD8]) {
         use zune_jpeg::zune_core::{colorspace::ColorSpace, options::DecoderOptions};
-        let opts = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGBA).set_max_width(MAX_SIDE).set_max_height(MAX_SIDE);
+        let opts = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGBA).set_max_width(max_side).set_max_height(max_side);
         let mut dec = zune_jpeg::JpegDecoder::new_with_options(std::io::Cursor::new(bytes), opts);
+        dec.decode_headers().ok()?;
+        if dec.info().is_none_or(|i| i.width as usize * i.height as usize > MAX_PIXELS) {
+            return None;
+        }
         let px = dec.decode().ok()?;
         let info = dec.info()?;
         return Some((info.width as usize, info.height as usize, px));
@@ -141,7 +147,7 @@ fn decode(bytes: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
 
 /// The middle square of an image, at most [`SIDE`] px, as PNG.
 fn square_png(bytes: &[u8]) -> Option<Vec<u8>> {
-    let (w, h, px) = decode(bytes)?;
+    let (w, h, px) = decode(bytes, MAX_SIDE)?;
     let side = w.min(h);
     if side == 0 || px.len() < w * h * 4 {
         return None;
@@ -213,10 +219,10 @@ mod tests {
     fn wide_covers_are_cropped_and_shrunk() {
         // Red bars left and right of a blue 600 px square.
         let wide = png(1000, 600, |x, _| if (200..800).contains(&x) { [0, 0, 255] } else { [255, 0, 0] });
-        let (w, h, px) = decode(&square_png(&wide).unwrap()).unwrap();
+        let (w, h, px) = decode(&square_png(&wide).unwrap(), MAX_SIDE).unwrap();
         assert_eq!((w, h), (SIDE, SIDE));
         assert!(px.chunks(4).all(|p| p == [0, 0, 255, 255]));
-        let (w, ..) = decode(&square_png(&png(40, 90, |_, _| [9, 9, 9])).unwrap()).unwrap();
+        let (w, ..) = decode(&square_png(&png(40, 90, |_, _| [9, 9, 9])).unwrap(), MAX_SIDE).unwrap();
         assert_eq!(w, 40, "small covers are not enlarged");
     }
 

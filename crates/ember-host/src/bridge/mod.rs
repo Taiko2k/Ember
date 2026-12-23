@@ -531,6 +531,10 @@ impl Bridge {
                                 }
                                 r
                             }
+                            InputCmd::Catch | InputCmd::Grab => p.call_method("DragSurface", &(true,)).and_then(|r| {
+                                let up = r.body().deserialize::<bool>()?;
+                                if up && matches!(c, InputCmd::Grab) { p.call_method("PointerButton", &(1u32, true)) } else { Ok(r) }
+                            }),
                             InputCmd::Scroll(dx, dy) => p.call_method("PointerScroll", &(dx, dy)),
                             InputCmd::Focus(ref id) => {
                                 let r = p.call_method("FocusWindow", &(id.as_str(),));
@@ -568,6 +572,11 @@ pub enum InputCmd {
     Motion(f64, f64),
     /// `PointerButton(u button, b pressed)`; 1 = left
     Button(u32, bool),
+    /// `DragSurface(true)`: Ember's drag window under the pointer, which stays where it is. The
+    /// next motion puts it away again.
+    Catch,
+    /// The same, and a press on it, which starts a drag from VR. No press if it did not come up.
+    Grab,
     /// `PointerScroll(d dx, d dy)`; positive dy = down, ~10 per wheel notch
     Scroll(f64, f64),
     /// `FocusWindow(s id)` (PLAN 4: clicking a tile focuses that window first)

@@ -190,6 +190,20 @@ players on its session bus. In the headset:
 - [ ] Is the third bar comfortable to look at, at the smallest and the largest window size?
 - [ ] Turn off **Load covers from the web**: a player that links to its covers shows its icon.
 
+## File objects
+
+`tools/drag-test.py` drags files between apps and VR in a private headless GNOME and a private headless
+KWin at the same time, under a minute. In the headset:
+
+- [ ] Drag a file from Files or Dolphin off its window: a see-through object flies to your hand. Go on to another window and release: an ordinary drop, and the object is gone.
+- [ ] Release in the air instead: the object is solid and stays by your hand.
+- [ ] Grip it with your hand on it, off its centre: it turns around the point you hold. With two objects close together you get the one that lit up.
+- [ ] Point at a distant one and grip: it follows the laser at its distance. Each thumbstick flick moves it 75 cm; pulled all the way back it is in your hand.
+- [ ] Let go while swinging your arm: it flies on and drops, and vanishes when it is far away. Let go gently: it stays. Is the throwing speed natural?
+- [ ] Hold it in one hand and pull the trigger of the other on its ring: a wire follows to the window, and releasing there copies the file.
+- [ ] `A`/`X` while holding a picture shows it large; holding a folder opens it. Take a file out with the other hand: into the air, and into a window.
+- [ ] Scrolling, text selection and moving windows work as before.
+
 ## SteamVR headset checks
 
 These checks need a headset and an already running SteamVR session. Build from

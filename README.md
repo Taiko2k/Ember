@@ -14,6 +14,7 @@ This project is a vibe-coded research concept. It has undergone little testing a
 
  - View your apps in high resolution with proper UI scaling.
  - Launch apps and move windows between your VR environment and your desktop.
+ - Drag files out of a window into VR, keep them as objects, and drop them into other windows
  - Playspace mover (tap and hold `B`, Monado only)
  - Dictation support (hold `Y`)
  - Audio device patchbay with auto switching
@@ -67,6 +68,12 @@ Point at a window with either controller's laser.
 | Tap right `B`, or left `Y` on a window | Right click |
 | Hold right `B` | Dictate; release to type the text where you're pointing (or, if that's not a window, into the one you started on) |
 | `A` / `X` while dictating | Cancel the dictation |
+| Drag a file off its window and let go | The file becomes an object at your hand |
+| Grip near a file object, or point at it and grip | Hold it; let go in a swing to throw it away (the file itself is never touched) |
+| Thumbstick forward / back while holding it | Push it away or pull it back, 75 cm per flick |
+| `A` / `X` while holding it | Show the full picture, or open a folder; again to close |
+| Thumbstick left / right on an open folder | Turn its pages |
+| Trigger on its ring, or on a file in an open folder | Drag the file to a window |
 | Double-tap and hold left `Y`, away from windows | Move the playspace |
 
 On SteamVR, click the right thumbstick to show or hide the dashboard (Index controllers; [others use a menu button](crates/ember-host/README.md#steamvr-openvr-overlay)). Moving the playspace isn't available there.

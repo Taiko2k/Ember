@@ -145,6 +145,8 @@ pub struct ModulePanels {
     pub dashboard_curve: Option<(ModuleId, f32)>,
     pub window_control_families: Vec<u64>,
     pub window_shadows: Vec<super::window_shadow::Host>,
+    /// Panels of file objects that are not opaque.
+    pub file_opacity: std::collections::HashMap<PanelId, f32>,
     format: vk::Format,
     drawing: Vec<Key>,
     font_hash: u64,
@@ -209,6 +211,7 @@ impl ModulePanels {
             dashboard_curve: None,
             window_control_families: Vec::new(),
             window_shadows: Vec::new(),
+            file_opacity: Default::default(),
             map: BTreeMap::new(),
             format,
             drawing: Vec::new(),
@@ -307,8 +310,14 @@ impl ModulePanels {
             let fades = self.fades(*k);
             let born = self.map.get(k).filter(|s| s.dying.is_none()).map_or(now, |s| s.born);
             // At least a trace on the first frame: it is submitted as soon as it exists.
-            let opacity = if fades { fade_in(now.duration_since(born) + Duration::from_millis(8)) } else { 1.0 };
-            let grow = GROW_FROM + (1.0 - GROW_FROM) * opacity;
+            let opacity = if fades {
+                fade_in(now.duration_since(born) + Duration::from_millis(8))
+            } else if k.0 == crate::files::MODULE {
+                self.file_opacity.get(&k.1).copied().unwrap_or(1.0)
+            } else {
+                1.0
+            };
+            let grow = if fades { GROW_FROM + (1.0 - GROW_FROM) * opacity } else { 1.0 };
             let size = (p.desc.width_m, p.height_m());
             let has_size = size.0.is_finite() && size.1.is_finite() && size.0 > 0.0 && size.1 > 0.0;
             if let Some(s) = self.map.get_mut(k) {
@@ -507,6 +516,10 @@ impl ModulePanels {
             } else {
                 0
             };
+            if key.0 == crate::files::MODULE {
+                out.push(s.layer(crate::files::family(key.1), false));
+                continue;
+            }
             out.push(s.layer(family, family != 0));
         }
     }

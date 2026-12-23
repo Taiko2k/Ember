@@ -87,6 +87,39 @@ const RING_AMBER: Vec4 = Vec4::new(1.0, 0.479, 0.147, RING_RADIUS_MM);
 const LASER_NO_HIT_M: f32 = 3.0;
 /// Laser colour on both hands: the palette accent `#FFB86B`, a lighter tint while it hits something.
 const LASER_AMBER: Vec4 = Vec4::new(1.0, 0.722, 0.42, 1.0);
+/// A held button is looked at this long after it has moved, s: an app may be slow to start its drag.
+const PEEKS: [f64; 2] = [0.08, 0.4];
+
+/// Whether a held button in a window drags files (see `files::Files::peek`).
+#[derive(Default)]
+struct Peek {
+    /// Where the button went down, logical px, and when it was first well away from there.
+    from: (f64, f64),
+    moved: Option<f64>,
+    /// Looks left.
+    tries: usize,
+    /// The drag window is up for a look since then.
+    since: Option<f64>,
+}
+
+impl Peek {
+    fn due(&mut self, now: f64, px: (f64, f64)) -> bool {
+        if self.tries == 0 {
+            return false;
+        }
+        if self.moved.is_none() && (px.0 - self.from.0).hypot(px.1 - self.from.1) > 14.0 {
+            self.moved = Some(now);
+        }
+        let due = self.moved.is_some_and(|t| now - t >= PEEKS[PEEKS.len() - self.tries]);
+        if due {
+            self.tries -= 1;
+        }
+        due
+    }
+}
+
+/// The wire from a file object is drawn in this many straight pieces.
+const WIRE_PIECES: usize = 10;
 const LASER_AMBER_HIT: Vec4 = Vec4::new(1.0, 0.85, 0.62, 1.0);
 /// The right ring while recording (linear RGB).
 const RING_RED: Vec4 = Vec4::new(1.0, 0.06, 0.04, RING_RADIUS_MM);
@@ -319,10 +352,16 @@ fn run_inner(
     let mut text_focus_sent = None;
     let mut aim_target: Option<String> = args.aim_at.clone();
     let mut fake_events: VecDeque<(u64, InputEvent)> = VecDeque::new();
+    let mut fake_stick: Option<((f32, f32), u64)> = None;
     let mut last_clock = 0i64;
     let mut retained = Retained::default();
     let mut notices = crate::panels::notice::Notices::new();
     notices.set_theme(&theme_text);
+    // Files dragged into VR. Only with the bridge, which keeps their drag window in place.
+    let mut files = crate::files::Files::new(icons.clone(), conn.is_some() && !args.direct);
+    // The held laser is off the windows: the drag window is under the pointer.
+    let mut caught = false;
+    let mut peek = Peek::default();
 
     // ------------------------------------------------------------ watcher, stdin
     let mut watched = modules.watched_paths();
@@ -615,15 +654,33 @@ fn run_inner(
                 }
                 Request::Toggle => toggles.push("emberctl".into()),
                 Request::Click { button, reply } => {
-                    let pair = |press: InputEvent, release: InputEvent| [(frame_no + 1, press), (frame_no + 6, release)];
+                    let pair = |press: InputEvent, release: InputEvent| vec![(frame_no + 1, press), (frame_no + 6, release)];
+                    if args.fake_aim && let Some((_, y)) = button.split_once("stick:") {
+                        // A flick of the thumbstick.
+                        fake_stick = y.split_once(',').and_then(|(x, y)| Some(((x.parse().ok()?, y.parse().ok()?), frame_no + 6)));
+                        reply.send(Ok(()));
+                        continue;
+                    }
+                    let one = |e: InputEvent| Some(vec![(frame_no + 1, e)]);
                     let evs = match button.as_str() {
+                        "down" => one(InputEvent::Select { hand: 1, pressed: true }),
+                        "up" => one(InputEvent::Select { hand: 1, pressed: false }),
+                        "grip" => one(InputEvent::Grip { hand: 1, pressed: true }),
+                        "ungrip" => one(InputEvent::Grip { hand: 1, pressed: false }),
+                        // Like the real button, which also clicks.
+                        "a" => Some(vec![
+                            (frame_no + 1, InputEvent::AButton { hand: 1, pressed: true }),
+                            (frame_no + 1, InputEvent::Select { hand: 1, pressed: true }),
+                            (frame_no + 6, InputEvent::AButton { hand: 1, pressed: false }),
+                            (frame_no + 6, InputEvent::Select { hand: 1, pressed: false }),
+                        ]),
                         "left" => Some(pair(InputEvent::Select { hand: 1, pressed: true }, InputEvent::Select { hand: 1, pressed: false })),
                         "right" => Some(pair(InputEvent::Back { hand: 1, pressed: true }, InputEvent::Back { hand: 1, pressed: false })),
                         _ => None,
                     };
                     match (args.fake_aim, evs) {
                         (false, _) => reply.send(Err("needs --fake-aim".into())),
-                        (_, None) => reply.send(Err(format!("unknown button {button} (left | right)"))),
+                        (_, None) => reply.send(Err(format!("unknown button {button} (left | right | a | down | up | grip | ungrip | stick:X,Y)"))),
                         (_, Some(e)) => {
                             log::info!("[dev] {button} click with the fake right ray");
                             fake_events.extend(e);
@@ -802,11 +859,18 @@ fn run_inner(
                     id.and_then(|id| mpanels.px_to_world(&(id, ember_proto::PanelId(p)), x, y))
                 }
                 Aim::Win(n, x, y) => win_panels.get(n).map(|p| p.px_to_world((x, y))),
+                Aim::At(x, y, z) => Some(c + r * Vec3::new(x, y, z)),
+                Aim::File(n, tile) => tile.map_or_else(|| files.aim_point(n, false), |t| files.aim_tile(n, t)),
+                Aim::Node(n) => files.aim_point(n, true),
             });
             let first_win = win_panels.first().map(|p| p.px_to_world((p.source[0] + 0.3 * p.source[2], p.source[1] + 0.4 * p.source[3])));
             let target = named.or(first_win).or(mpanels.first_center()).unwrap_or(c);
             let origin = c + r * Vec3::new(0.25, -0.35, 0.6);
             hands[1].aim = Some(crate::xr::math::to_posef(origin, Quat::from_rotation_arc(Vec3::NEG_Z, (target - origin).normalize())));
+        }
+        fake_stick = fake_stick.filter(|s| s.1 > frame_no);
+        if let Some((stick, _)) = fake_stick {
+            hands[1].stick = stick;
         }
         // Controller buttons held, from the press / release events (bit = hand * 5 + button).
         if !focused {
@@ -875,6 +939,8 @@ fn run_inner(
             if visible {
                 place_pending = true;
             } else {
+                files.let_go(now);
+                (caught, last_motion, peek.since) = (false, None, None);
                 if let (Some(h), Some(tx)) = (pressed_by.take(), &pointer_tx) {
                     let _ = tx.send(InputCmd::Button(1, false));
                     log::info!("released left button held by {} (overlay hidden)", HANDS[h]);
@@ -987,6 +1053,17 @@ fn run_inner(
         }
         if !(visible && focused && has_content && (stream_ctx.is_some() || fake.is_some())) {
             win_grab.cancel();
+        }
+        // ---- file objects: they follow the hands; a hand that holds one has the stick for it
+        if visible && focused {
+            files.frame(now, dt as f32, frames.hands, head.map(|h| h.0), (!over_game).then(|| env.params().grid.floor_y));
+            for h in 0..2 {
+                if swing.is_none_or(|s| s.hand != h) && !win_grab.holding(h) && files.stick(h, hands[h].stick) {
+                    hands[h].stick = (0.0, 0.0);
+                }
+            }
+        } else {
+            files.let_go(now);
         }
         // Give the dashboard mover first use of the grabbing hand's stick.
         for h in 0..2 {
@@ -1124,6 +1201,7 @@ fn run_inner(
         let mut bhit: [Option<ButtonHit>; 2] = [None, None];
         let mut control_hit = [None; 2];
         let layout_json = link.as_ref().map(|l| l.state().layout.lock().unwrap().clone()).unwrap_or(serde_json::Value::Null);
+        files.open(windows_shown && layout_json["ready"].as_bool() == Some(true));
         resizer.update(now, shown_panels);
         let resize_preview = resizer.shown();
         // Which hand's laser is on an Ember surface (set below, after the hits are known).
@@ -1135,6 +1213,16 @@ fn run_inner(
             let Some(aim) = hands[h].aim else { continue };
             let origin = to_vec3(aim.position);
             let dir = to_quat(aim.orientation) * Vec3::NEG_Z;
+            // A hand that holds a file object points at nothing else.
+            if let Some(ahead) = files.held_ahead(h) {
+                if ahead > 0.3 {
+                    let rot = Quat::from_rotation_arc(Vec3::NEG_Z, dir);
+                    pointers[h].beam = Some((origin, dir, ahead, LASER_AMBER_HIT.truncate()));
+                    scene.beams.push((Mat4::from_scale_rotation_translation(Vec3::new(1.0, 1.0, ahead * 0.5), rot, origin + dir * (ahead * 0.5)), LASER_AMBER_HIT.truncate().extend(0.35)));
+                }
+                ember_hit[h] = true;
+                continue;
+            }
             rays[h] = Some((origin, dir));
             let floor_distance = if !over_game && dir.y < 0.0 && origin.y >= floor_y {
                 (origin.y - floor_y) / -dir.y
@@ -1187,8 +1275,18 @@ fn run_inner(
                     orb_hit[h] = Some(hit);
                 }
             }
-            let hit_any = raw[h].is_some() || mhit[h].is_some() || orb_hit[h].is_some() || bhit[h].is_some() || control_hit[h].is_some();
-            ember_hit[h] = hit_any && visible;
+            // A file object is in front of what is behind it, but not in the way of a drag.
+            let dragging = pressed_by == Some(h) || right_down_by == Some(h) || mod_pressed[h].is_some() || resizer.is_dragging() || window_controls.dragging_hand() == Some(h) || win_grab.holding(h);
+            let mut on_file = false;
+            if visible && focused && !dragging && grip_panel[h].is_none() {
+                if let Some(p) = files.point(h, (origin, to_quat(aim.orientation)), len) {
+                    len = p.distance;
+                    (raw[h], mhit[h], orb_hit[h], bhit[h], control_hit[h]) = (None, None, None, None, None);
+                    on_file = true;
+                }
+            }
+            let hit_any = on_file || raw[h].is_some() || mhit[h].is_some() || orb_hit[h].is_some() || bhit[h].is_some() || control_hit[h].is_some();
+            ember_hit[h] = (hit_any || files.engaged(h)) && visible;
             let mid = origin + dir * (len * 0.5);
             let rot = Quat::from_rotation_arc(Vec3::NEG_Z, dir);
             // The beam keeps some strength where it lands and fades out in the air.
@@ -1201,6 +1299,20 @@ fn run_inner(
             if len > 0.0 {
                 pointers[h].beam = Some((origin, dir, len, color.truncate()));
                 scene.beams.push((Mat4::from_scale_rotation_translation(Vec3::new(1.0, 1.0, len * 0.5), rot, mid), color.truncate().extend(far)));
+            }
+            if let Some(from) = files.wire(h) {
+                let way = origin + dir * len - from;
+                if let Some(d) = way.try_normalize() {
+                    pointers[h].wire = Some((from, d, way.length(), LASER_AMBER_HIT.truncate()));
+                    // It hangs a little.
+                    let sag = Vec3::NEG_Y * (way.length() * 0.12).min(0.15);
+                    let at = |t: f32| from + way * t + sag * (4.0 * t * (1.0 - t));
+                    for i in 0..WIRE_PIECES {
+                        let (a, b) = (at(i as f32 / WIRE_PIECES as f32), at((i + 1) as f32 / WIRE_PIECES as f32));
+                        let rot = Quat::from_rotation_arc(Vec3::NEG_Z, (b - a).normalize_or(d));
+                        scene.beams.push((Mat4::from_scale_rotation_translation(Vec3::new(1.0, 1.0, a.distance(b) * 0.5 + 0.004), rot, (a + b) * 0.5), LASER_AMBER_HIT.truncate().extend(1.0)));
+                    }
+                }
             }
             if let Some(hit) = orb_hit[h] {
                 let s = RING_RADIUS_MM / 1000.0;
@@ -1266,6 +1378,29 @@ fn run_inner(
                     continue;
                 }
             };
+            // File objects: grip takes one, the trigger drags from its node or a file from a folder.
+            if src != Some(Source::Trigger) {
+                let free = visible && focused && pressed_by != Some(hand) && right_down_by != Some(hand) && grip_panel[hand].is_none() && !win_grab.holding(hand) && resizer.dragging_hand() != Some(hand);
+                if files.owns_grip(hand) {
+                    if src.is_some() && !pressed {
+                        files.grip_up(hand);
+                    }
+                    continue;
+                }
+                if src.is_some() && pressed && free && files.grip_down(hand, frames.hands[hand]) {
+                    (raw[hand], mhit[hand], orb_hit[hand], bhit[hand], control_hit[hand]) = (None, None, None, None, None);
+                    continue;
+                }
+            } else if pressed && pressed_by.is_none() && right_down_by.is_none() && !voice.as_ref().is_some_and(|v| v.active()) && files.start_drag(hand, now) {
+                // From here on it is a held left button like any other.
+                if let Some(tx) = &pointer_tx {
+                    let _ = tx.send(InputCmd::Grab);
+                }
+                hold.cancel(now, "drag from a file object");
+                (pressed_by, active_hand, caught, last_motion) = (Some(hand), hand, true, None);
+                peek = Peek::default();
+                continue;
+            }
             if window_controls.dragging_hand() == Some(hand) {
                 if src == Some(Source::Trigger) && !pressed {
                     window_controls.release();
@@ -1398,6 +1533,9 @@ fn run_inner(
                     v.cancel();
                 }
                 swallow_select[hand] = true;
+            } else if files.holding(hand) {
+                files.toggle_picture(hand);
+                swallow_select[hand] = true;
             } else if orb_hit[hand].is_some() {
                 log::info!("[agent] A on the orb: stop");
                 if let Some(a) = agent.as_mut() {
@@ -1477,6 +1615,34 @@ fn run_inner(
         };
         let was_holding = hold.active();
         hold.update(now, rays[owner], live);
+        // A held button off the windows: its drag, if it is one, goes on over Ember's own window.
+        if let Some(h) = pressed_by.filter(|_| visible && files.enabled()) {
+            // In a window: soon after it starts to move, look whether it is a drag of files, which
+            // the window's picture doesn't show.
+            if let Some(at) = live.filter(|_| h == owner && raw[h].is_some()) {
+                if peek.since.is_none() && !caught && !hold.active() && peek.due(now, at.px) && files.peek(h, at.world) {
+                    send(InputCmd::Catch);
+                    (caught, last_motion, peek.since) = (true, None, Some(now));
+                } else if let Some(found) = peek.since.and_then(|t| files.peeked(now - t)) {
+                    peek.since = None;
+                    if found {
+                        peek.tries = 0;
+                    }
+                }
+                files.carry(h, Some(at.world));
+            }
+            if raw[h].is_none() && (!caught || peek.since.is_some()) && !hold.active() {
+                if !caught {
+                    send(InputCmd::Catch);
+                }
+                (caught, last_motion, peek.since) = (true, None, None);
+                let from = last_sent.map(|l| l.world).or(rays[h].map(|r| r.0 + r.1)).unwrap_or_default();
+                files.left_windows(h, from);
+            } else if let (true, Some(at)) = (caught && peek.since.is_none(), live.filter(|_| h == owner)) {
+                send(InputCmd::Motion(at.px.0, at.px.1));
+                (caught, last_motion, last_sent) = (false, Some(at.px), Some(at));
+            }
+        }
         let pid = |k: Key| k.1;
         let hand_of = |h: usize| if h == 0 { Hand::Left } else { Hand::Right };
         if visible {
@@ -1524,6 +1690,7 @@ fn run_inner(
                     last_sent = Some(at);
                     send(InputCmd::Button(1, true));
                     pressed_by = Some(hand);
+                    peek = Peek { from: at.px, moved: None, tries: PEEKS.len(), since: None };
                     log::info!("[pointer] left DOWN at ({:.0}, {:.0}) by {}", at.px.0, at.px.1, HANDS[hand]);
                     ctx.interaction(now, "click", serde_json::json!({ "hand": HANDS[hand], "button": "left", "target": window_target(at.px) }));
                 } else if std::mem::take(&mut host_pressed[hand]) {
@@ -1532,9 +1699,21 @@ fn run_inner(
                     let xy = mhit[hand].filter(|m| m.0 == k).map(|m| m.1).unwrap_or((-1.0, -1.0));
                     modules.push_event(k.0, Event::Pointer { panel: pid(k), hand: hand_of(hand), x: xy.0, y: xy.1, kind: PointerKind::Up(PButton::Primary) });
                 } else if pressed_by == Some(hand) {
+                    if let (Some(_), Some(at)) = (peek.since.take(), live) {
+                        // Let go during the look: it is a release in the window all the same.
+                        send(InputCmd::Motion(at.px.0, at.px.1));
+                        (caught, last_sent) = (false, Some(at));
+                    }
                     send(InputCmd::Button(1, false));
                     pressed_by = None;
-                    hold.release(now, last_sent);
+                    files.released(now, !caught, frames.hands[hand]);
+                    if std::mem::take(&mut caught) {
+                        // No pointer in a window that the hold could keep still.
+                        hold.cancel(now, "released off the windows");
+                        last_motion = None;
+                    } else {
+                        hold.release(now, last_sent);
+                    }
                     log::info!("[pointer] left UP by {}", HANDS[hand]);
                 }
             }
@@ -1544,7 +1723,7 @@ fn run_inner(
                     log::info!("[hold] following the aim again at ({:.0}, {:.0})", p.px.0, p.px.1);
                 }
             }
-            if let Some(pos) = sent {
+            if let Some(pos) = sent.filter(|_| !caught) {
                 if pressed_by.is_none() && hits[owner].is_some() {
                     active_hand = owner;
                 }
@@ -1646,6 +1825,8 @@ fn run_inner(
                 || window_controls.dragging_hand().is_some()
                 || win_grab.holding(0)
                 || win_grab.holding(1)
+                || files.holding(0)
+                || files.holding(1)
                 || grip_panel.iter().any(|g| g.is_some())
                 || orb.as_ref().is_some_and(|o| o.grabbing().is_some())
                 || dragging_keyboard.contains(&true)
@@ -2291,6 +2472,13 @@ fn run_inner(
             (!projection_layers).then_some(&buttons),
         );
         mpanels.window_shadows = window_shadows.sync(&mut retained, windows.drawn(shown_panels));
+        mpanels.file_opacity = files.sync(&mut retained, head.map_or(Vec3::ZERO, |h| h.0), now);
+        for f in files.take_feel() {
+            match f {
+                crate::files::Feel::Hover(h) => haptics.pulse(h, Haptic::Hover),
+                crate::files::Feel::Click(h) => haptics.pulse(h, Haptic::Click),
+            }
+        }
         mpanels.set_views(eye_extent, views.map(|v| v.fov));
         mpanels.dashboard_curve = dashboard_module.map(|id| (id, curve_radius));
         mpanels.sync(&fact(&rt), &vkc, &retained, &frames, &mut ui, over_game, capture_now, render && visible, now_i)?;
@@ -3153,15 +3341,24 @@ enum Aim {
     /// Panel P of the dock's module (the keyboard button is 2, the keyboard 3).
     Panel(u32, f32, f32),
     Win(usize, f64, f64),
+    /// From the anchor, m.
+    At(f32, f32, f32),
+    /// The Nth file object, or a file on its page.
+    File(usize, Option<usize>),
+    Node(usize),
 }
 
 fn parse_aim(t: &str) -> Result<Aim, String> {
-    let bad = || format!("bad aim target {t:?} (dock:X,Y | panel:P,X,Y | win:N,X,Y | default)");
+    let bad = || format!("bad aim target {t:?} (dock:X,Y | panel:P,X,Y | win:N,X,Y | at:X,Y,Z | file:N[,TILE] | node:N | default)");
     let (kind, rest) = t.split_once(':').ok_or_else(bad)?;
     let n: Vec<f64> = rest.split(',').map(|v| v.trim().parse::<f64>()).collect::<Result<_, _>>().map_err(|_| bad())?;
     match (kind, n.as_slice()) {
         ("dock", [x, y]) => Ok(Aim::Dock(*x as f32, *y as f32)),
         ("panel", [p, x, y]) if *p >= 0.0 => Ok(Aim::Panel(*p as u32, *x as f32, *y as f32)),
+        ("at", [x, y, z]) => Ok(Aim::At(*x as f32, *y as f32, *z as f32)),
+        ("file", [n]) if *n >= 0.0 => Ok(Aim::File(*n as usize, None)),
+        ("file", [n, t]) if *n >= 0.0 && *t >= 0.0 => Ok(Aim::File(*n as usize, Some(*t as usize))),
+        ("node", [n]) if *n >= 0.0 => Ok(Aim::Node(*n as usize)),
         ("win", [i, x, y]) if *i >= 0.0 => Ok(Aim::Win(*i as usize, *x, *y)),
         _ => Err(bad()),
     }

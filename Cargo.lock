@@ -744,6 +744,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "edd0f118536f44f5ccd48bcb8b111bdc3de888b58c74639dfb034a357d0f206d"
 
 [[package]]
+name = "ember-dnd"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "env_logger",
+ "libc",
+ "log",
+ "wayland-client",
+ "wayland-protocols",
+ "zbus",
+]
+
+[[package]]
 name = "ember-env"
 version = "0.0.1"
 dependencies = [
@@ -765,6 +778,7 @@ dependencies = [
  "ab_glyph",
  "anyhow",
  "ash",
+ "ember-dnd",
  "ember-env",
  "ember-layout",
  "ember-openvr-sys",

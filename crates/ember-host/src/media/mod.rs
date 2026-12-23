@@ -16,7 +16,7 @@
 //!
 //! Titles, artists and addresses are private: they are never logged or written to disk.
 
-mod cover;
+pub mod cover;
 mod model;
 
 use std::collections::{BTreeSet, HashMap};

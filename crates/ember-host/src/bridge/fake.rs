@@ -340,6 +340,8 @@ impl FakeBridge {
                     let line = match &c {
                         InputCmd::Motion(x, y) => format!("PointerMotion({x:.1}, {y:.1})"),
                         InputCmd::Button(b, p) => format!("PointerButton({b}, {p})"),
+                        InputCmd::Catch => "DragSurface(true)".into(),
+                        InputCmd::Grab => "DragSurface(true), PointerButton(1, true)".into(),
                         InputCmd::Scroll(dx, dy) => format!("PointerScroll({dx:.1}, {dy:.1})"),
                         InputCmd::Focus(id) => {
                             let _ = this.call("FocusWindow", &json!([id]).to_string());
