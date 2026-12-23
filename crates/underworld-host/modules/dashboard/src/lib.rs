@@ -11,6 +11,7 @@ pub mod controls;
 pub mod drag;
 pub mod games;
 pub mod gizmos;
+mod hints;
 pub mod keyboard;
 pub mod media;
 pub mod model;
@@ -1182,6 +1183,9 @@ impl Module for Dashboard {
         // Older hosts with the same ABI version reject the whole output if it contains Sound.
         if !self.extra.page.values.ui_sound_commands {
             out.commands.retain(|command| !matches!(command.kind, CommandKind::Sound { .. }));
+        }
+        if self.full {
+            out.commands.extend(hints::commands());
         }
         self.full = false;
         (!out.is_empty()).then_some(out)

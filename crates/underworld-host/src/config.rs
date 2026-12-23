@@ -135,6 +135,8 @@ pub fn dashboard_wasm() -> PathBuf {
 
 /// What a module may do: the dashboard module gets the bridge and window placement.
 pub fn grants_for(name: &str) -> Vec<Capability> {
+    // Texts for the control legend.
+    let hints = Capability::Other("hints".into());
     match name {
         "dashboard" => vec![
             Capability::Bridge,
@@ -147,9 +149,10 @@ pub fn grants_for(name: &str) -> Vec<Capability> {
             Capability::Other("system".into()),
             Capability::Other("apps".into()),
             Capability::Other("media".into()),
+            hints,
         ],
-        "agent" => vec![Capability::Settings, Capability::Other("agent".into())],
-        _ => vec![Capability::Settings],
+        "agent" => vec![Capability::Settings, Capability::Other("agent".into()), hints],
+        _ => vec![Capability::Settings, hints],
     }
 }
 
