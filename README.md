@@ -4,7 +4,7 @@ Ember is a VR dashboard overlay. (Think [WayVR](https://github.com/wayvr-org/way
 
 It works on Linux (GNOME or KDE Plasma) with Monado (OpenXR) or SteamVR (OpenVR).
 
-Windows can be placed from your desktop into the VR environment and moved independently. This is achieved using a bridge extension to your desktop.
+Windows can be placed from your desktop into the VR environment and back again. This is achieved using a bridge extension to your desktop.
 
 This project is a vibe-coded research concept. It has undergone little testing and may blow up your computer. If you do decide to run this, tell me how it went :)
 
@@ -14,7 +14,7 @@ This project is a vibe-coded research concept. It has undergone little testing a
 
  - View your apps in high resolution with proper UI scaling.
  - Launch apps and move windows between your VR environment and your desktop.
- - Playspace mover (tap and hold `B`)
+ - Playspace mover (tap and hold `B`, Monado only)
  - Dictation support (hold `Y`)
  - Audio device patchbay with auto switching
  - Speed dial your AI agent for help
