@@ -564,11 +564,12 @@ impl ModulePanels {
                     model: Mat4::from_scale_rotation_translation(Vec3::new(size.0 / 2.0, size.1 / 2.0, 1.0), s.rot, s.pos),
                     uv: [used.0 as f32 / s.chain.extent.width as f32, used.1 as f32 / s.chain.extent.height as f32],
                     opacity: 1.0,
+                    panel: key.1,
                 };
                 let film = self.films.on(*key).and_then(|(chain, f)| {
                     let i = chain.acquired.or(chain.last)?;
                     let model = Mat4::from_scale_rotation_translation(Vec3::new(f.size_m.x / 2.0, f.size_m.y / 2.0, 1.0), f.rot, f.pos);
-                    Some((near, ObjectDraw { image: chain.images[i], view: chain.views[i], model, uv: [1.0, 1.0], opacity: f.opacity }))
+                    Some((near, ObjectDraw { image: chain.images[i], view: chain.views[i], model, uv: [1.0, 1.0], opacity: f.opacity, panel: key.1 }))
                 });
                 Some([Some((near, draw)), film])
             })

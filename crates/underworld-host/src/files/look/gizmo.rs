@@ -237,7 +237,7 @@ impl Look {
     }
 
     /// At most `lines` lines; what is too long ends in dots.
-    fn wrap(&mut self, text: &str, size: f32, room: f32, lines: usize) -> Vec<String> {
+    pub(super) fn wrap(&mut self, text: &str, size: f32, room: f32, lines: usize) -> Vec<String> {
         let mut out = self.wrap_at(text, size, room, 0).0;
         if out.len() > lines {
             out.truncate(lines);
@@ -272,7 +272,7 @@ impl Look {
 }
 
 /// A cyan ring; filled while something is connected. Its arrow points in or out.
-fn port(x: f32, y: f32, glow: Glow, set: bool, flash: bool, input: bool, out: &mut Vec<Primitive>) {
+pub(super) fn port(x: f32, y: f32, glow: Glow, set: bool, flash: bool, input: bool, out: &mut Vec<Primitive>) {
     let color = if flash { RED } else { CYAN };
     let color = if glow == Glow::Dim { color.with_alpha(0.3) } else { color };
     let (lit, r) = (glow == Glow::Lit || flash, NODE_RADIUS_EM * PX);

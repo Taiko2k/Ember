@@ -36,7 +36,7 @@ impl Fake {
 
 impl Maker for Fake {
     fn designs(&self) -> Vec<Design> {
-        let input = |id: &str, label: &str, takes, kinds: &[Kind], extensions: &[&str]| InputDesign { id: id.into(), label: label.into(), takes, kinds: kinds.to_vec(), extensions: extensions.iter().map(|e| (*e).into()).collect() };
+        let input = |id: &str, label: &str, takes, kinds: &[Kind], extensions: &[&str]| InputDesign { id: id.into(), label: label.into(), takes, kinds: kinds.to_vec(), extensions: extensions.iter().map(|e| (*e).into()).collect(), moves: false };
         let mill = Design {
             id: MILL.into(),
             label: "Test mill".into(),

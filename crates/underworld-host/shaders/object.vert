@@ -1,7 +1,7 @@
 #version 460
 #include "common.glsl"
 // File objects in the lasers layer: a unit quad (-1..1), model = its pose scaled to the half size;
-// colour.xy = the used part of the image, colour.z = opacity. Image v = 0 is the quad's top edge.
+// colour.xy = the used part of the image, colour.z = opacity, colour.w = 1 if it writes depth. Image v = 0 is the quad's top edge.
 
 layout(location = 0) out vec2 v_uv;
 layout(location = 1) flat out vec3 v_end;

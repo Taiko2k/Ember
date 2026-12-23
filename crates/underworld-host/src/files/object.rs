@@ -28,6 +28,8 @@ pub enum Node {
     /// Of a gizmo; its place among the inputs.
     Input(usize),
     Output,
+    /// Nowhere: the drag that finds out where a shot of the sort gun goes.
+    Shot,
 }
 
 /// A hand this close to an object's surface can grip it, m.
@@ -111,6 +113,8 @@ pub struct Body {
     leaves: Option<f64>,
     /// On its way to the hand that has just taken it: this far off, in the hand's frame.
     lag: Vec3,
+    /// The same for how it is turned.
+    turn: Quat,
     /// The held object's last positions and turns, for a throw.
     trail: VecDeque<(f64, Vec3, Quat)>,
 }
@@ -136,7 +140,7 @@ pub fn facing(pos: Vec3, head: Vec3) -> Quat {
 
 impl Body {
     pub fn new(pos: Vec3, rot: Quat, half: Vec2, state: State) -> Self {
-        Self { pos, rot, half, state, gap: GAP_EM * EM, ports: None, leaves: None, lag: Vec3::ZERO, trail: VecDeque::new() }
+        Self { pos, rot, half, state, gap: GAP_EM * EM, ports: None, leaves: None, lag: Vec3::ZERO, turn: Quat::IDENTITY, trail: VecDeque::new() }
     }
 
     /// Can be gripped and its node dragged.
@@ -163,8 +167,17 @@ impl Body {
     pub fn grip(&mut self, hand: usize, at: Pose) {
         let inv = at.1.inverse();
         self.state = State::Held { hand, pos: inv * (self.pos - at.0), rot: (inv * self.rot).normalize(), push: 0.0, pushed: 0.0 };
-        self.lag = Vec3::ZERO;
+        (self.lag, self.turn) = (Vec3::ZERO, Quat::IDENTITY);
         self.trail.clear();
+    }
+
+    /// Into the hand, to this pose in its aim frame, wherever it was gripped.
+    pub fn hold(&mut self, hand: usize, at: Pose, pos: Vec3, rot: Quat) {
+        self.grip(hand, at);
+        if let State::Held { pos: p, rot: r, .. } = &mut self.state {
+            (self.lag, self.turn) = (*p - pos, (*r * rot.inverse()).normalize());
+            (*p, *r) = (pos, rot);
+        }
     }
 
     /// One notch along the laser: away from the hand, or back until it is in the hand.
@@ -271,8 +284,9 @@ impl Body {
                     let pushed = push + (pushed - push) * (-dt / PUSH_TAU).exp();
                     self.state = State::Held { hand, pos, rot, push, pushed };
                     self.lag *= (-dt / FLY_TAU).exp();
+                    self.turn = Quat::IDENTITY.slerp(self.turn, (-dt / FLY_TAU).exp());
                     self.pos = p + r * (pos + Vec3::NEG_Z * pushed + self.lag);
-                    self.rot = (r * rot).normalize();
+                    self.rot = (r * self.turn * rot).normalize();
                     let thrown = if self.ahead() > ARM { p } else { p + r * pos };
                     self.trail.push_back((now, thrown, self.rot));
                     while self.trail.front().is_some_and(|t| now - t.0 > THROW_WINDOW) {

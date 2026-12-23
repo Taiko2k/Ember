@@ -333,7 +333,7 @@ impl<T: Fn(Option<u64>, Say)> Thread<T> {
 
 impl Maker for Cropper {
     fn designs(&self) -> Vec<Design> {
-        let image = InputDesign { id: IMAGE.into(), label: "Image".into(), takes: Takes::File, kinds: vec![Kind::Image], extensions: Vec::new() };
+        let image = InputDesign { id: IMAGE.into(), label: "Image".into(), takes: Takes::File, kinds: vec![Kind::Image], extensions: Vec::new(), moves: false };
         vec![Design { id: CROP.into(), label: "Crop".into(), icon: "file:crop".into(), inputs: vec![image], output: true, run: Some("Crop".into()), menu: Vec::new() }]
     }
 
@@ -456,7 +456,7 @@ impl Files {
         let new = self.bring(Stuff::Gizmo(Box::new(Gizmo::new(maker, design))), from, None);
         let body = &mut self.objects.get_mut(&new).unwrap().body;
         (body.state, body.rot) = (State::Arriving { to }, object::facing(to, self.eye));
-        self.give(id, new, 0, false);
+        self.give(id, new, 0, false, false);
         log::info!("[files] object {new} is there: {CROP}, for object {id}");
     }
 

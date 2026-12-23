@@ -66,7 +66,7 @@ impl Rig {
         let path = r.place.write("photo.png", &png(&picture(400, 300).into()));
         let item = r.object(&path, Vec3::new(-0.6, 1.4, -0.7));
         let id = r.cropper(Vec3::new(0.0, 1.4, -0.7));
-        r.files.give(item, id, 0, false);
+        r.files.give(item, id, 0, false, false);
         r.until(|f| area(f, id).is_some());
         r.frames(30);
         (r, item, id)
@@ -284,7 +284,7 @@ fn a_picture_that_cannot_be_read_leaves_the_one_before() {
     let (mut r, _, id) = Rig::loaded("damaged");
     let bad = r.place.write("bad.png", b"\x89PNG\r\n\x1a\nno");
     let bad = r.object(&bad, Vec3::new(0.6, 1.4, -0.7));
-    r.files.give(bad, id, 0, false);
+    r.files.give(bad, id, 0, false, false);
     r.until(|f| note(f, id) == "This picture is damaged");
     r.frames(3);
     let g = r.files.gizmo(id).unwrap();

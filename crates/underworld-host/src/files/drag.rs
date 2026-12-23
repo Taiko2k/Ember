@@ -85,8 +85,8 @@ pub(super) enum Load {
 
 /// Waits for the folder that a wire was let go over.
 pub(super) struct Quest {
-    object: u32,
-    node: Node,
+    pub object: u32,
+    pub node: Node,
     target: Target,
     since: f64,
     ended: bool,
@@ -119,6 +119,7 @@ impl Files {
                 self.desk.run(After::Stage { drag: n.number }, move || Did::Wrote(write_temporary(&temp, &name, &content)));
             }
             (Stuff::Text(_) | Stuff::Folder(_), _) => n.carry = self.probe(),
+            (Stuff::Gizmo(_), Node::Shot) => n.carry = self.probe(),
             (Stuff::Gizmo(_), _) => {}
         }
         self.temp.used(&files);
@@ -206,8 +207,12 @@ impl Files {
         if let Some(why) = problem {
             let n = self.node.take().unwrap();
             self.solo = self.solo.take().filter(|s| s.hand != n.hand);
-            self.tell(n.object, why);
-            self.feel.push(Feel::Refuse(n.hand));
+            if n.node == Node::Shot {
+                self.shot_found(n.object, Err(why));
+            } else {
+                self.tell(n.object, why);
+                self.feel.push(Feel::Refuse(n.hand));
+            }
             log::info!("[files] the drag from object {} could not begin", n.object);
             self.undo(n);
         }
@@ -336,7 +341,7 @@ impl Files {
                 }
                 Carry::Folder { target, made: true } if n.button == Button::Down => {
                     self.quests.push(Quest { object: n.object, node: n.node, target, since: now, ended: false });
-                    if let Some(o) = self.objects.get_mut(&n.object) {
+                    if let Some(o) = self.objects.get_mut(&n.object).filter(|_| n.node != Node::Shot) {
                         o.tell("Looking for the folder", false, now, f64::INFINITY);
                     }
                 }
@@ -346,8 +351,11 @@ impl Files {
                     self.feel.push(Feel::Refuse(n.hand));
                 }
                 _ => {
-                    self.tell(n.object, "It wasn't ready yet. Nothing was dropped");
-                    self.feel.push(Feel::Refuse(n.hand));
+                    // A gun says so itself.
+                    if n.node != Node::Shot {
+                        self.tell(n.object, "It wasn't ready yet. Nothing was dropped");
+                        self.feel.push(Feel::Refuse(n.hand));
+                    }
                     self.undo(n);
                 }
             },
@@ -417,6 +425,10 @@ impl Files {
         });
         for (id, node, answer) in found {
             log::info!("[files] the folder for object {id} is {}", if answer.is_ok() { "found" } else { "not known" });
+            if node == Node::Shot {
+                self.shot_found(id, answer);
+                continue;
+            }
             let Some(o) = self.objects.get_mut(&id) else { continue };
             o.note = None;
             match (answer, node) {

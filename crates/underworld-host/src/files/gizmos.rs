@@ -67,7 +67,9 @@ impl Files {
             TEXT => Stuff::Text(TextBox::prose("", true)),
             _ => {
                 let (maker, design) = self.design(id).ok_or("no such gizmo")?;
-                Stuff::Gizmo(Box::new(Gizmo::new(maker, design)))
+                let mut gizmo = Gizmo::new(maker, design);
+                gizmo.gun = (id == super::gun::ID).then(|| Box::new(super::gun::Gun::new()));
+                Stuff::Gizmo(Box::new(gizmo))
             }
         };
         let object = self.bring(stuff, from, None);
@@ -115,13 +117,17 @@ impl Files {
         self.reshape(id);
     }
 
-    pub(super) fn give(&mut self, from: u32, gizmo: u32, i: usize, joined: bool) {
+    /// `moved`: to be moved, for an input that does that.
+    pub(super) fn give(&mut self, from: u32, gizmo: u32, i: usize, joined: bool, moved: bool) {
         let Some(o) = self.objects.get(&from) else { return };
         let value = match &o.stuff {
             Stuff::Text(t) => Value::Text(t.text()),
             _ => Value::Files(o.files.clone()),
         };
         self.temp.used(&o.files.clone());
+        if let Some(input) = self.gizmo(gizmo).and_then(|g| g.inputs.get_mut(i)) {
+            input.moves = input.design.moves && moved;
+        }
         self.set_input(gizmo, i, value, Some((from, joined)));
         log::info!("[files] object {from} is connected to input {i} of object {gizmo}");
     }
@@ -130,14 +136,15 @@ impl Files {
     pub(super) fn connect_wire(&mut self, from: u32, wire: Node, to: u32, node: Option<Node>) {
         match wire {
             Node::Output => self.set_goal(from, Goal::Object(to)),
-            Node::Input(i) => self.give(to, from, i, false),
+            Node::Input(i) => self.give(to, from, i, false, node == Some(Node::Move)),
+            Node::Shot => {}
             Node::Copy | Node::Move => {
                 let (Some(a), Some(b)) = (self.objects.get(&from), self.objects.get(&to)) else { return };
                 match &b.stuff {
                     Stuff::Gizmo(_) => {
                         let i = if let Some(Node::Input(i)) = node { Some(i) } else { inputs_for(b, a).first().copied() };
                         if let Some(i) = i {
-                            self.give(from, to, i, false);
+                            self.give(from, to, i, false, wire == Node::Move);
                         }
                     }
                     Stuff::Folder(_) => self.remember(to, from),
@@ -297,7 +304,8 @@ impl Files {
             let near = held.filter(|_| self.wired().is_none()).and_then(|h| {
                 let near = others.map(|id| (id, self.apart(h, id))).filter(|n| n.1 <= CLOSE).filter_map(|(id, d)| {
                     let m = self.meet(h, id)?;
-                    (!m.moves || m.item == h).then_some((m, d))
+                    // Past a gun that has its folder others are only carried by, or shot at.
+                    (!m.moves || m.item == h).then_some((m, d)).filter(|(m, _)| m.to != h || !self.gun_loaded(h))
                 });
                 near.min_by(|a, b| a.1.total_cmp(&b.1)).map(|n| n.0)
             });
@@ -314,7 +322,7 @@ impl Files {
                 let Some((from, joined)) = input.from else { continue };
                 let source = self.objects.get(&from).filter(|s| s.body.real());
                 let held = o.body.holder().is_some() || source.is_some_and(|s| s.body.holder().is_some());
-                if joined && held && source.is_some() && self.apart(from, *id) > APART {
+                if joined && !input.design.moves && held && source.is_some() && self.apart(from, *id) > APART {
                     news.push((*id, i, Value::None, None));
                 } else if let Some(Stuff::Text(t)) = source.map(|s| &s.stuff) {
                     if !matches!(&input.value, Value::Text(old) if *old == t.text()) {
@@ -345,7 +353,7 @@ impl Files {
             return;
         }
         match m.inputs.first() {
-            Some(i) => self.give(m.item, m.to, *i, true),
+            Some(i) => self.give(m.item, m.to, *i, true, true),
             None if self.copy_target(m.item, m.to) => {
                 self.remember(m.to, m.item);
                 if let Some(source) = self.objects.get_mut(&m.item).filter(|o| o.precious().is_none()) {
@@ -361,6 +369,9 @@ impl Files {
 
     /// The trigger while holding it, or its button.
     pub(super) fn activate(&mut self, hand: usize, id: u32) {
+        if self.gun_in(hand) == Some(id) {
+            return self.shoot(hand, id);
+        }
         // With what is in its open text box.
         let open = self.menu.as_ref().filter(|m| m.0 == id).and_then(|(_, m)| Some((m.alone?, m.text.as_ref()?.text())));
         if let Some((i, text)) = open {

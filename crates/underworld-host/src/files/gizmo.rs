@@ -33,6 +33,9 @@ pub struct InputDesign {
     /// `File` input without any takes all files.
     pub kinds: Vec<Kind>,
     pub extensions: Vec<String>,
+    /// It changes what it is given: a move wire fits too, and what is brought to it by hand is to be
+    /// moved. It stays connected when the two part. Other inputs only read.
+    pub moves: bool,
 }
 
 impl InputDesign {
@@ -146,6 +149,8 @@ pub struct Input {
     pub chosen: Option<String>,
     /// The object that is connected, and whether that was by bringing the two together.
     pub from: Option<(u32, bool)>,
+    /// It was connected to be moved, not copied. Only for a design that `moves`.
+    pub moves: bool,
     /// It flashes until then.
     pub flash: f64,
 }
@@ -202,12 +207,14 @@ pub struct Gizmo {
     pub last: Vec<u32>,
     /// The picture and the frame of the crop gizmo.
     pub crop: Option<crop::Crop>,
+    /// It is the sort gun.
+    pub gun: Option<Box<super::gun::Gun>>,
 }
 
 impl Gizmo {
     pub fn new(maker: usize, design: Design) -> Self {
-        let inputs = design.inputs.iter().map(|d| Input { design: d.clone(), value: Value::None, choices: Vec::new(), chosen: None, from: None, flash: 0.0 }).collect();
-        Self { maker, design, inputs, goal: Goal::Middle, needs: None, busy: None, jobs: Vec::new(), results: 0, last: Vec::new(), crop: None }
+        let inputs = design.inputs.iter().map(|d| Input { design: d.clone(), value: Value::None, choices: Vec::new(), chosen: None, from: None, moves: false, flash: 0.0 }).collect();
+        Self { maker, design, inputs, goal: Goal::Middle, needs: None, busy: None, jobs: Vec::new(), results: 0, last: Vec::new(), crop: None, gun: None }
     }
 
     /// The inputs that show, by their place.
@@ -226,7 +233,7 @@ mod tests {
 
     #[test]
     fn inputs_take_what_they_name() {
-        let input = |takes, kinds: &[Kind], ext: &[&str]| InputDesign { id: "i".into(), label: "In".into(), takes, kinds: kinds.to_vec(), extensions: ext.iter().map(|e| (*e).into()).collect() };
+        let input = |takes, kinds: &[Kind], ext: &[&str]| InputDesign { id: "i".into(), label: "In".into(), takes, kinds: kinds.to_vec(), extensions: ext.iter().map(|e| (*e).into()).collect(), moves: false };
         let png = Path::new("/a.PNG");
         assert!(input(Takes::File, &[], &[]).accepts(Kind::Image, png) && !input(Takes::File, &[], &[]).accepts(Kind::Folder, png));
         assert!(input(Takes::File, &[Kind::Image], &[]).accepts(Kind::Image, png) && !input(Takes::File, &[Kind::Audio], &[]).accepts(Kind::Image, png));

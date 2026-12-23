@@ -30,12 +30,18 @@ pub struct FrameUniforms {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct PushConstants {
+pub(super) struct PushConstants {
     model: Mat4,
     color: Vec4,
     mode: u32,
     _pad: [u32; 3],
     extra: Vec4,
+}
+
+impl PushConstants {
+    pub fn of(model: Mat4, color: Vec4) -> Self {
+        Self { model, color, mode: 0, _pad: [0; 3], extra: Vec4::ZERO }
+    }
 }
 
 /// What the lasers layer draws this frame (all in stage space).
@@ -91,6 +97,7 @@ pub struct ObjectDraw {
     pub uv: [f32; 2],
     /// Beyond what is in the image itself.
     pub opacity: f32,
+    pub panel: underworld_proto::PanelId,
 }
 
 /// Sheets drawn at most in a frame.
@@ -250,6 +257,11 @@ impl LaserLayer {
         Ok(())
     }
 
+    /// For other pipelines of this pass: the layout with the cameras as set 0, and that set.
+    pub(super) fn frame_layout(&self) -> (vk::PipelineLayout, vk::DescriptorSet) {
+        (self.layout, self.set)
+    }
+
     pub fn update_uniforms(&self, u: &FrameUniforms) {
         unsafe { std::ptr::write_unaligned(self.ubo.ptr as *mut FrameUniforms, *u) };
     }
@@ -315,8 +327,9 @@ impl LaserLayer {
     }
 
     /// The sheets of the file objects, back to front, behind the windows that are in front of
-    /// them. Once per submission: the host keeps one in flight.
-    pub fn record_objects(&self, cmd: vk::CommandBuffer, extent: vk::Extent2D, sheets: &[ObjectDraw]) -> Result<()> {
+    /// them. Once per submission: the host keeps one in flight. `models`: a sheet that is the screen
+    /// of one writes depth, and the glass of the model comes right after it.
+    pub fn record_objects(&self, cmd: vk::CommandBuffer, extent: vk::Extent2D, sheets: &[ObjectDraw], (meshes, models): (&super::mesh::MeshLayer, &[super::mesh::Instance])) -> Result<()> {
         if sheets.is_empty() {
             return Ok(());
         }
@@ -337,10 +350,17 @@ impl LaserLayer {
                     &[],
                 );
                 d.cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::GRAPHICS, self.object_layout, 0, &[self.set, set], &[]);
-                let pc = PushConstants { model: s.model, color: Vec4::new(s.uv[0], s.uv[1], s.opacity, 0.0), mode: 0, _pad: [0; 3], extra: Vec4::ZERO };
+                let model = models.iter().find(|m| m.picture == s.panel);
+                let pc = PushConstants::of(s.model, Vec4::new(s.uv[0], s.uv[1], s.opacity, if model.is_some() { 1.0 } else { 0.0 }));
                 let bytes = std::slice::from_raw_parts(&pc as *const _ as *const u8, size_of::<PushConstants>());
                 d.cmd_push_constants(cmd, self.object_layout, vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT, 0, bytes);
+                d.cmd_set_depth_write_enable(cmd, model.is_some());
                 d.cmd_draw(cmd, 6, 1, 0, 0);
+                if let Some(m) = model {
+                    meshes.record_glass(cmd, extent, m);
+                    d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, self.pipes.object);
+                    d.cmd_set_depth_test_enable(cmd, true);
+                }
             }
         }
         Ok(())

@@ -8,6 +8,7 @@ pub mod film;
 pub mod filter;
 pub mod icons;
 pub mod image;
+pub mod mesh;
 pub mod scene;
 pub mod shaders;
 pub mod ui;
