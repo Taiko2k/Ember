@@ -5,9 +5,11 @@
 //! glows all round: yellow with a clock is a temporary file, red with a question mark is only in
 //! memory.
 
+mod crop;
 mod folder;
 mod gizmo;
 mod menu;
+mod pills;
 pub mod player;
 
 use std::collections::HashMap;
@@ -21,6 +23,7 @@ use glam::Vec2;
 
 use super::name::TextBox;
 use super::object::{Body, DOTS_RADIUS_EM, EM, NODE_DROP_EM, NODE_RADIUS_EM, NODE_SIDE_EM, State};
+pub use crop::CropFace;
 pub use folder::Page;
 pub use gizmo::Face;
 pub use menu::Side;
@@ -137,6 +140,11 @@ pub fn icon_svg(id: &str) -> Option<String> {
         "audio" => "M9 17.5V6l10-2v11.5M9 17.5a2.5 2.5 0 11-5 0 2.5 2.5 0 015 0zM19 15.500a2.5 2.5 0 11-5 0 2.5 2.5 0 015 0z",
         "archive" => "M4 4h16v5H4zM5.500 9v11h13V9M10 13h4",
         "code" => "M8.500 7L3.500 12l5 5M15.500 7l5 5-5 5M13.500 5l-3 14",
+        "crop" => "M7 2.500V17h14.500M2.500 7H17v14.500",
+        "turn-left" => "M9 4.500L4.500 9 9 13.500M4.500 9H14a5.500 5.500 0 010 11h-4",
+        "turn-right" => "M15 4.500L19.500 9 15 13.500M19.500 9H10a5.500 5.500 0 000 11h4",
+        "flip" => "M12 3v18M9 7v11H3zM15 7v11h6z",
+        "flop" => "M3 12h18M7 9h11V3zM7 15h11v6z",
         "copy" => "M8.500 8.500h12v12h-12zM15.500 8.500v-5h-12v12h5",
         "move" => "M3 12h17M13.500 5.500L20 12l-6.500 6.500",
         "folder" | "folder-small" => "M3.500 6h6l2 2.500h9V19h-17z",
@@ -359,7 +367,8 @@ impl Look {
             // The border and image share a surface so the edges stay aligned up close.
             middle.prims.push(plate(inner, Fill::None, edge_width, edge));
         } else if v.page.is_none() {
-            front.prims.push(plate(clear, if v.expanded { Fill::None } else { vertical(&[(0.0, WHITE.with_alpha(0.1)), (0.3, WHITE.with_alpha(0.01)), (1.0, DARK.with_alpha(0.2))]) }, edge_width, edge));
+            let glass = v.expanded || v.face.as_ref().is_some_and(|f| f.crop.is_some());
+            front.prims.push(plate(clear, if glass { Fill::None } else { vertical(&[(0.0, WHITE.with_alpha(0.1)), (0.3, WHITE.with_alpha(0.01)), (1.0, DARK.with_alpha(0.2))]) }, edge_width, edge));
         }
         if !v.expanded && v.face.is_none() {
             // Light catches the upper edge.
@@ -623,7 +632,7 @@ mod tests {
         for k in [Kind::Document, Kind::Image, Kind::Video, Kind::Audio, Kind::Archive, Kind::Code, Kind::Folder] {
             assert!(icon_svg(k.icon()).is_some(), "{k:?}");
         }
-        for id in ["copy", "move", "open", "folder-small", "away", "trash", "more", "rename", "no"] {
+        for id in ["copy", "crop", "turn-left", "turn-right", "flip", "flop", "move", "open", "folder-small", "away", "trash", "more", "rename", "no"] {
             assert!(icon_svg(&format!("file:{id}")).is_some(), "{id}");
         }
     }

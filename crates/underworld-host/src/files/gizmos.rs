@@ -11,6 +11,7 @@ use super::gizmo::{Ask, Design, FLASH_S, Gizmo, Goal, Maker, Needs, Say, Takes, 
 use super::menu::{Menu, Panel};
 use super::name::TextBox;
 use super::object::{Node, REACH};
+use super::crop;
 use super::preview::Entry;
 use super::wire::inputs_for;
 use super::{Feel, Files, NOTE_S, Object, PROBLEM_S, Pose, State, Stuff, make};
@@ -44,7 +45,6 @@ impl Meet {
 
 impl Files {
     /// Scaffolds bring theirs here.
-    #[cfg_attr(not(any(test, feature = "test-gizmo")), expect(dead_code, reason = "the scaffolds come next"))]
     pub fn add_maker(&mut self, maker: Box<dyn Maker>) {
         self.makers.push(maker);
     }
@@ -80,7 +80,7 @@ impl Files {
         Ok(())
     }
 
-    fn bring(&mut self, stuff: Stuff, at: Vec3, tag: Option<String>) -> u32 {
+    pub(super) fn bring(&mut self, stuff: Stuff, at: Vec3, tag: Option<String>) -> u32 {
         let (eye, now) = (self.eye, self.now);
         let taken = if let Stuff::Gizmo(g) = &stuff { Some((g.maker, g.design.id.clone())) } else { None };
         let id = self.insert(stuff, Vec::new(), at, Some(eye), State::Resting, now, None);
@@ -115,7 +115,7 @@ impl Files {
         self.reshape(id);
     }
 
-    fn give(&mut self, from: u32, gizmo: u32, i: usize, joined: bool) {
+    pub(super) fn give(&mut self, from: u32, gizmo: u32, i: usize, joined: bool) {
         let Some(o) = self.objects.get(&from) else { return };
         let value = match &o.stuff {
             Stuff::Text(t) => Value::Text(t.text()),
@@ -390,6 +390,7 @@ impl Files {
         }
         let Some(g) = self.gizmo(id) else { return };
         match g.needs.as_ref().map(|n| n.actions.get(i).map(|a| a.id.clone())) {
+            None if i > 0 => self.press_control(hand, id, crop::CONTROLS[i]),
             None => self.activate(hand, id),
             Some(Some(action)) => {
                 self.ask(id, Ask::Action { object: id, action });
@@ -430,7 +431,7 @@ impl Files {
     fn heard(&mut self, maker: usize, say: Say) {
         let now = self.now;
         let about = match &say {
-            Say::Options { object, .. } | Say::Needs { object, .. } | Say::Set { object, .. } | Say::Progress { object, .. } | Say::Failed { object, .. } => Some(*object),
+            Say::Options { object, .. } | Say::Needs { object, .. } | Say::Set { object, .. } | Say::Progress { object, .. } | Say::Failed { object, .. } | Say::Crop { object, .. } => Some(*object),
             Say::Result { .. } | Say::Open { .. } | Say::Make { .. } => None,
         };
         // It may be gone, and nobody speaks for the gizmo of another one.
@@ -486,6 +487,7 @@ impl Files {
                 }
                 self.come_out(id, hand, files);
             }
+            Say::Crop { object, picture } => self.picture_came(object, picture),
             Say::Open { job, folder } => {
                 let Some((id, _)) = self.finish(maker, job) else { return };
                 self.objects.get_mut(&id).unwrap().tell("Opening Files", false, now, NOTE_S);

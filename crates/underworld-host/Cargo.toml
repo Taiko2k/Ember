@@ -57,6 +57,8 @@ postcard = { version = "1.1", features = ["alloc"] }
 png = "0.18"
 # Steam's cached game icons are JPEGs (games sub-dock).
 zune-jpeg = "0.5"
+# The crop gizmo (files/crop): reads pictures with their colour profile, and writes JPEG and WebP.
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 # Cover art behind https links (media bars).
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 libc = "0.2"

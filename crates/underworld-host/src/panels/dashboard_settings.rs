@@ -10,12 +10,17 @@ use underworld_proto::Event;
 pub const WINDOW_SCALE_KEY: &str = "underworld_window_scale";
 
 fn path(name: &str) -> Result<PathBuf> {
+    Ok(folder()?.join("dashboard").join(name))
+}
+
+/// Where the settings of Underworld are.
+pub fn folder() -> Result<PathBuf> {
     let config = std::env::var_os("XDG_CONFIG_HOME")
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
         .context("cannot locate the Underworld config directory")?;
-    Ok(config.join("underworld").join("dashboard").join(name))
+    Ok(config.join("underworld"))
 }
 
 fn scale(json: &str) -> Result<f32> {
@@ -59,7 +64,7 @@ pub fn save_ui_scale(value: f64) -> Result<()> {
     save(path("ui-scale.json")?, value)
 }
 
-fn save(file: PathBuf, value: impl std::fmt::Display) -> Result<()> {
+pub fn save(file: PathBuf, value: impl std::fmt::Display) -> Result<()> {
     std::fs::create_dir_all(file.parent().unwrap())?;
     let temporary = file.with_extension(format!("tmp-{}", std::process::id()));
     let saved = (|| {

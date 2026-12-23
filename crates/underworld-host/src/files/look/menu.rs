@@ -395,10 +395,10 @@ mod tests {
     #[test]
     fn every_panel_is_valid_and_finds_its_parts() {
         let mut m = menu(0);
-        assert_eq!(check(Side::items(&m, Kind::Image)).parts().count(), 5);
+        assert_eq!(check(Side::items(&m, Kind::Image)).parts().count(), 6);
         let at = [PathBuf::from("/nowhere/a.png")];
         assert!(Side::second(&m, Kind::Image, &at, "a").is_none());
-        m.place.at = 4;
+        m.place.at = 5;
         m.second = Some(Default::default());
         check(Side::second(&m, Kind::Image, &at, "a name that is far too long for this panel.png").unwrap());
         // The path follows the file.
@@ -407,7 +407,7 @@ mod tests {
         let Content::Confirm { line, detail: Some(d), .. } = &s.content else { panic!() };
         assert!(d.starts_with("/mnt/archive/") && d.ends_with("Holiday/a\\u{202e}gnp.exe") && line == "a\\u{202e}gnp.exe", "{d}");
         check(s);
-        if let Some(Panel::Confirm { detail, .. }) = &mut m.items[4].panel {
+        if let Some(Panel::Confirm { detail, .. }) = &mut m.items[5].panel {
             *detail = Some(Detail::Text("Of an added item".into()));
         }
         check(Side::second(&m, Kind::Image, &at, "a.png").unwrap());
@@ -428,7 +428,7 @@ mod tests {
         let mut m = menu(9);
         m.hover_item(9);
         let s = check(Side::items(&m, Kind::Image));
-        assert_eq!(s.parts().map(|p| p.0).collect::<Vec<_>>(), [4, 5, 6, 7, 8, 9, 13]);
+        assert_eq!(s.parts().map(|p| p.0).collect::<Vec<_>>(), [4, 5, 6, 7, 8, 9, 14]);
         assert!(s.lit_height() > ROW / PX * EM);
         m.second = Some(Default::default());
         assert_eq!(check(Side::second(&m, Kind::Image, &at, "a").unwrap()).parts().count(), ROWS);

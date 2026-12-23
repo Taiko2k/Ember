@@ -14,6 +14,7 @@ pub const ROWS: usize = 6;
 pub const OPEN: &str = "underworld.open";
 pub const SHOW: &str = "underworld.show";
 pub const RENAME: &str = "underworld.rename";
+pub const CROP: &str = "underworld.crop";
 pub const PUT_AWAY: &str = "underworld.put-away";
 pub const TRASH: &str = "underworld.trash";
 /// Not an item: what is chosen or entered at an input.
@@ -85,6 +86,10 @@ pub fn own() -> Vec<Item> {
         item(OPEN, "Open", "file:open", None),
         item(SHOW, "Show in Files", "file:folder-small", None),
         Item { applies: Applies { single: true, ..Applies::default() }, ..item(RENAME, "Rename", "file:rename", Some(Panel::Text { title: "Rename".into(), confirm: "Rename".into() })) },
+        Item {
+            applies: Applies { kinds: vec![Kind::Image], extensions: super::crop::EXTENSIONS.map(String::from).to_vec(), single: true },
+            ..item(CROP, "Crop", "file:crop", None)
+        },
         item(PUT_AWAY, "Dismiss", "file:away", None),
         item(TRASH, "Trash", "file:trash", Some(Panel::Confirm { title: "Move to trash?".into(), detail: Some(Detail::Path) })),
     ]
@@ -333,15 +338,15 @@ mod tests {
     fn choosing_with_the_stick() {
         let files = [PathBuf::from("/nowhere/a.png")];
         let mut m = Menu::new(items_for(&[], &files, &about(&files)), ("a.png".into(), false), 0.0);
-        assert_eq!(ids(&m.items), [OPEN, SHOW, RENAME, PUT_AWAY, TRASH]);
+        assert_eq!(ids(&m.items), [OPEN, SHOW, RENAME, CROP, PUT_AWAY, TRASH]);
         assert_eq!(m.key(Key::Up, 0.0), Outcome::Nothing);
         assert_eq!(m.key(Key::Right, 0.0), Outcome::Nothing, "it has no second panel");
         assert_eq!(m.key(Key::Down, 0.0), Outcome::Moved);
         assert_eq!(m.key(Key::Select, 0.0), Outcome::Chosen(Chosen { item: SHOW.into(), source: Source::Underworld, choice: None }));
-        for _ in 0..5 {
+        for _ in 0..6 {
             m.key(Key::Down, 0.0);
         }
-        assert_eq!(m.place.at, 4, "it ends at the last one");
+        assert_eq!(m.place.at, 5, "it ends at the last one");
 
         // Trash asks first, and Cancel is what a second press meets.
         assert_eq!(m.key(Key::Select, 0.0), Outcome::Moved);
@@ -351,7 +356,7 @@ mod tests {
         m.key(Key::Right, 0.0);
         m.key(Key::Right, 0.0);
         assert_eq!(m.key(Key::Left, 0.0), Outcome::Moved, "back, also from Confirm");
-        assert_eq!((m.second, m.place.at), (None, 4));
+        assert_eq!((m.second, m.place.at), (None, 5));
         m.key(Key::Select, 0.0);
         m.key(Key::Down, 0.0);
         assert_eq!(m.key(Key::Select, 0.0), Outcome::Chosen(Chosen { item: TRASH.into(), source: Source::Underworld, choice: None }));
@@ -376,8 +381,8 @@ mod tests {
         };
         assert_eq!(ids(&of("/nowhere/a.txt")), [OPEN, SHOW, RENAME, PUT_AWAY, TRASH]);
         let mut m = Menu::new(of("/nowhere/a.PNG"), ("a.PNG".into(), false), 0.0);
-        assert_eq!(ids(&m.items), [OPEN, SHOW, RENAME, PUT_AWAY, "printer.convert", TRASH]);
-        assert!(m.hover_item(4) && !m.hover_item(4));
+        assert_eq!(ids(&m.items), [OPEN, SHOW, RENAME, CROP, PUT_AWAY, "printer.convert", TRASH]);
+        assert!(m.hover_item(5) && !m.hover_item(5));
         assert_eq!(m.key(Key::Right, 0.0), Outcome::Moved);
         assert_eq!(m.key(Key::Down, 0.0), Outcome::Moved);
         let whose = Source::Added("photo-printer".into());
@@ -388,9 +393,9 @@ mod tests {
     fn a_press_on_trash_never_confirms_it() {
         let files = [PathBuf::from("/nowhere/a.png")];
         let mut m = Menu::new(items_for(&[], &files, &about(&files)), ("a.png".into(), false), 0.0);
-        assert_eq!(m.press_item(4, 0.0), Outcome::Moved);
+        assert_eq!(m.press_item(5, 0.0), Outcome::Moved);
         assert!(m.hover_answer(1), "the laser went over Confirm");
-        assert_eq!((m.press_item(4, 0.0), m.second), (Outcome::Moved, None));
+        assert_eq!((m.press_item(5, 0.0), m.second), (Outcome::Moved, None));
         assert!(matches!(m.press_item(0, 0.0), Outcome::Chosen(c) if c.item == OPEN));
     }
 
@@ -428,7 +433,7 @@ mod tests {
         let files = [PathBuf::from("/nowhere/a.png")];
         let more: Vec<Item> = (0..9).map(|i| added(&format!("x.{i}"), &format!("Item {i}"), Applies::default(), None)).collect();
         let mut m = Menu::new(items_for(&more, &files, &about(&files)), ("a.png".into(), false), 0.0);
-        assert_eq!((m.items.len(), m.scrolled()), (14, 13));
+        assert_eq!((m.items.len(), m.scrolled()), (15, 14));
         for _ in 0..7 {
             m.key(Key::Down, 0.0);
         }
@@ -436,8 +441,8 @@ mod tests {
         for _ in 0..20 {
             m.key(Key::Down, 0.0);
         }
-        assert_eq!((m.place.at, m.place.first), (13, 7), "Trash is always in view");
-        for _ in 0..13 {
+        assert_eq!((m.place.at, m.place.first), (14, 8), "Trash is always in view");
+        for _ in 0..14 {
             m.key(Key::Up, 0.0);
         }
         assert_eq!(m.place, Place::default());

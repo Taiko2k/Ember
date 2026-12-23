@@ -92,11 +92,24 @@ impl Maker for Fake {
                 say(Say::Set { object, input: "words".into(), value: Value::Text("set up".into()) });
                 say(Say::Progress { object, fraction: None, text: "The agent was asked".into() });
             }
-            Ask::Choose { .. } | Ask::Gone { .. } => {}
+            Ask::Choose { .. } | Ask::Gone { .. } | Ask::Crop { .. } => {}
         }
     }
 
     fn poll(&mut self) -> Option<Say> {
         self.rx.try_recv().ok()
+    }
+}
+
+#[cfg(feature = "test-gizmo")]
+impl super::Files {
+    /// Objects for the files in `UNDERWORLD_TEST_FILES` (like a PATH), side by side: without a desktop, none can
+    /// be dragged out of a window.
+    pub(super) fn bring_test_files(&mut self) {
+        let files = std::env::var_os("UNDERWORLD_TEST_FILES").map(|f| std::env::split_paths(&f).collect::<Vec<_>>()).unwrap_or_default();
+        for (i, f) in files.into_iter().enumerate() {
+            let at = glam::Vec3::new(i as f32 * 0.35 - 0.5, 1.35, -0.85);
+            self.add(vec![f], at, Some(glam::Vec3::new(0.0, 1.6, 0.0)), super::State::Resting, 0.0, None);
+        }
     }
 }

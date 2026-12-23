@@ -7,6 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
+use super::crop;
 use super::look::Kind;
 use super::menu::Choice;
 
@@ -106,6 +107,8 @@ pub enum Ask {
     Run { job: u64, object: u32 },
     Action { object: u32, action: String },
     Menu { job: u64, object: u32, item: String },
+    /// What is to be done with this picture now.
+    Crop { object: u32, number: u64, wish: crop::Wish },
 }
 
 /// The maker says. Every job ends with one of `Result`, `Failed`, `Open` and `Make`.
@@ -124,6 +127,8 @@ pub enum Say {
     Failed { job: Option<u64>, object: u32, text: String, inputs: Vec<String> },
     Open { job: u64, folder: PathBuf },
     Make { job: u64, gizmo: String, tag: String },
+    /// A picture to choose a part of, or none any more.
+    Crop { object: u32, picture: Option<crop::Picture> },
 }
 
 /// Who makes gizmos work. No call may wait: they come from the frame loop.
@@ -195,12 +200,14 @@ pub struct Gizmo {
     pub results: usize,
     /// Those of the last run.
     pub last: Vec<u32>,
+    /// The picture and the frame of the crop gizmo.
+    pub crop: Option<crop::Crop>,
 }
 
 impl Gizmo {
     pub fn new(maker: usize, design: Design) -> Self {
         let inputs = design.inputs.iter().map(|d| Input { design: d.clone(), value: Value::None, choices: Vec::new(), chosen: None, from: None, flash: 0.0 }).collect();
-        Self { maker, design, inputs, goal: Goal::Middle, needs: None, busy: None, jobs: Vec::new(), results: 0, last: Vec::new() }
+        Self { maker, design, inputs, goal: Goal::Middle, needs: None, busy: None, jobs: Vec::new(), results: 0, last: Vec::new(), crop: None }
     }
 
     /// The inputs that show, by their place.

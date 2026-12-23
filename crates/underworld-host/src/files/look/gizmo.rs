@@ -8,6 +8,7 @@ use glam::Vec2;
 use super::super::gizmo::{Gizmo, Goal, Takes};
 use super::super::name::TextBox;
 use super::super::object::{EM, NODE_DROP_EM, NODE_RADIUS_EM, Node};
+use super::crop::CropFace;
 use super::{AMBER, CYAN, DARK, Glow, Look, PALE, PX, RED, WHITE, disc, plate, vertical};
 
 const WIDTH: f32 = 250.0;
@@ -45,6 +46,8 @@ pub struct Face {
     /// Something is missing, and what.
     pub question: Option<String>,
     pub busy: Option<(Option<u8>, String)>,
+    /// The crop gizmo, once it has a picture.
+    pub crop: Option<CropFace>,
 }
 
 impl Face {
@@ -54,9 +57,10 @@ impl Face {
             let input = &g.inputs[i];
             Row { input: i, label: input.design.label.clone(), value: input.short(), set: input.set(), glow: glow(Node::Input(i)), flash: now < input.flash, chooses: input.design.takes == Takes::Choice }
         };
+        let crop = g.crop.as_ref().map(CropFace::new);
         let buttons: Vec<String> = match &g.needs {
             Some(n) => n.actions.iter().map(|a| a.label.clone()).collect(),
-            None => g.design.run.iter().cloned().collect(),
+            None => crop.as_ref().map_or_else(|| g.design.run.iter().cloned().collect(), |c| c.labels().collect()),
         };
         Self {
             label: g.design.label.clone(),
@@ -66,6 +70,7 @@ impl Face {
             buttons: buttons.into_iter().enumerate().map(|(i, b)| (b, lit == Some(i))).collect(),
             question: g.needs.as_ref().map(|n| n.text.clone()),
             busy: g.busy.clone(),
+            crop,
         }
     }
 
@@ -74,6 +79,9 @@ impl Face {
     }
 
     fn size(&self) -> Vec2 {
+        if let Some(c) = &self.crop {
+            return c.sheet_px();
+        }
         Vec2::new(WIDTH, HEAD + self.text() + self.rows.len() as f32 * ROW + self.buttons.len() as f32 * (BUTTON + 6.0) + PAD + 4.0)
     }
 
@@ -82,10 +90,16 @@ impl Face {
     }
 
     fn row(&self, i: usize) -> Rect {
+        if let Some(c) = &self.crop {
+            return c.row();
+        }
         Rect::new(0.0, HEAD + self.text() + i as f32 * ROW, WIDTH, ROW)
     }
 
     fn button(&self, i: usize) -> Rect {
+        if let Some(c) = &self.crop {
+            return c.button(i);
+        }
         let y = self.row(self.rows.len()).y + 6.0 + i as f32 * (BUTTON + 6.0);
         Rect::new(PAD, y, WIDTH - PAD - DOTS, BUTTON)
     }
@@ -98,8 +112,8 @@ impl Face {
 
     /// Its nodes, from the centre, m.
     pub fn ports(&self) -> Vec<(Node, Vec2)> {
-        let rows = self.rows.iter().enumerate().map(|(k, r)| (Node::Input(r.input), self.at(0.0, self.row(k).y + ROW * 0.5)));
-        let out = self.output.map(|_| (Node::Output, self.at(WIDTH * 0.5, self.size().y + NODE_DROP_EM * PX)));
+        let rows = self.rows.iter().enumerate().map(|(k, r)| (Node::Input(r.input), self.at(0.0, self.row(k).y + self.row(k).h * 0.5)));
+        let out = self.output.map(|_| (Node::Output, self.at(self.size().x * 0.5, self.size().y + NODE_DROP_EM * PX)));
         rows.chain(out).collect()
     }
 
@@ -119,6 +133,10 @@ impl Face {
 
 impl Look {
     pub(super) fn face(&mut self, f: &Face, origin: Vec2, out: &mut Vec<Primitive>) {
+        if let Some(c) = &f.crop {
+            self.crop_face(f, c, origin, out);
+            return self.inputs(f, origin, out);
+        }
         let size = f.size();
         let sheet = Rect::new(origin.x, origin.y, size.x, size.y);
         out.push(plate(sheet, vertical(&[(0.0, Rgba::new(30, 36, 46, 245)), (1.0, Rgba::new(14, 17, 24, 250))]), 1.0, CYAN.with_alpha(0.45)));
@@ -132,22 +150,39 @@ impl Look {
         let room = WIDTH - 2.0 * PAD - 32.0;
         let busy = f.busy.as_ref();
         self.text(&f.label, 15.0, 700, WHITE, x + 32.0, y + if busy.is_some() { 5.0 } else { 11.0 }, room, out);
-        if let Some((percent, text)) = busy {
-            self.text(text, 10.5, 500, PALE, x + 32.0, y + 23.0, room, out);
-            let bar = Rect::new(x + 32.0, y + 38.0, room, 3.0);
-            out.push(Primitive::Rect { rect: bar, radii: Radii::all(1.5), fill: Fill::Solid(WHITE.with_alpha(0.14)), border: None, shadow: None });
-            // Not known: a short piece in the middle.
-            let (from, long) = percent.map_or((0.4, 0.2), |p| (0.0, f32::from(p.min(100)) / 100.0));
-            out.push(Primitive::Rect { rect: Rect::new(bar.x + bar.w * from, bar.y, (bar.w * long).max(3.0), 3.0), radii: Radii::all(1.5), fill: Fill::Solid(CYAN), border: None, shadow: None });
+        if let Some(busy) = busy {
+            self.busy_line(busy, x + 32.0, y, room, out);
         }
         if let Some(q) = f.question.as_ref().filter(|q| !q.is_empty()) {
             for (i, line) in self.wrap(q, 11.0, WIDTH - 2.0 * PAD, 2).iter().enumerate() {
                 self.text(line, 11.0, 500, PALE, x, y + HEAD + i as f32 * 14.0, WIDTH - 2.0 * PAD + 1.0, out);
             }
         }
+        for (i, (label, lit)) in f.buttons.iter().enumerate() {
+            let b = f.button(i);
+            let b = Rect::new(origin.x + b.x, origin.y + b.y, b.w, b.h);
+            let (fill, edge) = if *lit { (AMBER.with_alpha(0.26), AMBER) } else { (WHITE.with_alpha(0.08), WHITE.with_alpha(0.38)) };
+            out.push(Primitive::Rect { rect: b, radii: Radii::all(8.0), fill: Fill::Solid(fill), border: Some(Border { width: if *lit { 1.6 } else { 1.0 }, color: edge }), shadow: None });
+            self.centered(label, 13.0, 700, WHITE, b.x, b.y + 5.5, b.w, out);
+        }
+        self.inputs(f, origin, out);
+    }
+
+    /// What it is doing, below its name.
+    pub(super) fn busy_line(&mut self, (percent, text): &(Option<u8>, String), x: f32, y: f32, room: f32, out: &mut Vec<Primitive>) {
+        self.text(text, 10.5, 500, PALE, x, y + 23.0, room, out);
+        let bar = Rect::new(x, y + 38.0, room, 3.0);
+        out.push(Primitive::Rect { rect: bar, radii: Radii::all(1.5), fill: Fill::Solid(WHITE.with_alpha(0.14)), border: None, shadow: None });
+        // Not known: a short piece in the middle.
+        let (from, long) = percent.map_or((0.4, 0.2), |p| (0.0, f32::from(p.min(100)) / 100.0));
+        out.push(Primitive::Rect { rect: Rect::new(bar.x + bar.w * from, bar.y, (bar.w * long).max(3.0), 3.0), radii: Radii::all(1.5), fill: Fill::Solid(CYAN), border: None, shadow: None });
+    }
+
+    /// The inputs, and the nodes.
+    fn inputs(&mut self, f: &Face, origin: Vec2, out: &mut Vec<Primitive>) {
         for (k, r) in f.rows.iter().enumerate() {
             let at = f.row(k);
-            let (ry, room) = (origin.y + at.y, WIDTH - PAD - 24.0);
+            let (ry, room) = (origin.y + at.y + (at.h - ROW) * 0.5, at.w - PAD - 24.0);
             let dim = if r.glow == Glow::Dim { 0.4 } else { 1.0 };
             let tx = origin.x + 24.0;
             if r.set {
@@ -157,18 +192,12 @@ impl Look {
                 self.text(&r.label, 13.5, 600, if r.flash { RED } else { PALE.with_alpha(dim) }, tx, ry + 9.0, room, out);
             }
             if r.chooses {
-                out.push(Primitive::Image(Image { id: "file:more".into(), rect: Rect::new(origin.x + WIDTH - PAD - 14.0, ry + 11.0, 14.0, 14.0), tint: Some(PALE.with_alpha(dim)) }));
+                out.push(Primitive::Image(Image { id: "file:more".into(), rect: Rect::new(origin.x + at.w - PAD - 14.0, ry + 11.0, 14.0, 14.0), tint: Some(PALE.with_alpha(dim)) }));
             }
             port(origin.x, ry + ROW * 0.5, r.glow, r.set, r.flash, true, out);
         }
-        for (i, (label, lit)) in f.buttons.iter().enumerate() {
-            let b = f.button(i);
-            let b = Rect::new(origin.x + b.x, origin.y + b.y, b.w, b.h);
-            let (fill, edge) = if *lit { (AMBER.with_alpha(0.26), AMBER) } else { (WHITE.with_alpha(0.08), WHITE.with_alpha(0.38)) };
-            out.push(Primitive::Rect { rect: b, radii: Radii::all(8.0), fill: Fill::Solid(fill), border: Some(Border { width: if *lit { 1.6 } else { 1.0 }, color: edge }), shadow: None });
-            self.centered(label, 13.0, 700, WHITE, b.x, b.y + 5.5, b.w, out);
-        }
         if let Some((glow, set)) = f.output {
+            let size = f.size();
             let (cx, bottom) = (origin.x + size.x * 0.5, origin.y + size.y);
             let cy = bottom + NODE_DROP_EM * PX;
             out.push(Primitive::Line { from: [cx, bottom], to: [cx, cy - NODE_RADIUS_EM * PX], width: 1.4, color: Rgba::new(223, 230, 240, 170) });

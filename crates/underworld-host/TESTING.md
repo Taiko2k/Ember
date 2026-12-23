@@ -239,6 +239,15 @@ the room. `underworldctl aim button:N,0` aims at play, `button:N,40` at 40 perce
 - [ ] Rest the laser on a video in the file manager: the large preview plays without sound. Sweep over many: nothing starts.
 - [ ] All of it in SteamVR too, where the picture is an overlay of its own.
 
+### The crop gizmo
+
+The crop gizmo without a desktop: a host with `--features test-gizmo` and `--headless --fake-bridge --fake-aim` brings
+objects for the files in `UNDERWORLD_TEST_FILES` (separated by `:`). `aim dots:0`, `aim menu:0,3` and a click open the gizmo;
+`aim crop:1,X,Y` is a place in its picture (0 to 1), `aim button:1,N` one of its settings. In the headset:
+
+- [ ] Pull corners and edges with the laser, by hand, and with one hand while the other holds the gizmo. Nothing jumps.
+- [ ] Are the pills large enough for the laser at arm's length?
+
 ## SteamVR headset checks
 
 These checks need a headset and an already running SteamVR session. Build from
