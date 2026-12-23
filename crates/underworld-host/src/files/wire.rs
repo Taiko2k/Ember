@@ -80,6 +80,9 @@ impl Files {
         let node = object::node_on_laser(bodies.clone(), at, limit, self.eye).map(|((id, n), d)| (id, Some(n), d));
         let object = object::laser_target(bodies, at, limit).map(|(id, d)| (id, None, d));
         let part = self.part(hand, at, limit).map(|((id, _), d)| (id, None, d));
+        // A node lies at the edge of its object, which may be a hair nearer on a slanted laser.
+        let other = |o: &(u32, Option<Node>, f32)| node.is_none_or(|n| n.0 != o.0);
+        let (object, part) = (object.filter(other), part.filter(other));
         let (id, node, distance) = [node, object, part].into_iter().flatten().min_by(|a, b| a.2.total_cmp(&b.2))?;
         let home = id == from || self.node.as_ref().is_some_and(|n| n.hand == hand && n.out == Some(from) && n.object == id);
         let fit = if home { Fit::Home } else { self.fits(from, wire, id, node) };
