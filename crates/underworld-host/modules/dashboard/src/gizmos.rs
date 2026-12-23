@@ -1,4 +1,4 @@
-//! The gizmo drawer: things to take out into the space, in a column to the left of the system rail. The
+//! The gizmo drawer: things to take out into the space, in columns to the left of the system rail. The
 //! rail's button beside the keyboard's opens and closes it. What is in it comes from the host as
 //! data (its `Gizmos` signal): Underworld's own first, then those of scaffolds.
 //!
@@ -14,6 +14,8 @@ pub const SIGNAL: &str = "Gizmos";
 pub const TAKE_CALL: &str = "gizmos.take";
 
 const MM: f32 = 0.001;
+/// More than these take another column: this many are about as high as the main window.
+const ROWS: usize = 8;
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct Gizmo {
@@ -145,13 +147,19 @@ impl Drawer {
         let [width, height, icon, pad, gap, gutter, label_gap] =
             ["w", "h", "icon", "pad", "gap", "gutter", "label_gap"].map(|key| ui.dim(&format!("gizmo_drawer.{key}")));
         let outer = ui.add(root, Div::new().col().pad(gutter));
-        let sheet = ui.add(outer, Div::new().col().gap(gap).pad(pad).card(ui.theme(), smoke).radius(ui.dim("radius.lg")));
-        for g in &self.gizmos {
+        let sheet = ui.add(outer, Div::new().row().items(Align::START).gap(gap).pad(pad).card(ui.theme(), smoke).radius(ui.dim("radius.lg")));
+        // Columns of about the same length.
+        let rows = self.gizmos.len().div_ceil(self.gizmos.len().div_ceil(ROWS).max(1));
+        let mut column = sheet;
+        for (i, g) in self.gizmos.iter().enumerate() {
+            if i % rows == 0 {
+                column = ui.add(sheet, Div::new().col().gap(gap));
+            }
             let mut cell = Div::new().size(width, height).col().center().gap(label_gap).radius(ui.dim("radius.md")).hover(ui.fill("hover_fill")).interactive();
             if self.hovered == Some(self.cells.len()) {
                 cell = cell.fill(ui.fill("hover_fill"));
             }
-            let c = ui.add(sheet, cell);
+            let c = ui.add(column, cell);
             ui.icon(c, &g.icon, icon, Some("text"));
             let name = ui.add(c, Div::new().row().items(Align::CENTER));
             ui.label(name, &g.label, "label");
@@ -244,5 +252,22 @@ mod tests {
         d.toggle();
         d.output(RAIL_ANCHOR, &mut out);
         assert!(matches!(out.panels.last(), Some(PanelUpdate::Remove { id: PANEL })));
+    }
+
+    #[test]
+    fn many_gizmos_take_another_column_and_never_more_height_than_the_window() {
+        let window = crate::model::MainFrame::default().size.y * underworld_layout::spec::WINDOW_SCALE_DEFAULT;
+        for (n, columns) in [(7, 1), (8, 1), (9, 2), (16, 2), (17, 3)] {
+            let mut d = Drawer::new();
+            let all: Vec<_> = (0..n).map(|i| serde_json::json!({ "id": i.to_string(), "label": "Sort gun", "icon": "file:gun" })).collect();
+            d.set_gizmos(&serde_json::json!({ "gizmos": all }).to_string()).unwrap();
+            d.toggle();
+            d.output(RAIL_ANCHOR, &mut Output::default());
+            let mut at: Vec<_> = (0..n).map(|i| d.center(i).unwrap()).collect();
+            at.dedup_by(|a, b| a.0 == b.0);
+            assert_eq!(at.len(), columns, "{n}");
+            let (_, size) = d.sent.unwrap();
+            assert!((size[1] - 2.0 * d.ui.dim("gizmo_drawer.gutter")) * MM < window, "{n}: {size:?}");
+        }
     }
 }
