@@ -1,6 +1,6 @@
 """Converts images to PNG, JPEG and JPEG XL. See README.md for how it should behave.
 
-Speaks Ember's scaffold protocol: one JSON object per line on stdin and stdout. The main thread only reads
+Speaks Underworld's scaffold protocol: one JSON object per line on stdin and stdout. The main thread only reads
 messages; a second one converts, one image after the other. Uses ImageMagick, and cjxl and djxl for JPEG XL.
 """
 

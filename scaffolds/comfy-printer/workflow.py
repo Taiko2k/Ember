@@ -12,7 +12,7 @@ from comfy import options_of
 MAX_NODES = 2000
 MAX_TYPES = 300
 MAX_SEED = 2**64 - 1
-FILE_PREFIX = "Ember"
+FILE_PREFIX = "Underworld"
 
 FOLDER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "workflows")
 MODEL_FILE = (".safetensors", ".sft", ".ckpt", ".pt", ".pth", ".bin", ".gguf")

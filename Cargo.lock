@@ -744,172 +744,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "edd0f118536f44f5ccd48bcb8b111bdc3de888b58c74639dfb034a357d0f206d"
 
 [[package]]
-name = "ember-dnd"
-version = "0.0.1"
-dependencies = [
- "anyhow",
- "env_logger",
- "libc",
- "log",
- "wayland-client",
- "wayland-protocols",
- "zbus",
-]
-
-[[package]]
-name = "ember-env"
-version = "0.0.1"
-dependencies = [
- "anyhow",
- "ash",
- "env_logger",
- "glam",
- "log",
- "png",
- "serde",
- "shaderc",
- "toml",
-]
-
-[[package]]
-name = "ember-host"
-version = "0.0.1"
-dependencies = [
- "ab_glyph",
- "anyhow",
- "ash",
- "ember-dnd",
- "ember-env",
- "ember-layout",
- "ember-openvr-sys",
- "ember-orb",
- "ember-proto",
- "ember-ui",
- "ember-voice",
- "env_logger",
- "glam",
- "libc",
- "log",
- "notify",
- "openxr",
- "pipewire",
- "png",
- "postcard",
- "serde",
- "serde_json",
- "shaderc",
- "symphonia",
- "toml",
- "unicode-segmentation",
- "ureq",
- "wasm-encoder",
- "wasmtime",
- "xkbcommon",
- "zbus",
- "zune-jpeg",
-]
-
-[[package]]
-name = "ember-kde"
-version = "0.0.1"
-dependencies = [
- "anyhow",
- "bitflags",
- "ember-layout",
- "env_logger",
- "libc",
- "log",
- "serde",
- "serde_json",
- "sha2",
- "wayland-backend",
- "wayland-client",
- "wayland-protocols",
- "wayland-protocols-plasma",
- "wayland-scanner",
- "zbus",
-]
-
-[[package]]
-name = "ember-layout"
-version = "0.0.1"
-dependencies = [
- "glam",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "ember-openvr-sys"
-version = "0.0.1"
-
-[[package]]
-name = "ember-orb"
-version = "0.0.1"
-dependencies = [
- "anyhow",
- "ash",
- "glam",
- "png",
- "serde",
- "shaderc",
- "toml",
-]
-
-[[package]]
-name = "ember-proto"
-version = "0.0.1"
-dependencies = [
- "postcard",
- "serde",
-]
-
-[[package]]
-name = "ember-scaffold"
-version = "0.0.1"
-dependencies = [
- "env_logger",
- "libc",
- "log",
- "serde",
- "serde_json",
- "toml",
-]
-
-[[package]]
-name = "ember-ui"
-version = "0.0.1"
-dependencies = [
- "ash",
- "bytemuck",
- "cosmic-text",
- "ember-proto",
- "log",
- "png",
- "resvg",
- "shaderc",
- "swash",
- "taffy",
- "toml",
-]
-
-[[package]]
-name = "ember-voice"
-version = "0.0.1"
-dependencies = [
- "anyhow",
- "ash",
- "env_logger",
- "hound",
- "libc",
- "log",
- "pipewire",
- "sha2",
- "ureq",
- "whisper-rs",
-]
-
-[[package]]
 name = "endi"
 version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2953,6 +2787,172 @@ dependencies = [
  "memoffset",
  "tempfile",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "underworld-dnd"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "env_logger",
+ "libc",
+ "log",
+ "wayland-client",
+ "wayland-protocols",
+ "zbus",
+]
+
+[[package]]
+name = "underworld-env"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "ash",
+ "env_logger",
+ "glam",
+ "log",
+ "png",
+ "serde",
+ "shaderc",
+ "toml",
+]
+
+[[package]]
+name = "underworld-host"
+version = "0.0.1"
+dependencies = [
+ "ab_glyph",
+ "anyhow",
+ "ash",
+ "env_logger",
+ "glam",
+ "libc",
+ "log",
+ "notify",
+ "openxr",
+ "pipewire",
+ "png",
+ "postcard",
+ "serde",
+ "serde_json",
+ "shaderc",
+ "symphonia",
+ "toml",
+ "underworld-dnd",
+ "underworld-env",
+ "underworld-layout",
+ "underworld-openvr-sys",
+ "underworld-orb",
+ "underworld-proto",
+ "underworld-ui",
+ "underworld-voice",
+ "unicode-segmentation",
+ "ureq",
+ "wasm-encoder",
+ "wasmtime",
+ "xkbcommon",
+ "zbus",
+ "zune-jpeg",
+]
+
+[[package]]
+name = "underworld-kde"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "bitflags",
+ "env_logger",
+ "libc",
+ "log",
+ "serde",
+ "serde_json",
+ "sha2",
+ "underworld-layout",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
+ "wayland-protocols-plasma",
+ "wayland-scanner",
+ "zbus",
+]
+
+[[package]]
+name = "underworld-layout"
+version = "0.0.1"
+dependencies = [
+ "glam",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "underworld-openvr-sys"
+version = "0.0.1"
+
+[[package]]
+name = "underworld-orb"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "ash",
+ "glam",
+ "png",
+ "serde",
+ "shaderc",
+ "toml",
+]
+
+[[package]]
+name = "underworld-proto"
+version = "0.0.1"
+dependencies = [
+ "postcard",
+ "serde",
+]
+
+[[package]]
+name = "underworld-scaffold"
+version = "0.0.1"
+dependencies = [
+ "env_logger",
+ "libc",
+ "log",
+ "serde",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
+name = "underworld-ui"
+version = "0.0.1"
+dependencies = [
+ "ash",
+ "bytemuck",
+ "cosmic-text",
+ "log",
+ "png",
+ "resvg",
+ "shaderc",
+ "swash",
+ "taffy",
+ "toml",
+ "underworld-proto",
+]
+
+[[package]]
+name = "underworld-voice"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "ash",
+ "env_logger",
+ "hound",
+ "libc",
+ "log",
+ "pipewire",
+ "sha2",
+ "ureq",
+ "whisper-rs",
 ]
 
 [[package]]

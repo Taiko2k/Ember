@@ -1,5 +1,5 @@
 [package]
-name = "ember-module"
+name = "underworld-module"
 edition.workspace = true
 version.workspace = true
 

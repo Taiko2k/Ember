@@ -1,6 +1,0 @@
-[package]
-name = "ember-openvr-sys"
-version.workspace = true
-edition.workspace = true
-license = "BSD-3-Clause"
-description = "Valve OpenVR C function tables for Ember (Linux x86-64)"

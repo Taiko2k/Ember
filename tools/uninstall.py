@@ -2,12 +2,12 @@
 """Undo tools/install-extension.sh, tools/install-kde.sh and tools/install-envision-host-plugin.sh.
 
   tools/uninstall.py             remove the GNOME extension, the KDE bridge, the Envision plugin and the SteamVR files
-  tools/uninstall.py --purge     also delete Ember's settings, speech models and logs (asks first)
+  tools/uninstall.py --purge     also delete Underworld's settings, speech models and logs (asks first)
   tools/uninstall.py --dry-run   only show what would be removed
 
-Only removes files Ember is known to create; anything else in its folders is left and listed.
+Only removes files Underworld is known to create; anything else in its folders is left and listed.
 Never touches the checkout, screenshots, or Monado's, SteamVR's and Envision's own files, apart
-from taking Ember out of Envision's plugin list.
+from taking Underworld out of Envision's plugin list.
 """
 import argparse
 import ast
@@ -18,16 +18,16 @@ import subprocess
 import sys
 from pathlib import Path
 
-UUID = "ember@ember.local"
+UUID = "underworld@underworld.local"
 # The current plugin, then the names earlier versions used.
-PLUGINS = ["ember.desktop", "ember-host.desktop", "ember-rewrite.desktop"]
-RUN_SCRIPTS = ("/tools/ember-host-run.sh", "/tools/ember-rewrite-run.sh")
+PLUGINS = ["underworld.desktop", "underworld-host.desktop", "underworld-rewrite.desktop"]
+RUN_SCRIPTS = ("/tools/underworld-host-run.sh", "/tools/underworld-rewrite-run.sh")
 SETTINGS = [
-    "settings.toml", "orb.json", "playspace.json", "patchbay-profiles.json", "ember-host-token",
+    "settings.toml", "orb.json", "playspace.json", "patchbay-profiles.json", "underworld-host-token",
     "bridge-token", "approved-callers.json", "dashboard/ui-scale.json", "dashboard/window-scale.json",
 ]
 STEAMVR = [
-    "ember.vrmanifest", "actions.json", "bindings_knuckles.json", "bindings_oculus_touch.json",
+    "underworld.vrmanifest", "actions.json", "bindings_knuckles.json", "bindings_oculus_touch.json",
     "bindings_vive_controller.json", "bindings_holographic_controller.json", "bindings_generic.json",
 ]
 AUDIO_RECOVERY = ("audio-session.json", "patchbay-recovery.json")
@@ -96,11 +96,11 @@ def extension():
     if link.is_symlink():
         remove(link)
     elif link.exists():
-        print(f"left {link}: it is a copy, not the link Ember installs; delete it yourself")
+        print(f"left {link}: it is a copy, not the link Underworld installs; delete it yourself")
 
 
 def kde():
-    files = [DATA / "applications/org.ember.kde-bridge.desktop", DATA / "dbus-1/services/org.ember.Bridge.service"]
+    files = [DATA / "applications/org.underworld.kde-bridge.desktop", DATA / "dbus-1/services/org.underworld.Bridge.service"]
     found = any(there(f) for f in files)
     for f in files:
         remove(f)
@@ -114,7 +114,7 @@ def envision():
     for name in PLUGINS:
         p = apps / name
         if p.is_file() and not any(s in p.read_text(errors="replace") for s in RUN_SCRIPTS):
-            print(f"left {p}: it does not start Ember from a checkout")
+            print(f"left {p}: it does not start Underworld from a checkout")
             continue
         ours.append(p)
 
@@ -130,15 +130,15 @@ def envision():
         plugins = keep = []
     if keep != plugins:
         if running("envision"):
-            print("note: Envision is running, so Ember stays in its plugin list. "
+            print("note: Envision is running, so Underworld stays in its plugin list. "
                   "Quit Envision and run this again.", file=sys.stderr)
         else:
-            print(f"{'would take' if dry else 'took'} Ember out of the plugin list in {cfg}")
+            print(f"{'would take' if dry else 'took'} Underworld out of the plugin list in {cfg}")
             if not dry:
                 conf["xr_plugins"] = keep
                 # Write through a link, and never leave a half-written file.
                 real = cfg.resolve()
-                tmp = real.with_name(f".{real.name}.ember-{os.getpid()}")
+                tmp = real.with_name(f".{real.name}.underworld-{os.getpid()}")
                 tmp.write_text(json.dumps(conf, indent=2, ensure_ascii=False))
                 shutil.copymode(real, tmp)
                 tmp.replace(real)
@@ -146,24 +146,25 @@ def envision():
     for p in ours:
         remove(p)
     if len(ours) == len(PLUGINS):
-        remove(DATA / "icons/hicolor/scalable/apps/ember-vr.svg")
+        remove(DATA / "icons/hicolor/scalable/apps/underworld-envision.png")
+        remove(DATA / "icons/hicolor/scalable/apps/underworld-vr.svg")
     if not dry and shutil.which("update-desktop-database") and apps.is_dir():
         subprocess.run(["update-desktop-database", str(apps)], stderr=subprocess.DEVNULL)
 
 
 def steamvr():
-    d = DATA / "ember/openvr"
+    d = DATA / "underworld/openvr"
     for name in STEAMVR:
         remove(d / name)
     remove_empty(d)
 
 
 def purge_list():
-    files = [CONFIG / "ember" / n for n in SETTINGS]
-    files += [DATA / "ember/models", DATA / "ember/audio-session.json"]
-    files += [STATE / "ember/patchbay-recovery.json", STATE / "ember/patchbay-desktop.json"]
-    files += [CACHE / "ember/env-preview"]
-    files += [RUNTIME / n for n in ("ember-host.log", "ember-rewrite.log", "ember-capture")]
+    files = [CONFIG / "underworld" / n for n in SETTINGS]
+    files += [DATA / "underworld/models", DATA / "underworld/audio-session.json"]
+    files += [STATE / "underworld/patchbay-recovery.json", STATE / "underworld/patchbay-desktop.json"]
+    files += [CACHE / "underworld/env-preview"]
+    files += [RUNTIME / n for n in ("underworld-host.log", "underworld-rewrite.log", "underworld-capture")]
     return [f for f in files if there(f)]
 
 
@@ -174,24 +175,24 @@ def purge(yes):
         for f in files:
             print(f"  {f}")
         if any(f.name in AUDIO_RECOVERY for f in files):
-            print("The audio files hold the sound setup from before Ember changed it. If your sound devices\n"
-                  "look wrong, answer no, then start and quit Ember once to put them back.")
+            print("The audio files hold the sound setup from before Underworld changed it. If your sound devices\n"
+                  "look wrong, answer no, then start and quit Underworld once to put them back.")
         try:
             answer = input("Delete them? [y/N] ")
         except EOFError:
             answer = ""
         if answer.strip().lower() not in ("y", "yes"):
-            print("kept Ember's settings, models and logs")
+            print("kept Underworld's settings, models and logs")
             return
     for f in files:
         remove(f)
-    remove_empty(CONFIG / "ember/dashboard")
+    remove_empty(CONFIG / "underworld/dashboard")
     for root in (CONFIG, DATA, STATE, CACHE):
-        remove_empty(root / "ember")
+        remove_empty(root / "underworld")
 
 
 def leftovers():
-    rest = [p for root in (CONFIG, DATA, STATE, CACHE) if (root / "ember").is_dir() for p in sorted((root / "ember").iterdir())]
+    rest = [p for root in (CONFIG, DATA, STATE, CACHE) if (root / "underworld").is_dir() for p in sorted((root / "underworld").iterdir())]
     if rest:
         print("\nStill there:")
         for p in rest:
@@ -206,8 +207,8 @@ def main():
     ap.add_argument("--yes", action="store_true", help="do not ask before --purge deletes")
     args = ap.parse_args()
     dry = args.dry_run
-    if running("ember-host") and not dry:
-        sys.exit("Ember is running. Quit it first, then run this again.")
+    if running("underworld-host") and not dry:
+        sys.exit("Underworld is running. Quit it first, then run this again.")
     had_extension = there(DATA / "gnome-shell/extensions" / UUID)
     extension()
     kde()

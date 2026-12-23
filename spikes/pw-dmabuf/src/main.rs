@@ -185,7 +185,7 @@ fn run_capture(
     state.borrow_mut().png_request = Some(spike_dir().join("frame.png"));
     let stream = pw::stream::StreamRc::new(
         core.clone(),
-        "ember-pw-dmabuf-spike",
+        "underworld-pw-dmabuf-spike",
         pw::properties::properties! {
             *pw::keys::MEDIA_TYPE => "Video",
             *pw::keys::MEDIA_CATEGORY => "Capture",

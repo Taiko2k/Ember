@@ -1,0 +1,231 @@
+//! Gizmos that do something: what one has (inputs, an output, an action, menu items) and what is set
+//! there, and how Underworld talks with whoever makes it work ([`Maker`]). The messages are those of the
+//! contract in CONCEPT/SCAFFOLDS.md; nothing here knows what a gizmo is for.
+
+// Until scaffolds are loaded, only the gizmos of the tests use all of it.
+#![cfg_attr(not(any(test, feature = "test-gizmo")), allow(dead_code))]
+
+use std::path::{Path, PathBuf};
+
+use super::look::Kind;
+use super::menu::Choice;
+
+/// How long a node flashes, s.
+pub const FLASH_S: f64 = 1.2;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Takes {
+    /// One of a list that the maker sends.
+    Choice,
+    /// Typed or spoken.
+    Text,
+    File,
+    Folder,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InputDesign {
+    pub id: String,
+    pub label: String,
+    pub takes: Takes,
+    /// Files that may be connected: of these kinds, or with these extensions (in lower case). A
+    /// `File` input without any takes all files.
+    pub kinds: Vec<Kind>,
+    pub extensions: Vec<String>,
+}
+
+impl InputDesign {
+    pub fn accepts(&self, kind: Kind, file: &Path) -> bool {
+        let named = !self.kinds.is_empty() || !self.extensions.is_empty();
+        match self.takes {
+            Takes::Folder => kind == Kind::Folder,
+            Takes::File if !named => kind != Kind::Folder,
+            _ => self.kinds.contains(&kind) || file.extension().is_some_and(|e| self.extensions.contains(&e.to_string_lossy().to_lowercase())),
+        }
+    }
+
+    /// Text that is in no file.
+    pub fn accepts_text(&self) -> bool {
+        self.takes == Takes::Text
+    }
+
+    /// For a wire that brings something else.
+    pub fn wants(&self) -> String {
+        let what = match self.takes {
+            Takes::Folder => "a folder".into(),
+            Takes::Text => "text files".into(),
+            Takes::Choice if self.extensions.is_empty() => "none: click it to choose".into(),
+            _ if !self.extensions.is_empty() => self.extensions.iter().map(|e| format!(".{e}")).collect::<Vec<_>>().join(" and ") + " files",
+            _ => match self.kinds.first() {
+                Some(k) => format!("{} files", k.name()),
+                None => "files".into(),
+            },
+        };
+        format!("{} takes {what}", self.label)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MenuDesign {
+    pub id: String,
+    pub label: String,
+    /// Image id.
+    pub icon: String,
+}
+
+/// What the drawer offers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Design {
+    pub id: String,
+    pub label: String,
+    /// Image id.
+    pub icon: String,
+    /// From top to bottom.
+    pub inputs: Vec<InputDesign>,
+    pub output: bool,
+    /// The label of its action, if it has one.
+    pub run: Option<String>,
+    pub menu: Vec<MenuDesign>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Value {
+    #[default]
+    None,
+    Text(String),
+    Files(Vec<PathBuf>),
+}
+
+/// Underworld says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ask {
+    Taken { object: u32, gizmo: String, tag: Option<String> },
+    Gone { object: u32 },
+    Input { object: u32, input: String, value: Value },
+    Choose { object: u32, option: String, choice: String },
+    Run { job: u64, object: u32 },
+    Action { object: u32, action: String },
+    Menu { job: u64, object: u32, item: String },
+}
+
+/// The maker says. Every job ends with one of `Result`, `Failed`, `Open` and `Make`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Say {
+    /// What a choice input offers now.
+    Options { object: u32, input: String, choices: Vec<Choice>, chosen: Option<String> },
+    /// It can't work before this input is set. Without one it is ready.
+    Needs { object: u32, input: Option<String>, text: String, actions: Vec<Choice> },
+    Set { object: u32, input: String, value: Value },
+    /// An empty text ends it.
+    Progress { object: u32, fraction: Option<f32>, text: String },
+    /// Temporary files, which become objects.
+    Result { job: u64, files: Vec<PathBuf>, text: String },
+    /// `inputs`: these are not set.
+    Failed { job: Option<u64>, object: u32, text: String, inputs: Vec<String> },
+    Open { job: u64, folder: PathBuf },
+    Make { job: u64, gizmo: String, tag: String },
+}
+
+/// Who makes gizmos work. No call may wait: they come from the frame loop.
+pub trait Maker {
+    fn designs(&self) -> Vec<Design>;
+    fn ask(&mut self, ask: Ask);
+    fn poll(&mut self) -> Option<Say>;
+}
+
+#[derive(Clone, Debug)]
+pub struct Input {
+    pub design: InputDesign,
+    pub value: Value,
+    pub choices: Vec<Choice>,
+    pub chosen: Option<String>,
+    /// The object that is connected, and whether that was by bringing the two together.
+    pub from: Option<(u32, bool)>,
+    /// It flashes until then.
+    pub flash: f64,
+}
+
+impl Input {
+    pub fn set(&self) -> bool {
+        self.value != Value::None || self.chosen.is_some()
+    }
+
+    /// A short form of what is set.
+    pub fn short(&self) -> String {
+        match &self.value {
+            Value::Text(t) => t.split_whitespace().collect::<Vec<_>>().join(" "),
+            Value::Files(f) => match &f[..] {
+                [] => String::new(),
+                [one] => one.file_name().unwrap_or(one.as_os_str()).to_string_lossy().into_owned(),
+                more => format!("{} files", more.len()),
+            },
+            Value::None => self.chosen.as_ref().map(|c| self.choices.iter().find(|x| x.id == *c).map_or(c.clone(), |x| x.label.clone())).unwrap_or_default(),
+        }
+    }
+}
+
+/// Where results go.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Goal {
+    #[default]
+    Middle,
+    Point(glam::Vec3),
+    Object(u32),
+    Folder(PathBuf),
+}
+
+pub struct Needs {
+    pub input: usize,
+    pub text: String,
+    pub actions: Vec<Choice>,
+}
+
+pub struct Gizmo {
+    /// In [`super::Files::makers`].
+    pub maker: usize,
+    pub design: Design,
+    pub inputs: Vec<Input>,
+    pub goal: Goal,
+    pub needs: Option<Needs>,
+    /// What it is doing: percent, if that is known, and a text.
+    pub busy: Option<(Option<u8>, String)>,
+    /// Runs that have not ended, with the hand that started each.
+    pub jobs: Vec<(u64, usize)>,
+    /// Results since it was taken, for lining them up.
+    pub results: usize,
+    /// Those of the last run.
+    pub last: Vec<u32>,
+}
+
+impl Gizmo {
+    pub fn new(maker: usize, design: Design) -> Self {
+        let inputs = design.inputs.iter().map(|d| Input { design: d.clone(), value: Value::None, choices: Vec::new(), chosen: None, from: None, flash: 0.0 }).collect();
+        Self { maker, design, inputs, goal: Goal::Middle, needs: None, busy: None, jobs: Vec::new(), results: 0, last: Vec::new() }
+    }
+
+    /// The inputs that show, by their place.
+    pub fn shown(&self) -> Vec<usize> {
+        self.needs.as_ref().map_or_else(|| (0..self.inputs.len()).collect(), |n| vec![n.input])
+    }
+
+    pub fn input(&self, id: &str) -> Option<usize> {
+        self.inputs.iter().position(|i| i.design.id == id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inputs_take_what_they_name() {
+        let input = |takes, kinds: &[Kind], ext: &[&str]| InputDesign { id: "i".into(), label: "In".into(), takes, kinds: kinds.to_vec(), extensions: ext.iter().map(|e| (*e).into()).collect() };
+        let png = Path::new("/a.PNG");
+        assert!(input(Takes::File, &[], &[]).accepts(Kind::Image, png) && !input(Takes::File, &[], &[]).accepts(Kind::Folder, png));
+        assert!(input(Takes::File, &[Kind::Image], &[]).accepts(Kind::Image, png) && !input(Takes::File, &[Kind::Audio], &[]).accepts(Kind::Image, png));
+        let text = input(Takes::Text, &[], &["txt", "md"]);
+        assert!(text.accepts(Kind::Document, Path::new("/a.md")) && !text.accepts(Kind::Image, png) && text.accepts_text());
+        assert!(input(Takes::Folder, &[], &[]).accepts(Kind::Folder, png) && !input(Takes::Choice, &[], &[]).accepts(Kind::Document, png));
+        assert_eq!(input(Takes::Choice, &[], &["safetensors"]).wants(), "In takes .safetensors files");
+    }
+}

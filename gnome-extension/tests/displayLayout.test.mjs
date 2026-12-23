@@ -1,4 +1,4 @@
-// Tests for gnome-extension/ember@ember.local/displayLayout.js (pure, runs under node).
+// Tests for gnome-extension/underworld@underworld.local/displayLayout.js (pure, runs under node).
 // Run from the repository root: node --test gnome-extension/tests/*.test.mjs
 //
 // States are written in the shape GetCurrentState has after recursiveUnpack().
@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 
 import {dashboardScales, logicalSize, parseState, planLayout, planRestore, snapshotLayout} from
-    '../ember@ember.local/displayLayout.js';
+    '../underworld@underworld.local/displayLayout.js';
 
 const mode = (w, h, hz, current = false) =>
     [`${w}x${h}@${hz.toFixed(3)}`, w, h, hz, 1, [1, 2], current ? {'is-current': true} : {}];

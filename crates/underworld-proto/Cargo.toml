@@ -1,0 +1,15 @@
+[package]
+name = "underworld-proto"
+description = "The versioned host <-> module interface of Underworld (postcard messages over core wasm)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
+postcard = { version = "1.1", default-features = false, features = ["alloc"] }
+
+[features]
+# Guest-side helpers (the `export_module!` macro and the `underworld.log` import). Modules enable it;
+# the host does not.
+guest = []

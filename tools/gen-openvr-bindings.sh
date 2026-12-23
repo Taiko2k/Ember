@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 header="${OPENVR_INCLUDE_DIR:-/usr/include/openvr}/openvr_capi.h"
-out=crates/ember-openvr-sys/src/capi.rs
+out=crates/underworld-openvr-sys/src/capi.rs
 version=$(awk '/^static const unsigned long k_nSteamVRVersion(Major|Minor|Build) / {sub(/;/,"",$NF); print $NF}' "$header" | paste -sd.)
 test -n "$version"
 # The C header's version pointers are static, with no exported symbols. Emit literals.

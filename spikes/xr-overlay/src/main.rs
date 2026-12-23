@@ -693,9 +693,9 @@ fn create_instance(entry: &xr::Entry, exts: &xr::ExtensionSet) -> Result<xr::Ins
     for api in [xr::Version::new(1, 1, 0), xr::Version::new(1, 0, 0)] {
         match entry.create_instance(
             &xr::ApplicationInfo {
-                application_name: "ember-xr-overlay-spike",
+                application_name: "underworld-xr-overlay-spike",
                 application_version: 0,
-                engine_name: "ember",
+                engine_name: "underworld",
                 engine_version: 0,
                 api_version: api,
             },

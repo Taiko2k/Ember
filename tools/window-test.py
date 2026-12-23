@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Windows in VR, end to end without a headset: the GNOME extension in a private headless GNOME
-(its own bus, settings and display; only PipeWire is shared) and ember-host --headless-bridge.
+(its own bus, settings and display; only PipeWire is shared) and underworld-host --headless-bridge.
 Looks at the picture the host draws and at the clicks the windows get. About a minute.
 
 Two parts run at the same time, each in a GNOME of its own: `input` (pictures, clicks, menus, the
@@ -22,13 +22,13 @@ from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN = os.path.join(ROOT, os.environ.get("CARGO_TARGET_DIR", "target/host"), "release")
-UUID = "ember@ember.local"
+UUID = "underworld@underworld.local"
 KEEP = "--keep" in sys.argv
 PARTS = [a for a in sys.argv[1:] if a in ("input", "life")]
 
 
 def outside(part):
-    tmp = tempfile.mkdtemp(prefix="ember-test-")
+    tmp = tempfile.mkdtemp(prefix="underworld-test-")
     env = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY")}
     for name in ("CONFIG_HOME", "DATA_HOME", "CACHE_HOME", "STATE_HOME", "RUNTIME_DIR"):
         env["XDG_" + name] = os.path.join(tmp, name.lower())
@@ -36,8 +36,8 @@ def outside(part):
     os.symlink(os.path.join(os.environ["XDG_RUNTIME_DIR"], "pipewire-0"), env["XDG_RUNTIME_DIR"] + "/pipewire-0")
     os.makedirs(env["XDG_DATA_HOME"] + "/gnome-shell/extensions")
     os.symlink(f"{ROOT}/gnome-extension/{UUID}", f"{env['XDG_DATA_HOME']}/gnome-shell/extensions/{UUID}")
-    os.makedirs(env["XDG_CONFIG_HOME"] + "/ember")
-    open(env["XDG_CONFIG_HOME"] + "/ember/trust-all-callers-in-headless-test-shell", "w").close()
+    os.makedirs(env["XDG_CONFIG_HOME"] + "/underworld")
+    open(env["XDG_CONFIG_HOME"] + "/underworld/trust-all-callers-in-headless-test-shell", "w").close()
     env.update(GSETTINGS_BACKEND="keyfile", GTK_A11Y="none", GDK_DEBUG="no-portals", TEST_TMP=tmp)
     try:
         return subprocess.run(["timeout", "-k", "3", "80", "dbus-run-session", "--", sys.executable, os.path.abspath(__file__),
@@ -100,11 +100,11 @@ def shell(js):
 
 
 def ctl(*args):
-    return subprocess.run([BIN + "/emberctl", *args], capture_output=True, text=True).stdout.strip()
+    return subprocess.run([BIN + "/underworldctl", *args], capture_output=True, text=True).stdout.strip()
 
 
 def layout():
-    return shell("ember._layout()")
+    return shell("underworld._layout()")
 
 
 def picture(name):
@@ -153,7 +153,7 @@ def click(title, fx, fy, button="left"):
 
 def row(*titles):
     """Orders the tiles; always name all of them, or the extension forgets the others."""
-    act(f"ember._tiles = {json.dumps(titles)}.map(win); ember._retile()")
+    act(f"underworld._tiles = {json.dumps(titles)}.map(win); underworld._retile()")
     time.sleep(0.7)
 
 
@@ -173,12 +173,12 @@ def windows():
 def main():
     subprocess.run(["gsettings", "set", "org.gnome.shell", "enabled-extensions", f"['{UUID}']"])
     subprocess.run(["gsettings", "set", "org.gnome.shell", "welcome-dialog-last-shown-version", "99"])
-    spawn("shell", ["gnome-shell", "--headless", "--unsafe-mode", "--wayland-display", "ember-test",
+    spawn("shell", ["gnome-shell", "--headless", "--unsafe-mode", "--wayland-display", "underworld-test",
                     "--virtual-monitor", "1080x1920", "--virtual-monitor", "2560x1080"])
     wait("the shell", 15, lambda: shell("Main.layoutManager._startingUp") is False)
-    act("Main.overview.hide(); globalThis.ember = Main.extensionManager.lookup('" + UUID + "').stateObj;"
+    act("Main.overview.hide(); globalThis.underworld = Main.extensionManager.lookup('" + UUID + "').stateObj;"
         "globalThis.win = t => global.get_window_actors().map(a => a.meta_window).find(w => w.get_title() === t)")
-    wayland = {**os.environ, "WAYLAND_DISPLAY": "ember-test", "GDK_BACKEND": "wayland"}
+    wayland = {**os.environ, "WAYLAND_DISPLAY": "underworld-test", "GDK_BACKEND": "wayland"}
     x11 = {**os.environ, "GDK_BACKEND": "x11", "DISPLAY": shell("imports.gi.GLib.getenv('DISPLAY')"),
            "XAUTHORITY": shell("imports.gi.GLib.getenv('XAUTHORITY')") or ""}
     apps = {}
@@ -192,20 +192,20 @@ def main():
     rect = "(t => { const r = win(t).get_frame_rect(); return [r.x, r.y, r.width, r.height]; })"
     before = {t: shell(f"{rect}('{t}')") for t in COLOURS}
 
-    spawn("host", [BIN + "/ember-host", "--headless-bridge", "--fake-aim", "--no-voice", "--no-agent", "--size", "3840x2160",
+    spawn("host", [BIN + "/underworld-host", "--headless-bridge", "--fake-aim", "--no-voice", "--no-agent", "--size", "3840x2160",
                    "--scale", "2.5"], cwd=ROOT, env={**os.environ, "RUST_LOG": os.environ.get("RUST_LOG", "info")})
     if not wait("the dashboard monitor", 20, lambda: layout()["ready"]):
         return
     time.sleep(1.5)
     size = lambda: [layout()["desired_width_px"], layout()["desired_height_px"]]  # noqa: E731
-    act("for (const w of [...ember._tiles]) ember._returnWindow(w)")
+    act("for (const w of [...underworld._tiles]) underworld._returnWindow(w)")
 
     print("-- showing windows")
     t = time.monotonic()
-    act("ember._showWindow(win('Red'), true)")
+    act("underworld._showWindow(win('Red'), true)")
     wait("Red in VR", 4, lambda: layout()["tiles"] and not layout()["blocked"])
     check("a window gets its stream", not layout()["blocked"], f"after {(time.monotonic() - t) * 1000:.0f} ms")
-    act("ember._showWindow(win('Green'), true, 0, true); ember._showWindow(win('Blue'), true, 0, true)")
+    act("underworld._showWindow(win('Green'), true, 0, true); underworld._showWindow(win('Blue'), true, 0, true)")
     wait("three windows", 4, lambda: len(layout()["tiles"]) == 3 and not layout()["blocked"])
     time.sleep(0.6)
     p = picture("red-green")
@@ -243,9 +243,9 @@ def main():
         print("-- dialogs")
         for title in ("Red", "Blue"):
             if title == "Blue":  # to the main position, where the dialog is in view
-                act("ember._hideWindow(win('Blue'), true)")
+                act("underworld._hideWindow(win('Blue'), true)")
                 time.sleep(0.6)
-                act("ember._showWindow(win('Blue'), true)")
+                act("underworld._showWindow(win('Blue'), true)")
                 wait("Blue", 4, lambda: any(q["title"] == "Blue" for q in layout()["tiles"]) and not layout()["blocked"])
                 time.sleep(0.5)
             apps[title].send_signal(signal.SIGUSR1)
@@ -265,10 +265,10 @@ def main():
         time.sleep(0.6)
 
         print("-- pinned")
-        act("for (const t of ['Red', 'Green', 'Blue']) ember._showWindow(win(t), true, 0, true)")
+        act("for (const t of ['Red', 'Green', 'Blue']) underworld._showWindow(win(t), true, 0, true)")
         time.sleep(0.6)
         for side in ("left", "right"):
-            act(f"ember._setPin('win:' + win('Green').get_id(), '{side}')")
+            act(f"underworld._setPin('win:' + win('Green').get_id(), '{side}')")
             time.sleep(0.8)
             got = click("Green", 0.5, 0.5)
             check(f"a window pinned {side} can be clicked", len(got) == 1 and got[0][0] == "Green", str(got))
@@ -278,7 +278,7 @@ def main():
         for i in range(12):
             title = ("Pink", "Red")[i % 2]
             t = time.monotonic()
-            act(f"ember._showWindow(win('{title}'), true)")
+            act(f"underworld._showWindow(win('{title}'), true)")
             ok = wait(title, 4, lambda: layout()["tiles"][0]["title"] == title and not layout()["blocked"])
             slow.append(round((time.monotonic() - t) * 1000) if ok else None)
             time.sleep((0.1, 0.4, 0.8)[i % 3])
@@ -298,10 +298,10 @@ def main():
         check("the windows are there again", p.get("Red", 0) > 1500, str(p))
 
         print("-- sizes")
-        act("ember._sizes.set(win('Red'), {width: 1000, height: 600}); ember._retile()")
+        act("underworld._sizes.set(win('Red'), {width: 1000, height: 600}); underworld._retile()")
         time.sleep(0.8)
         check("smaller: the monitor stays", size() == [3840, 2160] and layout()["tiles"][0]["width"] == 1000, str(size()))
-        act("ember._sizes.set(win('Red'), {width: 1900, height: 1000}); ember._retile()")
+        act("underworld._sizes.set(win('Red'), {width: 1900, height: 1000}); underworld._retile()")
         time.sleep(2.5)
         l, p = layout(), picture("large")
         check("larger than the monitor: it grows once", l["tiles"][0]["width"] == 1900 and not l["blocked"] and p.get("Red", 0) > 1500,
@@ -313,12 +313,12 @@ def main():
 
     if PARTS == ["life"]:
         print("-- side slots and new windows")
-        act("for (const w of [...ember._tiles]) ember._returnWindow(w)")
+        act("for (const w of [...underworld._tiles]) underworld._returnWindow(w)")
         time.sleep(1)
-        act("ember._showWindow(win('Red'), true); ember._showWindow(win('Green'), true, 0, true); ember._showWindow(win('Blue'), true, 0, true)")
+        act("underworld._showWindow(win('Red'), true); underworld._showWindow(win('Green'), true, 0, true); underworld._showWindow(win('Blue'), true, 0, true)")
 
         def moved(what, want, *calls):
-            act(";".join(f"ember.{method}('win:' + win('{title}').get_id(), {arg})" for method, title, arg in calls))
+            act(";".join(f"underworld.{method}('win:' + win('{title}').get_id(), {arg})" for method, title, arg in calls))
             time.sleep(0.6)
             now = layout()
             row = [q["title"] for q in now["tiles"]]
@@ -336,7 +336,7 @@ def main():
         moved("also from the main slot", ["Green", "Blue", "Red"], carried("Green"), carried("Green"), ("_lockWindow", "Green", 0))
         p = picture("moved")
         check("and all of them are drawn", p.get("Green", 0) > 1500 and p.get("Blue", 0) > 100, str(p))
-        act("ember._showWindow(win('Pink'), true)")
+        act("underworld._showWindow(win('Pink'), true)")
         time.sleep(0.6)
 
         def launched(title):
@@ -356,20 +356,20 @@ def main():
         desk_input()
         time.sleep(0.2)
         check("one opened at the desk stays there", not launched("FromDesk"))
-        monitors = shell("[win('FromDesk').get_monitor(), ember._dashMonitorIndex()]")
+        monitors = shell("[win('FromDesk').get_monitor(), underworld._dashMonitorIndex()]")
         check("on one of the desk's monitors", monitors[0] != monitors[1], str(monitors))
 
     print("-- closing")
     shell("Main.layoutManager.monitors.length")
-    act("ember._closeDashboard(true)")
+    act("underworld._closeDashboard(true)")
     time.sleep(4)
     after = {t: shell(f"{rect}('{t}')") for t in COLOURS}
     check("every window is back where it was", all(max(abs(a - b) for a, b in zip(before[t], after[t])) <= 2 for t in COLOURS),
           str({t: (before[t], after[t]) for t in COLOURS if before[t] != after[t]}))
-    check("no streams left", shell("ember._streams._streams.size") == 0)
+    check("no streams left", shell("underworld._streams._streams.size") == 0)
     errors = [x for x in open(f"{TMP}/host.log").read().split("\n") if " ERROR " in x]
     check("the host logged no errors", not errors, "\n".join(errors[:5]))
-    errors = re.findall(r".*(?:JS ERROR|Extension ember).*", open(f"{TMP}/shell.log").read())
+    errors = re.findall(r".*(?:JS ERROR|Extension underworld).*", open(f"{TMP}/shell.log").read())
     check("the extension logged no errors", not errors, "\n".join(errors[:5]))
 
 

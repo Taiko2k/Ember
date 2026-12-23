@@ -75,7 +75,7 @@ pub struct StateEnvelope {
     pub body: Vec<u8>,
 }
 
-/// Module -> host log levels for the `ember.log` import.
+/// Module -> host log levels for the `underworld.log` import.
 pub const LOG_INFO: u32 = 0;
 pub const LOG_ERROR: u32 = 1;
 

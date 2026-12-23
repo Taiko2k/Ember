@@ -1,0 +1,17 @@
+[package]
+name = "underworld-dnd"
+description = "Files dragged between desktop windows and VR: a small Wayland client that takes drops and starts drags"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow = { workspace = true }
+log = { workspace = true }
+libc = "0.2"
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client"] }
+zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
+
+[dev-dependencies]
+env_logger = { workspace = true }

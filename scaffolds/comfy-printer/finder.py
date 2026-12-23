@@ -139,7 +139,7 @@ class Finder:
     def watch_for_setup(self):
         """While a printer waits for a ComfyUI, notices when the agent has left word
         of a new one, or when the user has started one."""
-        next_tidy = time.monotonic() + TIDY_FIRST   # by then Ember has said which printers are out
+        next_tidy = time.monotonic() + TIDY_FIRST   # by then Underworld has said which printers are out
         while not self.stopping:
             time.sleep(2)
             if time.monotonic() > next_tidy:
@@ -317,7 +317,7 @@ class Finder:
         return (
             f"ComfyUI, a program that makes pictures ({MANUAL}), is installed in the folder "
             f"{json.dumps(folder)}, but it doesn't start: {reason}\n\n{ran}"
-            "I want it to start, so that Ember's photo printer can print with it. Find the cause and "
+            "I want it to start, so that Underworld's photo printer can print with it. Find the cause and "
             "repair it. Don't delete or replace models, pictures or custom nodes, and ask me before "
             "you download, install or update anything. Check that it starts and that "
             "/system_stats answers on its port, then stop it again: the printer starts it by itself "
@@ -328,10 +328,10 @@ class Finder:
 
     def _setup_task(self):
         share = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
-        place = os.path.join(share, "ember", "comfyui")
+        place = os.path.join(share, "underworld", "comfyui")
         done = os.path.join(self.data, FOUND_FILE)
         return (
-            "Set up a lasting ComfyUI environment for Ember's photo printer. ComfyUI is a program "
+            "Set up a lasting ComfyUI environment for Underworld's photo printer. ComfyUI is a program "
             "that makes pictures from text on this computer.\n\n"
             f"Place: the folder {json.dumps(place)}, unless I say otherwise.\n\n"
             "1. Find out which graphics card this computer has, how much memory it has, and how much "

@@ -34,7 +34,7 @@ def magick(*arguments):
 
 def exif(orientation, thumbnail=b"\xff\xd8THUMBNAIL\xff\xd9"):
     """EXIF data with an orientation, a camera's name and a thumbnail."""
-    make = b"EmberCam\0"
+    make = b"UnderworldCam\0"
     first = 8
     strings = first + 2 + 2 * 12 + 4
     second = strings + len(make) + 1
@@ -186,7 +186,7 @@ class ConvertTest(unittest.TestCase):
     def test_rotation_metadata_and_profile(self):
         # Lies on its side: the red half is to the left, and on top when it is turned.
         plain = self.contents(self.make("plain.jpg", "-size", "40x40", "xc:red", "xc:blue", "+append"))
-        xmp = b"http://ns.adobe.com/xap/1.0/\0<x:xmpmeta xmlns:x='adobe:ns:meta/'>EmberNote</x:xmpmeta>"
+        xmp = b"http://ns.adobe.com/xap/1.0/\0<x:xmpmeta xmlns:x='adobe:ns:meta/'>UnderworldNote</x:xmpmeta>"
         # Any profile will do; this one is made here, so that none has to be installed.
         profile = srgb_profile()
         path = self.write("turned.jpg", plain[:2] + segment(b"\xe1", exif(6)) + segment(b"\xe1", xmp)
@@ -194,12 +194,12 @@ class ConvertTest(unittest.TestCase):
         look = ("-auto-orient", "-format", "%w %h %[fx:p{20,10}.r>0.8] %[fx:p{20,70}.b>0.8]", "info:")
         result, _ = self.convert(path, "png")
         self.assertEqual(magick(result, *look), "40 80 1 1")
-        self.assertEqual(magick(result, "-format", "%[EXIF:Orientation] %[EXIF:Make]", "info:"), "1 EmberCam")
+        self.assertEqual(magick(result, "-format", "%[EXIF:Orientation] %[EXIF:Make]", "info:"), "1 UnderworldCam")
         self.assertNotIn(b"THUMBNAIL", self.contents(result))
-        self.assertIn("EmberNote", magick(result, "XMP:-"))
+        self.assertIn("UnderworldNote", magick(result, "XMP:-"))
         jpeg, _ = self.convert(self.make("turned.png", path), "jpeg")
         self.assertEqual(magick(jpeg, *look), "40 80 1 1")
-        self.assertEqual(magick(jpeg, "-format", "%[EXIF:Orientation] %[EXIF:Make]", "info:"), "1 EmberCam")
+        self.assertEqual(magick(jpeg, "-format", "%[EXIF:Orientation] %[EXIF:Make]", "info:"), "1 UnderworldCam")
         self.assertNotIn(b"THUMBNAIL", self.contents(jpeg))
         kept = self.path("kept.icc")
         magick(result, kept)

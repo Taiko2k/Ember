@@ -1,5 +1,5 @@
 [package]
-name = "ember-host"
+name = "underworld-host"
 edition.workspace = true
 version.workspace = true
 

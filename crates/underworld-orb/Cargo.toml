@@ -1,0 +1,16 @@
+[package]
+name = "underworld-orb"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+ash.workspace = true
+glam.workspace = true
+shaderc = "0.8"
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+
+# Used only by orb-preview.
+anyhow.workspace = true
+png = "0.18"

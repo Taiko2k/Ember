@@ -73,7 +73,7 @@ impl VkContext {
         };
 
         let app_info = vk::ApplicationInfo::default()
-            .application_name(c"ember-xr-overlay-spike")
+            .application_name(c"underworld-xr-overlay-spike")
             .api_version(vk::make_api_version(0, 1, 3, 0));
         let instance_ci = vk::InstanceCreateInfo::default()
             .application_info(&app_info)

@@ -20,7 +20,7 @@ class Origin:
 
     def __init__(self, graph, stem, number, told=False):
         self.graph, self.stem, self.number = graph, stem, number
-        self.told = told         # whether Ember knows the prompt already
+        self.told = told         # whether Underworld knows the prompt already
         places = workflow.prompt_places(graph)
         self.text = places[0][0][places[0][1]] if places else None
         place = workflow.model_place(graph)

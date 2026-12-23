@@ -51,8 +51,8 @@ def until(test, seconds=5):
     return False
 
 
-class Ember:
-    """Ember's side of the protocol."""
+class Underworld:
+    """Underworld's side of the protocol."""
 
     def __init__(self, folder, port, settings=None):
         self.temp, self.data = os.path.join(folder, "temp"), os.path.join(folder, "data")
@@ -60,7 +60,7 @@ class Ember:
         if settings:
             with open(os.path.join(self.data, "settings.json"), "w", encoding="utf-8") as file:
                 json.dump(settings, file)
-        environment = dict(os.environ, EMBER_COMFY_PORT=str(port),
+        environment = dict(os.environ, UNDERWORLD_COMFY_PORT=str(port),
                            XDG_DATA_HOME=os.path.join(folder, "share"))
         self.process = subprocess.Popen(MANIFEST["run"], cwd=FOLDER, env=environment,
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE)
@@ -111,7 +111,7 @@ class Ember:
 
 class Case(unittest.TestCase):
     def setUp(self):
-        self.folder = tempfile.mkdtemp(prefix="ember-printer-test-")
+        self.folder = tempfile.mkdtemp(prefix="underworld-printer-test-")
         self.addCleanup(shutil.rmtree, self.folder, True)
         self.port = unused_port()     # nothing answers here unless a test wants it
 
@@ -120,8 +120,8 @@ class Case(unittest.TestCase):
         self.addCleanup(fake.close)
         return fake
 
-    def ember(self, fake=None, settings=None):
-        self.app = Ember(self.folder, fake.port if fake else self.port, settings)
+    def underworld(self, fake=None, settings=None):
+        self.app = Underworld(self.folder, fake.port if fake else self.port, settings)
         self.addCleanup(self.end, self.app)
         return self.app
 
@@ -156,7 +156,7 @@ class Case(unittest.TestCase):
 class Printing(Case):
     def test_spoken_prompt_becomes_a_picture(self):
         fake = self.comfy()
-        app = self.ember(fake)
+        app = self.underworld(fake)
         app.take()
         options = app.wait("options", object="p1")["options"]
         self.assertEqual([o["id"] for o in options], ["model"])
@@ -186,7 +186,7 @@ class Printing(Case):
     def test_two_printers_and_the_order(self):
         fake = self.comfy()
         fake.old_combo = False
-        app = self.ember(fake)
+        app = self.underworld(fake)
         for name, model in (("p1", "sd_xl_base_1.0"), ("p2", "v1-5-pruned-emaonly")):
             app.take(name)
             app.wait("options", object=name)
@@ -207,14 +207,14 @@ class Printing(Case):
     def test_without_live_messages_and_with_own_ids(self):
         fake = self.comfy()
         fake.ws_works, fake.own_ids = False, True
-        app = self.ember(fake)
+        app = self.underworld(fake)
         app.take()
         app.send("spoken", job="j", object="p1", text="x")
         app.wait("result", job="j")
 
     def test_cancel(self):
         fake = self.comfy()
-        app = self.ember(fake)
+        app = self.underworld(fake)
         app.take()
         foreign = fake.foreign()
         app.send("spoken", job="waiting", object="p1", text="one")
@@ -242,7 +242,7 @@ class Printing(Case):
 
     def test_stop_takes_back_our_jobs_only(self):
         fake = self.comfy()
-        app = self.ember(fake)
+        app = self.underworld(fake)
         app.take()
         foreign = fake.foreign()
         app.send("spoken", job="j", object="p1", text="one")
@@ -254,7 +254,7 @@ class Printing(Case):
     def test_server_lost_in_the_middle(self):
         fake = self.comfy()
         fake.steps = 10000
-        app = self.ember(fake)
+        app = self.underworld(fake)
         app.take()
         app.send("spoken", job="j", object="p1", text="one")
         app.wait("progress", job="j", when=lambda m: m["fraction"])
@@ -265,7 +265,7 @@ class Printing(Case):
 
     def test_errors_from_comfyui(self):
         fake = self.comfy()
-        app = self.ember(fake)
+        app = self.underworld(fake)
         app.take()
         fake.break_with = {"node_type": "CLIPTextEncode", "exception_type": "RuntimeError",
                            "exception_message": "ERROR: clip input is invalid: None", "traceback": ["line"]}
@@ -293,7 +293,7 @@ class Models(Case):
                        "wan2.2_t2v.safetensors", "mystery.safetensors", "qwen_image_fp8.safetensors"]
         fake.clips += ["clip_l.safetensors", "t5xxl_fp8_e4m3fn.safetensors", "qwen_3_4b.safetensors"]
         fake.vaes += ["ae.safetensors"]
-        app = self.ember(fake)
+        app = self.underworld(fake)
         app.take()
         choices = app.wait("options")["options"][0]["choices"]
         cannot = [c["label"] for c in choices if c["label"].endswith("(can't print)")]
@@ -325,7 +325,7 @@ class Models(Case):
         fake = self.comfy()
         fake.checkpoints[:] = ["dreams.safetensors", "known.safetensors"]
         fake.metadata["known.safetensors"] = {"modelspec.architecture": "stable-diffusion-v1"}
-        app = self.ember(fake)
+        app = self.underworld(fake)
         app.take()
         kind = app.wait("options")["options"][1]
         self.assertEqual((kind["id"], kind["chosen"]), ("kind", "sdxl"))
@@ -339,7 +339,7 @@ class Models(Case):
 
     def test_what_is_missing(self):
         fake = self.comfy()
-        app = self.ember(fake)
+        app = self.underworld(fake)
         app.take()
         app.wait("options")
         app.send("run", job="a", object="p1")
@@ -373,7 +373,7 @@ class Models(Case):
 class Inputs(Case):
     def test_prompt_from_a_file_and_bad_files(self):
         fake = self.comfy()
-        app = self.ember(fake)
+        app = self.underworld(fake)
         app.take()
         app.wait("options")
         path = self.file("p.txt", "A blue house.\nBy the sea.")
@@ -412,7 +412,7 @@ class Inputs(Case):
 
     def test_runs_keep_the_values_of_their_moment(self):
         fake = self.comfy()
-        app = self.ember(fake)
+        app = self.underworld(fake)
         app.take()
         app.wait("options")
         fake.foreign()
@@ -472,7 +472,7 @@ class Installation(Case):
 
     def test_set_up_by_folder(self):
         root = self.install()
-        app = self.ember()
+        app = self.underworld()
         app.take()
         needs = app.wait("needs", object="p1")
         self.assertEqual((needs["input"], needs["actions"]),
@@ -495,7 +495,7 @@ class Installation(Case):
         app.stop()
         self.assertTrue(until(lambda: not answers(self.port)))
         # Next time it starts by itself.
-        app = self.ember()
+        app = self.underworld()
         app.take()
         app.wait("options")
         self.assertEqual(len(self.starts(root)), 2)
@@ -508,7 +508,7 @@ class Installation(Case):
         self.addCleanup(blocker.close)
         blocker.bind(("127.0.0.1", self.port))
         blocker.listen()
-        app = self.ember()
+        app = self.underworld()
         app.take("p1")
         app.wait("needs", object="p1", seconds=12)
         self.connect(app, os.path.join(self.folder, "place"))
@@ -532,7 +532,7 @@ class Installation(Case):
     def test_incomplete_and_several(self):
         root = self.install("one")
         os.unlink(os.path.join(root, "server.py"))
-        app = self.ember()
+        app = self.underworld()
         app.take()
         self.connect(app, root)
         self.assertIn("server.py missing", app.wait("error", job=None)["text"])
@@ -544,7 +544,7 @@ class Installation(Case):
 
     def test_fails_to_start(self):
         root = self.install(fail="No module named torch")
-        app = self.ember()
+        app = self.underworld()
         app.take()
         app.wait("needs")
         self.connect(app, root)
@@ -560,7 +560,7 @@ class Installation(Case):
 
     def test_dies_later(self):
         root = self.install(lives=1.5)
-        app = self.ember(settings={"path": root})
+        app = self.underworld(settings={"path": root})
         app.take()
         app.wait("options")
         self.assertTrue(until(lambda: not answers(self.port)))
@@ -576,7 +576,7 @@ class Installation(Case):
     def test_already_running_is_left_alone(self):
         root = self.install()
         fake = self.comfy()
-        app = self.ember(fake, {"path": root})
+        app = self.underworld(fake, {"path": root})
         app.take()
         app.wait("options")
         app.stop()
@@ -584,12 +584,12 @@ class Installation(Case):
         self.assertEqual(self.starts(root), [])
 
     def test_agent_setup(self):
-        app = self.ember()
+        app = self.underworld()
         app.take()
         app.wait("needs")
         app.send("action", object="p1", action="agent-setup")
         task = app.wait("agent", object="p1")["task"]
-        place = os.path.join(self.folder, "share/ember/comfyui")
+        place = os.path.join(self.folder, "share/underworld/comfyui")
         note = os.path.join(app.data, "environment.json")
         for part in (place, note, "licence", "yes", ".venv", "https://github.com/Comfy-Org/ComfyUI"):
             self.assertIn(part, task)
@@ -608,7 +608,7 @@ class Installation(Case):
 
     def test_open_folder(self):
         root = self.install()
-        app = self.ember()
+        app = self.underworld()
         app.take()
         app.wait("needs")
         self.open_folder(app, "none")
@@ -626,7 +626,7 @@ class Installation(Case):
         self.addCleanup(running.wait)
         self.addCleanup(running.kill)
         self.assertTrue(until(lambda: answers(self.port)))
-        app = self.ember()          # it still knows the first folder, which is not the one in use
+        app = self.underworld()          # it still knows the first folder, which is not the one in use
         app.take()
         app.wait("options")
         self.open_folder(app, "theirs")
@@ -634,21 +634,21 @@ class Installation(Case):
 
     def test_open_folder_that_is_not_known(self):
         fake = self.comfy()         # runs inside the test, so not from a ComfyUI folder
-        app = self.ember(fake, {"path": self.install()})
+        app = self.underworld(fake, {"path": self.install()})
         app.take()
         app.wait("options")
         self.open_folder(app, "a")
         self.assertIn("isn't certain", app.wait("error", job="a")["text"])
         self.end(app)
         # Any name that isn't plainly this machine counts as another one.
-        app = self.ember(settings={"address": f"http://localhost.:{fake.port}"})
+        app = self.underworld(settings={"address": f"http://localhost.:{fake.port}"})
         app.take()
         app.wait("options")
         self.open_folder(app, "b")
         self.assertIn("another computer", app.wait("error", job="b")["text"])
 
     def test_agent_setup_declined_failed_and_done(self):
-        app = self.ember()
+        app = self.underworld()
         app.take()
         app.wait("needs")
 
@@ -670,7 +670,7 @@ class Installation(Case):
 
     def test_agent_declined_after_a_failed_start(self):
         root = self.install(fail="Broken")
-        app = self.ember(settings={"path": root})
+        app = self.underworld(settings={"path": root})
         app.take()
         app.wait("agent", object="p1")
         app.send("agent", object="p1", state="declined")
@@ -694,7 +694,7 @@ class Installation(Case):
     def test_withdraw_question_about_a_model_file(self):
         root = self.install()
         new = self.file("own/myXL.safetensors", CHECKPOINT)
-        app = self.ember(settings={"path": root})
+        app = self.underworld(settings={"path": root})
         app.take()
         app.send("input", object="p1", input="model", files=[new])   # while it still starts
         first = app.wait("question")["ask"]
@@ -712,7 +712,7 @@ class Installation(Case):
     def test_model_files(self):
         root = self.install()
         self.file("place/ComfyUI/models/checkpoints/a/same.safetensors")
-        app = self.ember(settings={"path": root})
+        app = self.underworld(settings={"path": root})
         app.take()
         first = app.wait("options")["options"][0]["chosen"]
 
@@ -759,7 +759,7 @@ class ModelFilesWithoutInstallation(Case):
     def test_by_name(self):
         fake = self.comfy()
         fake.checkpoints += ["a/twin.safetensors", "b/twin.safetensors", "sub/lone-xl.ckpt"]
-        app = self.ember(fake)
+        app = self.underworld(fake)
         app.take()
         app.wait("options")
         for name, said in (("twin.safetensors", "several"), ("newXL.safetensors", "doesn't know where")):
@@ -779,7 +779,7 @@ class Pictures(Case):
         return answer
 
     def test_which_pictures_it_applies_to(self):
-        app = self.ember()
+        app = self.underworld()
         graph = json.dumps({"1": {"class_type": "KSampler", "inputs": {"seed": 1}}})
         good = png({"prompt": graph})
         self.assertTrue(self.applies(app, self.file("good.png", good)))
@@ -802,7 +802,7 @@ class Pictures(Case):
 
     def test_regenerate(self):
         fake = self.comfy()
-        app = self.ember(fake)
+        app = self.underworld(fake)
         app.take("p1")
         app.send("spoken", job="a", object="p1", text="a cat")
         made = app.wait("result", job="a")["files"][0]
@@ -830,7 +830,7 @@ class Pictures(Case):
 
     def test_regenerate_that_cannot_be(self):
         fake = self.comfy()
-        app = self.ember(fake)
+        app = self.underworld(fake)
         cases = (
             (self.picture("types.png", latent_image=["31", 0], more={
                 "31": {"class_type": "FancyLatent", "inputs": {}}}), "FancyLatent"),
@@ -849,7 +849,7 @@ class Pictures(Case):
     def test_add_ons_need_a_yes(self):
         fake = self.comfy()
         fake.types["RunAnything"] = {"input": {"required": {}}, "python_module": "custom_nodes.any"}
-        app = self.ember(fake)
+        app = self.underworld(fake)
         path = self.picture(latent_image=["31", 0], more={"31": {"class_type": "RunAnything", "inputs": {}}})
         app.send("menu", job="a", item="regenerate", choice=None, files=[path])
         question = app.wait("question")
@@ -874,7 +874,7 @@ class Pictures(Case):
 
     def test_made_printer_survives_a_crash(self):
         fake = self.comfy()
-        app = self.ember(fake)
+        app = self.underworld(fake)
         tag = self.make(app, self.picture(), "n")
         app.wait("options", object="n")
         kept = os.path.join(app.data, "printers", tag + ".json")
@@ -883,14 +883,14 @@ class Pictures(Case):
         app.process.kill()
         app.process.wait()
         self.assertTrue(os.path.exists(kept))
-        app = self.ember(fake)
+        app = self.underworld(fake)
         app.take("n", tag=tag)
         app.send("input", object="n", input="prompt", text="a dog")
         app.send("run", job="a", object="n")
         app.wait("result", job="a")
         self.assertEqual(self.inputs(fake, "KSampler")["steps"], 7)
         self.assertEqual(self.inputs(fake, "CLIPTextEncode")["text"], "a dog")
-        self.assertFalse([m for m in app.all if m["type"] == "set"])   # Ember knows better
+        self.assertFalse([m for m in app.all if m["type"] == "set"])   # Underworld knows better
         app.send("gizmo", object="n", gizmo="printer", state="gone")
         self.assertTrue(until(lambda: not os.path.exists(kept)))
         # A tag from outside is never a path.
@@ -915,7 +915,7 @@ class Pictures(Case):
     def test_create_printer(self):
         fake = self.comfy()
         fake.checkpoints += ["otherXL.safetensors"]
-        app = self.ember(fake)
+        app = self.underworld(fake)
         self.make(app, self.picture(), "n")
         self.assertEqual(app.wait("set", object="n", input="prompt")["text"], "a cat")
         self.assertEqual(app.wait("options", object="n")["options"][0]["chosen"],
@@ -941,7 +941,7 @@ class Pictures(Case):
 
     def test_create_printer_with_an_unclear_prompt(self):
         fake = self.comfy()
-        app = self.ember(fake)
+        app = self.underworld(fake)
         self.make(app, self.picture(positive=["40", 0], more={
             "40": {"class_type": "ConditioningCombine",
                    "inputs": {"conditioning_1": ["4", 0], "conditioning_2": ["5", 0]}}}), "n")
@@ -957,7 +957,7 @@ class Pictures(Case):
     def test_create_printer_with_things_missing(self):
         fake = self.comfy()
         fake.checkpoints[:] = ["otherXL.safetensors"]
-        app = self.ember(fake)
+        app = self.underworld(fake)
         self.make(app, self.picture(), "n")
         self.assertIsNone(app.wait("options", object="n")["options"][0]["chosen"])
         self.assertIn("sd_xl_base_1.0", app.wait("error", job=None, object="n")["text"])

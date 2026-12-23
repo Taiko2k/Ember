@@ -29,11 +29,11 @@ The printer looks for the ComfyUI it knows, then for one on port 8188 of this co
 
 If there is none, it shows a question mark and asks for the **ComfyUI environment**. Connect the folder ComfyUI is in; one just above or inside it also works. The printer remembers it and starts ComfyUI, reachable from this computer only, with the installation's own virtual environment if it has one. It changes nothing in the installation, except for model links you agreed to.
 
-**Agent setup** is for when there is no ComfyUI yet: Ember's agent then sets one up, and asks before it downloads anything. When it is done, it leaves the place in `environment.json` in the scaffold's data folder, where the printer finds it. Apart from that button, the agent is only suggested when ComfyUI doesn't start, and not again after you said no, unless it has worked in between.
+**Agent setup** is for when there is no ComfyUI yet: Underworld's agent then sets one up, and asks before it downloads anything. When it is done, it leaves the place in `environment.json` in the scaffold's data folder, where the printer finds it. Apart from that button, the agent is only suggested when ComfyUI doesn't start, and not again after you said no, unless it has worked in between.
 
 A ComfyUI that the printer started ends with it. One that was already running is left alone.
 
-**On another computer:** write its address into `settings.json` in the scaffold's data folder while Ember isn't running:
+**On another computer:** write its address into `settings.json` in the scaffold's data folder while Underworld isn't running:
 
     {"address": "http://192.168.1.20:8188"}
 
@@ -50,12 +50,12 @@ A workflow can come from anyone. If it uses add-ons (custom nodes, or nodes that
 
 ## Good to know
 
-- ComfyUI also keeps each picture in its own output folder, named `Ember_…`. Prompts are stored inside the pictures.
+- ComfyUI also keeps each picture in its own output folder, named `Underworld_…`. Prompts are stored inside the pictures.
 - The printer keeps `settings.json` in its data folder: the installation's folder, the last model, and types chosen for models. The workflow of a printer made from a picture is kept there too, in `printers/`, readable only by you, until that printer is put away. Leftovers are deleted after a week.
 
 ## Files
 
-`main.py` speaks Ember's protocol, `finder.py` and `install.py` find and start ComfyUI, `keeper.py` ends it with the printer, `comfy.py` and `ws.py` talk to it, `models.py` and `workflows/` hold the kinds of model and their graphs, `workflow.py`, `png.py` and `origins.py` handle workflows from pictures, `modelfile.py` handles connected model files.
+`main.py` speaks Underworld's protocol, `finder.py` and `install.py` find and start ComfyUI, `keeper.py` ends it with the printer, `comfy.py` and `ws.py` talk to it, `models.py` and `workflows/` hold the kinds of model and their graphs, `workflow.py`, `png.py` and `origins.py` handle workflows from pictures, `modelfile.py` handles connected model files.
 
 The tests use a stand-in for ComfyUI and need nothing installed:
 

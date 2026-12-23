@@ -1,0 +1,12 @@
+{
+  "uuid": "underworld@underworld.local",
+  "name": "Underworld Bridge",
+  "description": "Moves app windows onto a high-resolution virtual monitor for the Underworld VR dashboard, and back again.",
+  "version": 4,
+  "version-name": "0.2.2",
+  "shell-version": [
+    "49",
+    "50",
+    "51"
+  ]
+}

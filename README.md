@@ -1,6 +1,6 @@
 # ![Underworld](data/branding/underworld-readme.png)
 
-Ember is a VR dashboard overlay. (Think [WayVR](https://github.com/wayvr-org/wayvr) but its different.)
+Underworld is a VR dashboard overlay. (Think [WayVR](https://github.com/wayvr-org/wayvr) but its different.)
 
 It works on Linux (GNOME or KDE Plasma) with Monado (OpenXR) or SteamVR (OpenVR).
 
@@ -8,7 +8,7 @@ Windows can be placed from your desktop into the VR environment and back again. 
 
 This project is a vibe-coded research concept. It has undergone little testing and may blow up your computer. If you do decide to run this, tell me how it went :)
 
-![The Ember dashboard with the Files app open above the dock, over the Afterglow sky](data/branding/ember-xr-files.webp)
+![The Underworld dashboard with the Files app open above the dock, over the Afterglow sky](data/branding/underworld-xr-files.webp)
 
 ## Features
 
@@ -38,7 +38,7 @@ It picks the voice backend for you (ROCm if installed, else Vulkan) and tells yo
 
 ## Install and run
 
-1. Connect Ember to your desktop.
+1. Connect Underworld to your desktop.
    On GNOME, install the extension, then log out and back in:
    ```sh
    tools/install-extension.sh
@@ -47,12 +47,12 @@ It picks the voice backend for you (ROCm if installed, else Vulkan) and tells yo
    ```sh
    tools/install-kde.sh
    ```
-2. Start Monado, then run Ember from a terminal:
+2. Start Monado, then run Underworld from a terminal:
    ```sh
-   tools/ember-host-run.sh
+   tools/underworld-host-run.sh
    ```
-   The first time, approve Ember on your desktop: in the dialog on GNOME, in the notification on KDE.
-3. Optional: add Ember to Envision with `tools/install-envision-host-plugin.sh`, then enable "Ember" in Envision's plugin list.
+   The first time, approve Underworld on your desktop: in the dialog on GNOME, in the notification on KDE.
+3. Optional: add Underworld to Envision with `tools/install-envision-host-plugin.sh`, then enable "Underworld" in Envision's plugin list.
 
 Speech models are offered for download in the headset the first time you use dictation.
 
@@ -90,11 +90,11 @@ Point at a window with either controller's laser.
 | Trigger while holding a gizmo, or its button | It does its work. Results come out beside it, or go where its node below points: drag that to a window, a folder or into the air |
 | Double-tap and hold left `Y`, away from windows | Move the playspace |
 
-On SteamVR, click the right thumbstick to show or hide the dashboard (Index controllers; [others use a menu button](crates/ember-host/README.md#steamvr-openvr-overlay)). Moving the playspace isn't available there.
+On SteamVR, click the right thumbstick to show or hide the dashboard (Index controllers; [others use a menu button](crates/underworld-host/README.md#steamvr-openvr-overlay)). Moving the playspace isn't available there.
 
 ## Uninstall
 
-Quit Ember and Envision, then run:
+Quit Underworld and Envision, then run:
 
 ```sh
 tools/uninstall.py
@@ -104,10 +104,10 @@ On GNOME, log out and back in to finish. This removes:
 
 - **GNOME:** the extension.
 - **KDE Plasma:** the bridge's two files (its permission to use KWin, and how D-Bus starts it).
-- **Envision:** the Ember plugin and its entry in the plugin list.
-- **SteamVR:** the files Ember wrote for it. Ember only registers with SteamVR while it runs, so there is no entry to remove. If you changed Ember's bindings in SteamVR, SteamVR keeps those itself.
+- **Envision:** the Underworld plugin and its entry in the plugin list.
+- **SteamVR:** the files Underworld wrote for it. Underworld only registers with SteamVR while it runs, so there is no entry to remove. If you changed Underworld's bindings in SteamVR, SteamVR keeps those itself.
 - **Monado:** nothing to remove. If the playspace is still shifted, restart Monado.
 
-To also delete Ember's settings, speech models and logs, add `--purge`. Use `--dry-run` to see what would be removed first. Screenshots in `Pictures/Ember` are kept.
+To also delete Underworld's settings, speech models and logs, add `--purge`. Use `--dry-run` to see what would be removed first. Screenshots in `Pictures/Underworld` are kept.
 
 Afterwards you can delete this folder. Run the script first: the extension is a link into it. Don't use **Remove** in GNOME's Extensions app, because it deletes the extension's source files from this folder.

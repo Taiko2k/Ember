@@ -1,0 +1,12 @@
+[package]
+name = "underworld-layout"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+glam = { workspace = true, features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1"

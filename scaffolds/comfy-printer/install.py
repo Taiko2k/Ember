@@ -10,7 +10,7 @@ import threading
 import time
 
 # ComfyUI's own default. The tests use another one, to stay away from a real ComfyUI.
-DEFAULT_PORT = int(os.environ.get("EMBER_COMFY_PORT", "8188"))
+DEFAULT_PORT = int(os.environ.get("UNDERWORLD_COMFY_PORT", "8188"))
 TAIL_LINES = 60
 FILES = ("main.py", "nodes.py", "server.py", "execution.py")
 MAX_FOLDERS = 400        # how many are looked at below the one that was pointed at

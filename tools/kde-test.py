@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Windows in VR on KDE, end to end without a headset or a Plasma session: ember-kde-bridge in a
+"""Windows in VR on KDE, end to end without a headset or a Plasma session: underworld-kde-bridge in a
 private headless KWin (its own bus, settings and display; only PipeWire is shared). About a minute.
 
-Three parts run at the same time, each in a KWin of its own: `input` (with ember-host
+Three parts run at the same time, each in a KWin of its own: `input` (with underworld-host
 --headless-bridge: pictures, clicks, menus, dialogs, typing), `life` (the row, sizes, new windows,
 giving windows back) and `access` (consent, the tray, the bridge ending or crashing).
 
@@ -29,7 +29,7 @@ PARTS = [a for a in sys.argv[1:] if a in ALL]
 
 
 def outside(part):
-    tmp = tempfile.mkdtemp(prefix="ember-test-")
+    tmp = tempfile.mkdtemp(prefix="underworld-test-")
     env = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY")}
     for name in ("CONFIG_HOME", "DATA_HOME", "CACHE_HOME", "STATE_HOME", "RUNTIME_DIR"):
         env["XDG_" + name] = os.path.join(tmp, name.lower())
@@ -37,21 +37,21 @@ def outside(part):
     os.symlink(os.path.join(os.environ["XDG_RUNTIME_DIR"], "pipewire-0"), env["XDG_RUNTIME_DIR"] + "/pipewire-0")
     data, config = env["XDG_DATA_HOME"], env["XDG_CONFIG_HOME"]
     # As tools/install-kde.sh does it, so that KWin's own permission check is part of the test.
-    env.update(EMBER_KDE_NO_REFRESH="1", CARGO_TARGET_DIR=os.path.dirname(BIN))
+    env.update(UNDERWORLD_KDE_NO_REFRESH="1", CARGO_TARGET_DIR=os.path.dirname(BIN))
     subprocess.run([ROOT + "/tools/install-kde.sh"], env=env, check=True, stdout=subprocess.DEVNULL)
-    os.makedirs(config + "/ember", exist_ok=True)
+    os.makedirs(config + "/underworld", exist_ok=True)
     if part != "access":
-        open(config + "/ember/trust-all-callers-in-headless-test-shell", "w").close()
+        open(config + "/underworld/trust-all-callers-in-headless-test-shell", "w").close()
     for name in ("Red", "Launched"):
-        with open(f"{data}/applications/org.ember.spike.{name}.desktop", "w") as f:
+        with open(f"{data}/applications/org.underworld.spike.{name}.desktop", "w") as f:
             f.write(f"[Desktop Entry]\nType=Application\nName={name} app\nIcon=folder\n"
                     f'Exec={sys.executable} "{ROOT}/tools/test_window.py" {name} 808080 static %U\n')
-    with open(data + "/applications/org.ember.probe.desktop", "w") as f:  # the desk's mouse
+    with open(data + "/applications/org.underworld.probe.desktop", "w") as f:  # the desk's mouse
         f.write(f"[Desktop Entry]\nType=Application\nName=Probe\nExec={BIN}/examples/wl-probe\nX-KDE-Wayland-Interfaces="
                 "zkde_screencast_unstable_v1,org_kde_kwin_fake_input,kde_output_management_v2,kde_output_device_registry_v2\n")
     with open(config + "/plasma-org.kde.plasma.desktop-appletsrc", "w") as f:
         f.write("[Containments][1][Applets][2][Configuration][General]\n"
-                "launchers=applications:org.ember.spike.Launched.desktop,applications:missing.desktop\n")
+                "launchers=applications:org.underworld.spike.Launched.desktop,applications:missing.desktop\n")
     env.update(XDG_CURRENT_DESKTOP="KDE", GTK_A11Y="none", GDK_DEBUG="no-portals", TEST_TMP=tmp, RUST_LOG=env.get("RUST_LOG", "info"))
     try:
         return subprocess.run(["timeout", "-k", "3", "90", "dbus-run-session", "--", sys.executable, os.path.abspath(__file__),
@@ -63,7 +63,7 @@ def outside(part):
 
 
 if "TEST_TMP" not in os.environ:
-    subprocess.run(["cargo", "build", "-q", "--release", "-p", "ember-kde", "--bins", "--example", "wl-probe"], cwd=ROOT, check=True,
+    subprocess.run(["cargo", "build", "-q", "--release", "-p", "underworld-kde", "--bins", "--example", "wl-probe"], cwd=ROOT, check=True,
                    env={**os.environ, "CARGO_TARGET_DIR": os.path.dirname(BIN)})
     with ThreadPoolExecutor() as pool:
         sys.exit(max(pool.map(outside, PARTS or ALL)))
@@ -74,7 +74,7 @@ gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import GdkPixbuf, Gio, GLib  # noqa: E402
 
 TMP = os.environ["TEST_TMP"]
-BRIDGE = "org.ember.Bridge"
+BRIDGE = "org.underworld.Bridge"
 bus = Gio.bus_get_sync(Gio.BusType.SESSION)
 children = []
 results = []
@@ -120,8 +120,8 @@ def check(name, ok, detail=""):
 # ---- a script in KWin that answers questions about it
 
 PROBE = """
-const call = (m, a, f) => f ? callDBus("org.ember.Test", "/org/ember/Test", "org.ember.Test", m, f)
-    : callDBus("org.ember.Test", "/org/ember/Test", "org.ember.Test", m, a);
+const call = (m, a, f) => f ? callDBus("org.underworld.Test", "/org/underworld/Test", "org.underworld.Test", m, f)
+    : callDBus("org.underworld.Test", "/org/underworld/Test", "org.underworld.Test", m, a);
 const win = t => workspace.stackingOrder.find(w => w.caption === t && !w.deleted);
 const rect = t => { const r = win(t).frameGeometry; return [r.x, r.y, r.width, r.height]; };
 function poll() {
@@ -136,7 +136,7 @@ function poll() {
 }
 poll();
 """
-XML = """<node><interface name="org.ember.Test"><method name="Next"><arg type="s" direction="out"/></method>
+XML = """<node><interface name="org.underworld.Test"><method name="Next"><arg type="s" direction="out"/></method>
 <method name="Answer"><arg type="s" direction="in"/></method></interface>
 <interface name="org.freedesktop.Notifications"><method name="Notify"><arg type="s" direction="in"/><arg type="u" direction="in"/>
 <arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="as" direction="in"/>
@@ -155,7 +155,7 @@ def start(app):
     w.set_child(e)
     w.present()
     e.grab_focus()
-app = Gtk.Application(application_id="org.ember.spike.Entry", flags=32)
+app = Gtk.Application(application_id="org.underworld.spike.Entry", flags=32)
 app.connect("activate", start)
 app.run([])
 """
@@ -204,7 +204,7 @@ def keep_probe_alive():
 
 
 def bridge(method, *args, sig="", conn=None, seconds=12):
-    r = (conn or bus).call_sync(BRIDGE, "/org/ember/Bridge", "org.ember.Bridge1", method, GLib.Variant(f"({sig})", args), None, 0,
+    r = (conn or bus).call_sync(BRIDGE, "/org/underworld/Bridge", "org.underworld.Bridge1", method, GLib.Variant(f"({sig})", args), None, 0,
                                 int(seconds * 1000), None)
     return r.unpack()[0] if r.n_children() else None
 
@@ -284,18 +284,18 @@ def open_app(title, colour, x11=False, moving=True, seconds=8):
 
 def start_kwin():
     global wl, WAYLAND, X11
-    for name, iface in (("org.ember.Test", 0), ("org.freedesktop.Notifications", 1), ("org.kde.StatusNotifierWatcher", 2),
+    for name, iface in (("org.underworld.Test", 0), ("org.freedesktop.Notifications", 1), ("org.kde.StatusNotifierWatcher", 2),
                         ("org.freedesktop.ScreenSaver", 3)):
-        path = {0: "/org/ember/Test", 1: "/org/freedesktop/Notifications", 2: "/StatusNotifierWatcher", 3: "/ScreenSaver"}[iface]
+        path = {0: "/org/underworld/Test", 1: "/org/freedesktop/Notifications", 2: "/StatusNotifierWatcher", 3: "/ScreenSaver"}[iface]
         bus.register_object(path, NODE.interfaces[iface], served, None, None)
         Gio.bus_own_name_on_connection(bus, name, 0, None, None)
     threading.Thread(target=GLib.MainLoop().run, daemon=True).start()
     spawn("kwin", ["kwin_wayland", "--virtual", "--width", "1920", "--height", "1080", "--output-count", "2", "--xwayland", "--socket",
-                   "ember-test", "--no-lockscreen", "--no-global-shortcuts", 'sh -c "env > $XDG_RUNTIME_DIR/kwin-env"'])
+                   "underworld-test", "--no-lockscreen", "--no-global-shortcuts", 'sh -c "env > $XDG_RUNTIME_DIR/kwin-env"'])
     run = os.environ["XDG_RUNTIME_DIR"]
     wait("KWin", 15, lambda: "XAUTHORITY=" in open(run + "/kwin-env").read() if os.path.exists(run + "/kwin-env") else False)
     env = dict(line.split("=", 1) for line in open(run + "/kwin-env").read().splitlines() if "=" in line)
-    WAYLAND = {**os.environ, "WAYLAND_DISPLAY": "ember-test", "GDK_BACKEND": "wayland"}
+    WAYLAND = {**os.environ, "WAYLAND_DISPLAY": "underworld-test", "GDK_BACKEND": "wayland"}
     X11 = {"GDK_BACKEND": "x11", "DISPLAY": env.get("DISPLAY", ""), "XAUTHORITY": env.get("XAUTHORITY", "")}
     # Plasma tells D-Bus about its display, too; the bridge is started from there.
     activation = {k: WAYLAND[k] for k in ("WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP", "RUST_LOG")}
@@ -303,7 +303,7 @@ def start_kwin():
                   GLib.Variant("(a{ss})", (activation,)), None, 0, 5000, None)
     with open(TMP + "/probe.js", "w") as f:
         f.write(PROBE)
-    for method, args in (("loadScript", GLib.Variant("(ss)", (TMP + "/probe.js", "ember-test"))), ("start", None)):
+    for method, args in (("loadScript", GLib.Variant("(ss)", (TMP + "/probe.js", "underworld-test"))), ("start", None)):
         wait("scripting", 5, lambda: bus.call_sync("org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", method, args, None, 0, 5000, None) is not None)
     threading.Thread(target=keep_probe_alive, daemon=True).start()
     for title, c in COLOURS.items():
@@ -317,7 +317,7 @@ def start_kwin():
 # ---- with the host
 
 def ctl(*args):
-    return subprocess.run([BIN + "/emberctl", *args], capture_output=True, text=True).stdout.strip()
+    return subprocess.run([BIN + "/underworldctl", *args], capture_output=True, text=True).stdout.strip()
 
 
 def picture(name):
@@ -364,13 +364,13 @@ def click(title, fx, fy, button="left"):
 
 def input_part():
     before = desk()
-    spawn("host", [BIN + "/ember-host", "--headless-bridge", "--fake-aim", "--no-voice", "--no-agent", "--size", "3840x2160",
+    spawn("host", [BIN + "/underworld-host", "--headless-bridge", "--fake-aim", "--no-voice", "--no-agent", "--size", "3840x2160",
                    "--scale", "2.5"], cwd=ROOT, env=WAYLAND)
     if not wait("the dashboard", 25, lambda: layout()["ready"]):
         return check("the host opens the dashboard", False)
     m = layout()["monitor"]
     check("the host starts the bridge and opens the dashboard", [m["width"], m["height"], m["scale"]] == [1536, 864, 2.5], str(m))
-    check("the desk's monitors stay", kwin("workspace.screens.filter(s => !s.name.includes('ember')).map(s => [s.geometry.x, s.geometry.y])")
+    check("the desk's monitors stay", kwin("workspace.screens.filter(s => !s.name.includes('underworld')).map(s => [s.geometry.x, s.geometry.y])")
           == [[0, 0], [1920, 0]])
     # The host shows windows a second after it has connected.
     wait("the host", 10, lambda: "dashboard monitor logical" in open(TMP + "/host.log").read())
@@ -464,7 +464,7 @@ def life_part():
 
     print("-- items")
     now = items()
-    check("the task manager's launchers come first", now[0]["id"] == "app:org.ember.spike.Launched.desktop" and now[0]["favorite"], str(now[0]))
+    check("the task manager's launchers come first", now[0]["id"] == "app:org.underworld.spike.Launched.desktop" and now[0]["favorite"], str(now[0]))
     red = next(i for i in now if i["title"] == "Red")
     check("windows have their app's name", red["name"] == "Red app" and red["running"], str(red))
     check("one entry per window", sorted(i["title"] for i in now if i["kind"] == "window") == sorted(COLOURS), "")
@@ -515,7 +515,7 @@ def life_part():
     check("and not again", size() == [4920, 3120], str(size()))
     bridge("SetDashboardScale", 2.0, sig="d")
     in_vr("Red")
-    check("another scale", kwin("workspace.screens.find(s => s.name.includes('ember')).devicePixelRatio") == 2 and layout()["monitor"]["scale"] == 2
+    check("another scale", kwin("workspace.screens.find(s => s.name.includes('underworld')).devicePixelRatio") == 2 and layout()["monitor"]["scale"] == 2
           and layout()["tile_gap"] == 16, str(layout()["monitor"]))
     bridge("SetDashboardScale", 2.5, sig="d")
 
@@ -539,7 +539,7 @@ def life_part():
 
     print("-- typing")
     focus = []
-    bus.signal_subscribe(BRIDGE, "org.ember.Bridge1", "TextFocus", None, None, 0, lambda *a: focus.append(a[5].unpack()))
+    bus.signal_subscribe(BRIDGE, "org.underworld.Bridge1", "TextFocus", None, None, 0, lambda *a: focus.append(a[5].unpack()))
     entry = spawn("Entry", [sys.executable, "-c", ENTRY], env=WAYLAND)
     wait("the entry", 8, lambda: kwin("!!win('Entry')"))
     row("Entry")
@@ -576,8 +576,8 @@ def life_part():
     open_app("FromDesk", "808080", moving=False)
     time.sleep(1)
     where = kwin("win('FromDesk').output.name")
-    check("one opened at the desk stays there", "FromDesk" not in titles() and "ember" not in where, where)
-    bridge("ActivateItem", "app:org.ember.spike.Launched.desktop", sig="s")
+    check("one opened at the desk stays there", "FromDesk" not in titles() and "underworld" not in where, where)
+    bridge("ActivateItem", "app:org.underworld.spike.Launched.desktop", sig="s")
     check("a launched app is shown", wait("it", 8, lambda: titles()[0] == "Launched" and not layout()["blocked"]), str(titles()))
     bridge("CloseWindow", wid("Launched"), sig="s")
     check("and closed", wait("it to close", 4, lambda: not kwin("!!win('Launched')")))
@@ -652,7 +652,7 @@ def access_part():
     token = hello(client, "", "allow")
     check("the user can allow a program", token and len(token) == 64, notes[-1][3])
     check("the question names the program", os.path.realpath(sys.executable) in notes[-1][4] and notes[-1][5] == ["allow", "Allow", "deny", "Deny"], "")
-    saved = open(os.environ["XDG_CONFIG_HOME"] + "/ember/approved-callers.json").read()
+    saved = open(os.environ["XDG_CONFIG_HOME"] + "/underworld/approved-callers.json").read()
     check("only the token's hash is stored", token not in saved)
     n = len(notes)
     second = new_client()
@@ -733,7 +733,7 @@ start_kwin()
 wl = tool([BIN + "/examples/wl-probe"]) if PARTS == ["life"] else None
 {"input": input_part, "life": life_part, "access": access_part}[PARTS[0]]()
 log = open(TMP + "/err").read() + open(TMP + "/kwin.log").read()
-bad = re.findall(r".*(?:ERROR ember_kde|panicked|ember: .*rror).*", log)
+bad = re.findall(r".*(?:ERROR underworld_kde|panicked|underworld: .*rror).*", log)
 check("the bridge and its script logged no errors", not bad, "\n".join(bad[:5]))
 print(f"{sum(results)} of {len(results)} checks passed")
 sys.exit(0 if results and all(results) else 1)

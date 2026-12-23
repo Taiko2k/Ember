@@ -1,0 +1,92 @@
+{
+  "action_sets": [
+    {
+      "name": "/actions/underworld",
+      "usage": "leftright"
+    }
+  ],
+  "actions": [
+    {
+      "name": "/actions/underworld/in/aim",
+      "type": "pose",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/underworld/in/trigger",
+      "type": "vector1",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/underworld/in/select",
+      "type": "boolean",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/underworld/in/back",
+      "type": "boolean",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/underworld/in/abutton",
+      "type": "boolean",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/underworld/in/grip",
+      "type": "vector1",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/underworld/in/stick",
+      "type": "vector2",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/underworld/in/toggle",
+      "type": "boolean",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/underworld/out/haptic",
+      "type": "vibration",
+      "requirement": "optional"
+    }
+  ],
+  "default_bindings": [
+    {
+      "controller_type": "knuckles",
+      "binding_url": "bindings_knuckles.json"
+    },
+    {
+      "controller_type": "oculus_touch",
+      "binding_url": "bindings_oculus_touch.json"
+    },
+    {
+      "controller_type": "vive_controller",
+      "binding_url": "bindings_vive_controller.json"
+    },
+    {
+      "controller_type": "holographic_controller",
+      "binding_url": "bindings_holographic_controller.json"
+    },
+    {
+      "controller_type": "generic",
+      "binding_url": "bindings_generic.json"
+    }
+  ],
+  "localization": [
+    {
+      "language_tag": "en_US",
+      "/actions/underworld": "Underworld",
+      "/actions/underworld/in/aim": "Aim",
+      "/actions/underworld/in/trigger": "Trigger",
+      "/actions/underworld/in/select": "Select",
+      "/actions/underworld/in/back": "Back / voice",
+      "/actions/underworld/in/abutton": "A or X",
+      "/actions/underworld/in/grip": "Grip",
+      "/actions/underworld/in/stick": "Scroll",
+      "/actions/underworld/in/toggle": "Toggle Underworld / hold to capture",
+      "/actions/underworld/out/haptic": "Haptics"
+    }
+  ]
+}

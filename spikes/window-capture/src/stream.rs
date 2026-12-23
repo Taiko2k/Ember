@@ -136,7 +136,7 @@ impl Capture {
             formats: 0,
             since: now,
         }));
-        let stream = pw::stream::StreamRc::new(core.clone(), "ember-window-capture-spike", pw::properties::properties! {
+        let stream = pw::stream::StreamRc::new(core.clone(), "underworld-window-capture-spike", pw::properties::properties! {
             *pw::keys::MEDIA_TYPE => "Video",
             *pw::keys::MEDIA_CATEGORY => "Capture",
             *pw::keys::MEDIA_ROLE => "Screen",

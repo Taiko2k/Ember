@@ -2,8 +2,8 @@
 """Files dragged between windows and VR, without a headset, in a private headless GNOME and a private
 headless KWin, at the same time. Two minutes.
 
-`gnome` and `kde` test the drag window (crates/ember-dnd) with the bridge, `gnome-vr` and `kde-vr` the
-objects in ember-host, with its fake controller, `gnome-gizmo` and `kde-gizmo` the gizmos.
+`gnome` and `kde` test the drag window (crates/underworld-dnd) with the bridge, `gnome-vr` and `kde-vr` the
+objects in underworld-host, with its fake controller, `gnome-gizmo` and `kde-gizmo` the gizmos.
 
 Usage: tools/drag-test.py [--keep] [gnome|kde|gnome-vr|kde-vr|gnome-gizmo|kde-gizmo]...    (build with tools/build-host.sh first)
 
@@ -26,32 +26,32 @@ import test_leftovers  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN = os.path.join(ROOT, os.environ.get("CARGO_TARGET_DIR", "target/host"), "release")
-UUID = "ember@ember.local"
+UUID = "underworld@underworld.local"
 KEEP = "--keep" in sys.argv
 ALL = ("gnome", "kde", "gnome-vr", "kde-vr", "gnome-gizmo", "kde-gizmo")
 PARTS = [a for a in sys.argv[1:] if a in ALL]
 
 
 def outside(part):
-    tmp = tempfile.mkdtemp(prefix="ember-test-")
+    tmp = tempfile.mkdtemp(prefix="underworld-test-")
     env = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY")}
     for name in ("CONFIG_HOME", "DATA_HOME", "CACHE_HOME", "STATE_HOME", "RUNTIME_DIR"):
         env["XDG_" + name] = os.path.join(tmp, name.lower())
         os.makedirs(env["XDG_" + name], mode=0o700)
     os.symlink(os.path.join(os.environ["XDG_RUNTIME_DIR"], "pipewire-0"), env["XDG_RUNTIME_DIR"] + "/pipewire-0")
-    os.makedirs(env["XDG_CONFIG_HOME"] + "/ember")
-    open(env["XDG_CONFIG_HOME"] + "/ember/trust-all-callers-in-headless-test-shell", "w").close()
+    os.makedirs(env["XDG_CONFIG_HOME"] + "/underworld")
+    open(env["XDG_CONFIG_HOME"] + "/underworld/trust-all-callers-in-headless-test-shell", "w").close()
     if part.startswith("gnome"):
         os.makedirs(env["XDG_DATA_HOME"] + "/gnome-shell/extensions")
         os.symlink(f"{ROOT}/gnome-extension/{UUID}", f"{env['XDG_DATA_HOME']}/gnome-shell/extensions/{UUID}")
         env.update(GSETTINGS_BACKEND="keyfile")
     else:
-        env.update(EMBER_KDE_NO_REFRESH="1", CARGO_TARGET_DIR=os.path.dirname(BIN), XDG_CURRENT_DESKTOP="KDE")
+        env.update(UNDERWORLD_KDE_NO_REFRESH="1", CARGO_TARGET_DIR=os.path.dirname(BIN), XDG_CURRENT_DESKTOP="KDE")
         subprocess.run([ROOT + "/tools/install-kde.sh"], env=env, check=True, stdout=subprocess.DEVNULL)
-        with open(env["XDG_DATA_HOME"] + "/applications/org.ember.probe.desktop", "w") as f:  # the desk's mouse
+        with open(env["XDG_DATA_HOME"] + "/applications/org.underworld.probe.desktop", "w") as f:  # the desk's mouse
             f.write(f"[Desktop Entry]\nType=Application\nName=Probe\nExec={BIN}/examples/wl-probe\nX-KDE-Wayland-Interfaces="
                     "zkde_screencast_unstable_v1,org_kde_kwin_fake_input,kde_output_management_v2,kde_output_device_registry_v2\n")
-    env.update(GTK_A11Y="none", GDK_DEBUG="no-portals", TEST_TMP=tmp, WAYLAND_DISPLAY="ember-test", GDK_BACKEND="wayland",
+    env.update(GTK_A11Y="none", GDK_DEBUG="no-portals", TEST_TMP=tmp, WAYLAND_DISPLAY="underworld-test", GDK_BACKEND="wayland",
                RUST_LOG=env.get("RUST_LOG", "info"))
     try:
         return subprocess.run(["timeout", "-k", "3", "140", "dbus-run-session", "--", sys.executable, os.path.abspath(__file__), part],
@@ -64,7 +64,7 @@ def outside(part):
 
 
 if "TEST_TMP" not in os.environ:
-    for package, helper in (("ember-dnd", "dnd-probe"), ("ember-kde", "wl-probe")):
+    for package, helper in (("underworld-dnd", "dnd-probe"), ("underworld-kde", "wl-probe")):
         subprocess.run(["cargo", "build", "-q", "--release", "-p", package, "--example", helper], cwd=ROOT, check=True,
                        env={**os.environ, "CARGO_TARGET_DIR": os.path.dirname(BIN)})
     with ThreadPoolExecutor() as pool:
@@ -154,11 +154,11 @@ def desktop():
         subprocess.run(["gsettings", "set", "org.gnome.shell", "welcome-dialog-last-shown-version", "99"])
         # The pointer starts in it, and the overview takes no input from VR.
         subprocess.run(["gsettings", "set", "org.gnome.desktop.interface", "enable-hot-corners", "false"])
-        spawn("desktop", ["gnome-shell", "--headless", "--unsafe-mode", "--wayland-display", "ember-test", "--virtual-monitor", "1920x1080"])
+        spawn("desktop", ["gnome-shell", "--headless", "--unsafe-mode", "--wayland-display", "underworld-test", "--virtual-monitor", "1920x1080"])
     else:
-        spawn("desktop", ["kwin_wayland", "--virtual", "--width", "1920", "--height", "1080", "--xwayland", "--socket", "ember-test",
+        spawn("desktop", ["kwin_wayland", "--virtual", "--width", "1920", "--height", "1080", "--xwayland", "--socket", "underworld-test",
                           "--no-lockscreen", "--no-global-shortcuts"])
-    wait("the desktop", 15, lambda: os.path.exists(os.environ["XDG_RUNTIME_DIR"] + "/ember-test"))
+    wait("the desktop", 15, lambda: os.path.exists(os.environ["XDG_RUNTIME_DIR"] + "/underworld-test"))
     subprocess.run(["dbus-update-activation-environment", "WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP", "RUST_LOG"])
     time.sleep(2)
 
@@ -198,7 +198,7 @@ def main():
     now = tell("layout")
     check("the drag window leaves the focus alone", focus and now["focused_id"] == focus, f"{focus} then {now['focused_id']}")
     check("the drag window is no app, tile or panel", len(now["tiles"]) == 2 and not now["popups"]
-          and not [i for i in tell("items") if i["title"] == "Ember"], str(now["popups"]))
+          and not [i for i in tell("items") if i["title"] == "Underworld"], str(now["popups"]))
 
     def begin():
         n = {k: len(lines(k)) for k in ("A", "B", "probe")}
@@ -295,7 +295,7 @@ def main():
 
 
 def ctl(*args):
-    return subprocess.run([BIN + "/emberctl", *args], capture_output=True, text=True).stdout.strip()
+    return subprocess.run([BIN + "/underworldctl", *args], capture_output=True, text=True).stdout.strip()
 
 
 def host_windows():
@@ -303,7 +303,7 @@ def host_windows():
 
 
 def aim(where, fx=0.5, fy=0.5):
-    """A window (by title) at a fraction of its size, or any target of `emberctl aim`."""
+    """A window (by title) at a fraction of its size, or any target of `underworldctl aim`."""
     now = host_windows() if where in "ABC" else []
     for i, w in enumerate(now):
         if w["title"] == where:
@@ -328,7 +328,7 @@ def capture(name):
     ctl("capture", f"{TMP}/{name}")
 
 
-# Of Ember's keyboard, px.
+# Of Underworld's keyboard, px.
 KEYBOARD_EDGE, KEY = 34, 58
 
 # Stands in for the file manager.
@@ -370,8 +370,8 @@ def setup(moved_to=None):
     os.makedirs(apps, exist_ok=True)
     open(TMP + "/opener", "w").write(f'#!/bin/sh\necho "$@" >> {TMP}/opened\n')
     os.chmod(TMP + "/opener", 0o755)
-    open(apps + "/org.ember.opener.desktop", "w").write(f"[Desktop Entry]\nType=Application\nName=Opener\nExec={TMP}/opener %F\nMimeType=image/png;\n")
-    open(os.environ["XDG_CONFIG_HOME"] + "/mimeapps.list", "w").write("[Default Applications]\nimage/png=org.ember.opener.desktop\n")
+    open(apps + "/org.underworld.opener.desktop", "w").write(f"[Desktop Entry]\nType=Application\nName=Opener\nExec={TMP}/opener %F\nMimeType=image/png;\n")
+    open(os.environ["XDG_CONFIG_HOME"] + "/mimeapps.list", "w").write("[Default Applications]\nimage/png=org.underworld.opener.desktop\n")
     for name in ["notes.txt", "song.flac", "main.rs", "film.mp4", "all.zip"] + [f"page {i:02}.txt" for i in range(30)]:
         open(f"{folder}/{name}", "w").write("x")
     files = {"A": f"{folder}/picture.png", "B": f"{folder}/notes.txt", "C": folder}
@@ -379,7 +379,7 @@ def setup(moved_to=None):
     for title, f in files.items():
         spawn(title, [sys.executable, ROOT + "/tools/drag_window.py", title, f],
               env={**os.environ, **({"MOVE_TO": moved_to} if moved_to else {})})
-    spawn("host", [BIN + "/ember-host", "--headless-bridge", "--fake-aim", "--fake-voice", "--no-agent", "--size", "1920x1200"], cwd=ROOT,
+    spawn("host", [BIN + "/underworld-host", "--headless-bridge", "--fake-aim", "--fake-voice", "--no-agent", "--size", "1920x1200"], cwd=ROOT,
           # The trash of this session is on the drive of its files, as GLib only trusts that of the home folder.
           env={**os.environ, "HOME": TMP})
     spawn("files", [sys.executable, "-c", FILE_MANAGER])
@@ -389,17 +389,17 @@ def setup(moved_to=None):
     wait("the dashboard", 20, lambda: any("dashboard monitor logical" in g for g in lines("host")))
     time.sleep(0.5)
     show = """(e => { for (const t of ['A', 'B', 'C']) { const w = global.get_window_actors().map(a => a.meta_window).find(w => w.get_title() === t);
-              e._showWindow(w, true, 0, t !== 'A'); } })(Main.extensionManager.lookup('ember@ember.local').stateObj)"""
+              e._showWindow(w, true, 0, t !== 'A'); } })(Main.extensionManager.lookup('underworld@underworld.local').stateObj)"""
     if PART == "gnome":
         shell(show)
     else:
-        call = ["gdbus", "call", "--session", "-d", "org.ember.Bridge", "-o", "/org/ember/Bridge", "-m"]
-        items = subprocess.run([*call, "org.ember.Bridge1.ListItems"], capture_output=True, text=True).stdout
+        call = ["gdbus", "call", "--session", "-d", "org.underworld.Bridge", "-o", "/org/underworld/Bridge", "-m"]
+        items = subprocess.run([*call, "org.underworld.Bridge1.ListItems"], capture_output=True, text=True).stdout
         items = json.loads(items[items.index("["):items.rindex("]") + 1].replace("\\'", "'").replace("\\\\", "\\"))
         ids = {i["title"]: i["id"] for i in items if i["title"] in files}
         for t in "ABC":
-            subprocess.run([*call, "org.ember.Bridge1.ActivateItem", ids[t]], stdout=subprocess.DEVNULL)
-            subprocess.run([*call, "org.ember.Bridge1.LockWindow", ids[t], "--", "-1"], stdout=subprocess.DEVNULL)
+            subprocess.run([*call, "org.underworld.Bridge1.ActivateItem", ids[t]], stdout=subprocess.DEVNULL)
+            subprocess.run([*call, "org.underworld.Bridge1.LockWindow", ids[t], "--", "-1"], stdout=subprocess.DEVNULL)
     if not wait("the windows in VR", 6, lambda: len(host_windows()) == 3):
         check("the windows are in VR", False, str(host_windows()))
         sys.exit(1)
@@ -488,7 +488,7 @@ def host_main():
     # As when the desk's mouse has been moved: the pointer is no longer VR's.
     time.sleep(0.3)
     if PART == "gnome":
-        shell("Main.extensionManager.lookup('ember@ember.local').stateObj._returnPointer()")
+        shell("Main.extensionManager.lookup('underworld@underworld.local').stateObj._returnPointer()")
     else:
         mouse = spawn("mouse", [BIN + "/examples/wl-probe"], stdin=subprocess.PIPE)
         time.sleep(0.3)
@@ -709,7 +709,7 @@ def host_main():
         time.sleep(0.3)
 
     def key(column, row):
-        """On Ember's keyboard: the middle of a key, in units from the left."""
+        """On Underworld's keyboard: the middle of a key, in units from the left."""
         aim(f"panel:3,{KEYBOARD_EDGE + column * KEY},{KEYBOARD_EDGE + (row + 0.5) * KEY}")
         time.sleep(0.1)
         press("down", "up")
@@ -732,7 +732,7 @@ def host_main():
     capture("8-rename-typed")
     check("nothing is renamed yet", os.path.exists(files["B"]))
     key(1.75 + 11 + 0.8, 2)  # Enter
-    check("Enter on Ember's keyboard confirms it", said(n, "Rename", "done") and os.path.exists(f"{folder}/Ridge at dusks.txt")
+    check("Enter on Underworld's keyboard confirms it", said(n, "Rename", "done") and os.path.exists(f"{folder}/Ridge at dusks.txt")
           and not os.path.exists(files["B"]), str(sorted(os.listdir(folder))[:4]))
     check("no window heard of any of it", typed() == before, str(typed()))
     key(1.75 + 1.5, 2)
@@ -893,9 +893,9 @@ def gizmo_main():
     time.sleep(0.6)
     capture("21-drawer")
     got = out(0, "at:-0.4,-0.1,-1")
-    check("a press takes an empty folder out", got and "ember.folder" in got, str(got))
+    check("a press takes an empty folder out", got and "underworld.folder" in got, str(got))
     got = out(1, "at:0.1,-0.1,-1")
-    check("and a text", got and "ember.text" in got, str(got))
+    check("and a text", got and "underworld.text" in got, str(got))
     capture("22-both")
 
     print("-- an empty folder")
@@ -916,7 +916,7 @@ def gizmo_main():
     pull("node:1", "B", 0.2, 0.5)
     got = wait("the drop in B", 4, lambda: since("B", b, "DROP"))
     path = got[0].split(" ", 3)[3] if got else ""
-    check("a window gets it as a file", path.startswith(os.environ["XDG_CACHE_HOME"] + "/ember/") and open(path).read() == "A red fox at dusk.", path)
+    check("a window gets it as a file", path.startswith(os.environ["XDG_CACHE_HOME"] + "/underworld/") and open(path).read() == "A red fox at dusk.", path)
     n = pull("node:1", "file:0")
     check("the folder in memory doesn't take what has no place", said(n, "doesn't take the wire"))
     n = pull("move:1", "B", 0.2, 0.5)

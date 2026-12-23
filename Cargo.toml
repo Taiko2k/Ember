@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["spikes/xr-overlay", "spikes/pw-dmabuf", "spikes/window-capture", "crates/ember-env", "crates/ember-proto", "crates/ember-host", "crates/ember-ui", "crates/ember-layout", "crates/ember-voice", "crates/ember-orb", "crates/ember-openvr-sys", "crates/ember-kde", "crates/ember-dnd", "crates/ember-scaffold"]
+members = ["spikes/xr-overlay", "spikes/pw-dmabuf", "spikes/window-capture", "crates/underworld-env", "crates/underworld-proto", "crates/underworld-host", "crates/underworld-ui", "crates/underworld-layout", "crates/underworld-voice", "crates/underworld-orb", "crates/underworld-openvr-sys", "crates/underworld-kde", "crates/underworld-dnd", "crates/underworld-scaffold"]
 exclude = ["spikes/wasm-reload"]
 
 [workspace.package]

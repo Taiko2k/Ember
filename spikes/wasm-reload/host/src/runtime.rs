@@ -13,8 +13,8 @@ const CALL_DEADLINE_MS: u64 = 250;
 pub fn make_engine() -> Result<Engine> {
     let mut cfg = Config::new();
     cfg.epoch_interruption(true);
-    // EMBER_WASM_OPT=none compiles faster, runs slower (measured in RESULT.md).
-    cfg.cranelift_opt_level(match std::env::var("EMBER_WASM_OPT").as_deref() {
+    // UNDERWORLD_WASM_OPT=none compiles faster, runs slower (measured in RESULT.md).
+    cfg.cranelift_opt_level(match std::env::var("UNDERWORLD_WASM_OPT").as_deref() {
         Ok("none") => OptLevel::None,
         _ => OptLevel::Speed,
     });
@@ -73,7 +73,7 @@ pub struct CallTimes {
 pub fn instantiate(engine: &Engine, c: &Compiled) -> Result<(Loaded, Duration)> {
     let t = Instant::now();
     let mut linker: Linker<Ctx> = Linker::new(engine);
-    linker.func_wrap("ember", "log", |mut caller: Caller<'_, Ctx>, level: u32, ptr: u32, len: u32| {
+    linker.func_wrap("underworld", "log", |mut caller: Caller<'_, Ctx>, level: u32, ptr: u32, len: u32| {
         let Some(mem) = caller.get_export("memory").and_then(|e| e.into_memory()) else { return };
         let data = mem.data(&caller);
         if let Some(b) = data.get(ptr as usize..ptr as usize + len as usize) {
@@ -91,7 +91,7 @@ pub fn instantiate(engine: &Engine, c: &Compiled) -> Result<(Loaded, Duration)> 
     // Interface check first, before anything else is called.
     let abi = instance
         .get_typed_func::<(), u32>(&mut store, "abi_version")
-        .map_err(|_| anyhow!("module does not export `abi_version`: not a Ember module"))?
+        .map_err(|_| anyhow!("module does not export `abi_version`: not an Underworld module"))?
         .call(&mut store, ())?;
     if abi != ABI_VERSION {
         bail!(

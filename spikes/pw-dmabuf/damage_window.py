@@ -57,6 +57,6 @@ def on_activate(app):
     GLib.timeout_add_seconds(20, app.quit)
 
 
-app = Gtk.Application(application_id="org.ember.PwDmabufDamage")
+app = Gtk.Application(application_id="org.underworld.PwDmabufDamage")
 app.connect("activate", on_activate)
 app.run([])

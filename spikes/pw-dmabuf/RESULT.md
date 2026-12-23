@@ -16,7 +16,7 @@ The run takes about 25 s: startup (first frame → `frame.png`), 6 s idle, 2 s w
 a live resize to 1920x1080 (→ `frame_resized.png`), then cleanup and a connector check.
 
 ## Code map (reference for the real capture module)
-- `src/mutter.rs`: D-Bus (zbus blocking). Calls CreateSession, RecordVirtual, Start and waits for PipeWireStreamAdded. Also has the Stop call, the `org.ember.Bridge1.OpenDashboard` fallback and a DisplayConfig connector check.
+- `src/mutter.rs`: D-Bus (zbus blocking). Calls CreateSession, RecordVirtual, Start and waits for PipeWireStreamAdded. Also has the Stop call, the `org.underworld.Bridge1.OpenDashboard` fallback and a DisplayConfig connector check.
 - `src/capture.rs`: the PipeWire consumer. Builds the pods (EnumFormat, Buffers, Meta), handles `param_changed`, `process` (keeps the newest buffer and requeues the rest), the per-fd import cache invalidated in `remove_buffer`, the damage, header and sync-timeline metas, and the stats.
 - `src/gpu.rs`: ash code. Queries modifiers, imports the dmabuf (multi-plane and disjoint aware), handles acquire/release via `QUEUE_FAMILY_FOREIGN_EXT`, does implicit sync (sync_file) and explicit sync (syncobj timeline), and the readback.
 - `src/main.rs`: the phase driver, measurements and PNG writing.
@@ -90,7 +90,7 @@ a live resize to 1920x1080 (→ `frame_resized.png`), then cleanup and a connect
 
 ## Permission findings
 - Calling `org.gnome.Mutter.ScreenCast.CreateSession`, `RecordVirtual` and `Start` from a plain unsandboxed user process **succeeds on GNOME 51.2**. There is no portal, no prompt and no unsafe-mode.
-  The `org.ember.Bridge1.OpenDashboard` fallback is implemented, but it was not exercised because it was not needed. Its bus name exists.
+  The `org.underworld.Bridge1.OpenDashboard` fallback is implemented, but it was not exercised because it was not needed. Its bus name exists.
 - Mutter ties the session to the D-Bus sender. If the process dies, the virtual monitor disappears (an extra safety net on top of `Stop`).
 - `Stream.Parameters` is **empty** for virtual streams (no position). The monitor shows up in `DisplayConfig.GetCurrentState` as connector `Meta-N` (here `Meta-0` at logical 4480,0, to the right of the real monitors).
 

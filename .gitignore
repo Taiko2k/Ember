@@ -16,6 +16,6 @@ captures/
 # Frames the pw-dmabuf spike writes when it runs
 /spikes/pw-dmabuf/*.png
 # Generated preview renders (orb-preview, env-preview): regenerate locally
-/crates/ember-orb/preview/
-/crates/ember-env/preview/
-/crates/ember-ui/preview/
+/crates/underworld-orb/preview/
+/crates/underworld-env/preview/
+/crates/underworld-ui/preview/

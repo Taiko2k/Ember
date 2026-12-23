@@ -1,8 +1,8 @@
-# Ember
+# Underworld
 
 (Instructions for coding agents.)
 
-Ember is an app-centric VR dashboard for GNOME on Monado.
+Underworld is an app-centric VR dashboard for GNOME on Monado.
 Design and features: see `CONCEPT/`.
 
 ## Independence rule
@@ -20,9 +20,9 @@ Monado is the primary runtime. SteamVR is also supported, through OpenVR overlay
 ## Privacy: nothing personal in the project folder
 The project folder is meant to be shared. Never write private information into it: no personal data, window titles, transcripts, conversation content, screenshots or eye captures, logs, tokens, and no absolute paths to the user's home directory or files (use paths relative to the repository, or `$HOME`/XDG variables in code and docs).
 Exception: showcase images the user chooses for the README (in `data/branding/`). Point out any personal details they show (usernames, hostnames, window text) before adding one.
-Anything user-specific belongs in the XDG user folders, under a `ember` subfolder:
-- user data (models, saved layouts, history, captures you need to keep): `$XDG_DATA_HOME/ember` (default `~/.local/share/ember`);
-- settings: `$XDG_CONFIG_HOME/ember` (default `~/.config/ember`);
-- logs and state: `$XDG_STATE_HOME/ember` (default `~/.local/state/ember`);
-- temporary files and throwaway captures: `$XDG_CACHE_HOME/ember` or `$XDG_RUNTIME_DIR`.
+Anything user-specific belongs in the XDG user folders, under an `underworld` subfolder:
+- user data (models, saved layouts, history, captures you need to keep): `$XDG_DATA_HOME/underworld` (default `~/.local/share/underworld`);
+- settings: `$XDG_CONFIG_HOME/underworld` (default `~/.config/underworld`);
+- logs and state: `$XDG_STATE_HOME/underworld` (default `~/.local/state/underworld`);
+- temporary files and throwaway captures: `$XDG_CACHE_HOME/underworld` or `$XDG_RUNTIME_DIR`.
 Code you write must follow the same rule: it reads and writes user files only in those locations, never in the repository.

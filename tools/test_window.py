@@ -68,6 +68,6 @@ def activate(app):
     GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, lambda: dialog.set_visible(not dialog.get_visible()) or True)
 
 
-app = Gtk.Application(application_id=f"org.ember.spike.{title}", flags=32)  # NON_UNIQUE
+app = Gtk.Application(application_id=f"org.underworld.spike.{title}", flags=32)  # NON_UNIQUE
 app.connect("activate", activate)
 app.run([])
