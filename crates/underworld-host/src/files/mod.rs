@@ -809,7 +809,8 @@ impl Files {
         self.next += 1;
         if self.objects.len() >= MAX_OBJECTS
             // Never one with something in it that is nowhere else, or a gizmo.
-            && let Some(o) = self.objects.iter_mut().find(|(id, o)| o.body.holder().is_none() && o.body.real() && o.precious().is_none() && !o.busy && !matches!(o.stuff, Stuff::Gizmo(_)) && source.as_ref().is_none_or(|s| s.0 != **id)).map(|(_, o)| o)
+            // One that plays goes last.
+            && let Some(o) = self.objects.iter_mut().filter(|(id, o)| o.body.holder().is_none() && o.body.real() && o.precious().is_none() && !o.busy && !matches!(o.stuff, Stuff::Gizmo(_)) && source.as_ref().is_none_or(|s| s.0 != **id)).map(|(_, o)| o).min_by_key(|o| o.show.as_ref().is_some_and(|s| s.wanted()))
         {
             o.body.vanish(now);
         }
