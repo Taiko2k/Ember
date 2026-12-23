@@ -1050,6 +1050,36 @@ impl Files {
     }
 }
 
+/// For the tests of what other features do with the page.
+#[cfg(test)]
+impl Browser {
+    pub(super) fn go_home(&mut self, home: PathBuf) {
+        self.home = Some(home);
+    }
+
+    pub(super) fn lists(&self, name: &str) -> bool {
+        self.rows.iter().any(|r| r.entry.name == name)
+    }
+
+    /// What the page calls a file.
+    pub(super) fn item(&self, name: &str) -> String {
+        format!("files:i:{}:{}", self.generation, self.rows.iter().position(|r| r.entry.name == name).unwrap())
+    }
+
+    pub(super) fn last_crumb(&self) -> String {
+        format!("files:c:{}:{}", self.visit, self.crumbs.len() - 1)
+    }
+
+    /// The tile or place that glows, and whether the file moves there.
+    pub(super) fn glows(&self) -> Option<(String, bool)> {
+        self.aimed.map(|(on, action)| (on.name(), action == Action::Move))
+    }
+
+    pub(super) fn previewed(&self) -> Option<PathBuf> {
+        self.large.as_ref().map(|l| l.file.clone())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

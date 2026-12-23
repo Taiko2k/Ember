@@ -193,3 +193,31 @@ pub(in crate::files) fn scene(look: impl FnOnce(&Files)) {
     assert!(r.show(1).wanted());
     look(&r.files);
 }
+
+#[test]
+fn a_dismissed_video_is_heard_and_leaves_no_program() {
+    let dir = crate::film::tests::Folder::new("dismissed");
+    let Some(film) = dir.make("a film.mkv", "-f lavfi -i testsrc2=s=320x240:r=30:d=20 -f lavfi -i sine=d=20 -preset ultrafast") else { return };
+    // Other programs that have this file open.
+    let film = film.canonicalize().unwrap();
+    let programs = || std::fs::read_dir("/proc").unwrap().flatten().filter(|p| {
+        let own = p.file_name().to_str().and_then(|n| n.parse().ok()) == Some(std::process::id());
+        !own && std::fs::read_dir(p.path().join("fd")).into_iter().flatten().flatten().any(|f| std::fs::read_link(f.path()).is_ok_and(|to| to == film))
+    }).count();
+    let mut r = Rig::new(&[film.to_str().unwrap()]);
+    r.open(1);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while programs() == 0 {
+        assert!(std::time::Instant::now() < end, "it never played");
+        r.frame(1, None);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    r.files.take_feel();
+    assert!(r.files.dismiss_with_back(1, 1));
+    assert!(matches!(r.files.take_feel()[..], [Feel::Dismiss { hand: Some(1), .. }]));
+    while programs() > 0 || !r.files.objects.is_empty() {
+        assert!(std::time::Instant::now() < end, "{} are left", programs());
+        r.frame(1, None);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}

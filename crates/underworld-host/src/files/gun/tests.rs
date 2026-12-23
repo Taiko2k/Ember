@@ -10,13 +10,13 @@ const CATS: Vec3 = Vec3::new(-0.8, 1.2, -1.4);
 const DOGS: Vec3 = Vec3::new(0.9, 1.2, -1.4);
 const GUN: Vec3 = Vec3::new(0.2, 1.2, -0.45);
 /// The hand that has the gun: the one that the rig moves.
-const H: usize = 1;
+pub(in crate::files) const H: usize = 1;
 
-struct Range {
+pub(in crate::files) struct Range {
     rig: Rig,
-    dir: PathBuf,
-    gun: u32,
-    source: u32,
+    pub(in crate::files) dir: PathBuf,
+    pub(in crate::files) gun: u32,
+    pub(in crate::files) source: u32,
     cats: u32,
     dogs: u32,
 }
@@ -42,7 +42,7 @@ impl std::ops::DerefMut for Range {
 
 impl Range {
     /// Three files to sort, the newest first: 1.png, 2.txt, 3.png.
-    fn new(name: &str) -> Self {
+    pub(in crate::files) fn new(name: &str) -> Self {
         let dir = place(name);
         for d in ["from/inner", "cats", "dogs"] {
             std::fs::create_dir_all(dir.join(d)).unwrap();
@@ -61,19 +61,19 @@ impl Range {
         Self { rig, dir, gun, source, cats, dogs }
     }
 
-    fn load(&mut self, node: Node) {
+    pub(in crate::files) fn load(&mut self, node: Node) {
         let (source, gun) = (self.source, self.gun);
         let to = self.at_node(gun, Node::Input(0));
         self.pull(source, node, to, false);
         self.loaded();
     }
 
-    fn loaded(&mut self) {
+    pub(in crate::files) fn loaded(&mut self) {
         let id = self.gun;
         self.until(|f| f.objects[&id].gun().unwrap().magazine.known);
     }
 
-    fn pick_up(&mut self) {
+    pub(in crate::files) fn pick_up(&mut self) {
         self.files.grip[H] = Some(self.gun);
         assert!(self.files.grip_down(H, Some(HAND)));
         self.files.grip_up(H);
@@ -103,11 +103,15 @@ impl Range {
         self.files.press_held(H);
     }
 
-    fn ready(&self) -> String {
+    pub(in crate::files) fn count(&self) -> usize {
+        self.files.objects[&self.gun].gun().unwrap().magazine.place().map_or(0, |p| p.1)
+    }
+
+    pub(in crate::files) fn ready(&self) -> String {
         self.files.objects[&self.gun].gun().unwrap().magazine.active().map_or("-".into(), |f| f.name.clone())
     }
 
-    fn says(&self) -> String {
+    pub(in crate::files) fn says(&self) -> String {
         self.files.objects[&self.gun].gun().unwrap().says.as_ref().map_or(String::new(), |s| s.0.clone())
     }
 

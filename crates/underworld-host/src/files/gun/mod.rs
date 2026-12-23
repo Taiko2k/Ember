@@ -318,7 +318,7 @@ impl Files {
     }
 
     /// The node that gave it its folder; an input without one.
-    fn gun_node(&self, id: u32) -> Node {
+    pub(super) fn gun_node(&self, id: u32) -> Node {
         match self.objects.get(&id).map(|o| &o.stuff) {
             Some(Stuff::Gizmo(g)) if self.gun_loaded(id) => if g.inputs[0].moves { Node::Move } else { Node::Copy },
             _ => Node::Input(0),

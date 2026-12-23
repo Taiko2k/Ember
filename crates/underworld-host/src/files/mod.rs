@@ -65,6 +65,8 @@ mod target;
 #[cfg_attr(not(test), expect(dead_code))]
 pub mod text;
 mod temp;
+#[cfg(test)]
+mod together;
 mod wire;
 
 use std::collections::{BTreeMap, HashMap};
@@ -3921,7 +3923,9 @@ mod tests {
         // It asks before it goes, and Cancel is preselected.
         assert!(r.files.dismiss_with_back(0, id));
         assert!(r.files.menu.as_ref().is_some_and(|m| m.1.second.is_some_and(|s| s.at == 0)) && r.body(id).real());
+        assert!(r.dismissals().is_empty(), "nothing is heard while it asks");
         r.files.close_menu();
+        assert!(r.dismissals().is_empty(), "nor if it stays");
 
         // The first is not wanted; the second comes out by itself, as a temporary file.
         let before = r.files.objects.len();
@@ -3932,7 +3936,19 @@ mod tests {
         assert!(out.files[0].ends_with("short.mp4") && r.files.temp.holds(&out.files[0]));
         r.files.sync(&mut Retained::default(), HEAD.unwrap(), r.now);
         assert!(r.files.objects[&id].stack.is_none());
-        assert!(r.files.dismiss_with_back(0, id) && !r.body(id).real(), "with nothing left it doesn't ask");
+        // At work again, and confirmed: it is heard once.
+        r.files.set_input(id, 0, Value::Files(vec![dir.join("long.mp4")]), None);
+        r.until(|f| board(f, id).ready);
+        let go = r.files.aim_button(r.files.objects.keys().position(|k| *k == id).unwrap(), 0).unwrap();
+        press(&mut r, go);
+        r.until(|f| of(f, id).bars.len() == 1);
+        r.dismissals();
+        assert!(r.files.dismiss_with_back(0, id) && r.dismissals().is_empty());
+        r.files.menu_key(0, id, Key::Right);
+        r.files.menu_key(0, id, Key::Select);
+        assert_eq!((r.vanishing(id), r.dismissals()), (true, vec![(Some(0), true)]));
+        r.run(&[], 60);
+        assert_eq!(r.dismissals(), []);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
