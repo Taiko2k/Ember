@@ -67,7 +67,7 @@ Point at a window with either controller's laser.
 | Tap and hold left `B` | Move the playspace |
 | Tap `B` on window | Right click |
 | Hold right `B` | Dictate to target |
-| Right `B` while dictating | Cancel the dictation |
+| Right `A` while dictating | Cancel the dictation |
 | Tap and hold right `B` | Dictate to agent |
 | `B` on object | Dismiss object |
 | Trigger, or `A` while holding object | Activate/Preview object |
