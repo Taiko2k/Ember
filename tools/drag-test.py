@@ -419,7 +419,7 @@ def take(title):
     if title == "A":
         capture("1-transient")
     press("up")
-    return said(n, "is there")
+    return said(n, "materialized")
 
 
 def dictate(phrase, meanwhile=lambda: None):
@@ -459,7 +459,7 @@ def host_main():
     got = wait("the drop in B", 3, lambda: since("B", b, "DROP"))
     check("an ordinary drop between two windows", got and files["A"] in got[0], str(got))
     time.sleep(0.4)
-    check("which leaves no object", not [g for g in lines("host")[n:] if "is there" in g])
+    check("which leaves no object", not [g for g in lines("host")[n:] if "materialized" in g])
 
     print("-- hold, push and put down")
     aim("at:0,0.1,-1")
@@ -627,7 +627,7 @@ def host_main():
 
     time.sleep(1.1)  # one more line of numbers
     log = lines("host")
-    first = next(i for i, g in enumerate(log) if "is there" in g)
+    first = next(i for i, g in enumerate(log) if "materialized" in g)
     count = lambda part: [int(g.split(" layers ")[1].split()[0]) for g in part if "] 1s: " in g]
     before, after = count(log[:first]), count(log[first:])
     check("objects are no layers of the runtime's", before and after and after[-1] <= before[-1], f"{before} {after}")
@@ -834,7 +834,8 @@ def host_main():
 
 
 # The gizmo drawer (panel 32) and its button on the rail (panel 7).
-DRAWER = lambda i: f"panel:32,{78 + 120 * i},59"
+GIZMOS = ["folder", "text", "crop", "gun", "mill", "needy"]
+DRAWER = lambda name: f"panel:32,78,{59 + 82 * GIZMOS.index(name)}"
 DRAWER_BUTTON = "panel:7,298,309"
 
 
@@ -861,16 +862,16 @@ def gizmo_main():
         press("up")
         return n
 
-    def out(i, where, number=None):
-        """Takes one out of the drawer and puts it there; the last object is that one."""
+    def out(name, where, number):
+        """Takes one out of the drawer, which is then that object, and puts it there."""
         n = len(lines("host"))
-        aim(DRAWER(i))
+        aim(DRAWER(name))
         time.sleep(0.15)
         press("down", "up")
         got = said(n, "is there")
         if not got:
             return None
-        put(i if number is None else number, where)
+        put(number, where)
         return got
 
     def put(number, where):
@@ -889,12 +890,12 @@ def gizmo_main():
     aim(DRAWER_BUTTON)
     time.sleep(0.15)
     press("down", "up")
-    aim(DRAWER(0))
+    aim(DRAWER("folder"))
     time.sleep(0.6)
     capture("21-drawer")
-    got = out(0, "at:-0.4,-0.1,-1")
+    got = out("folder", "at:-0.4,-0.1,-1", 0)
     check("a press takes an empty folder out", got and "underworld.folder" in got, str(got))
-    got = out(1, "at:0.1,-0.1,-1")
+    got = out("text", "at:0.1,-0.1,-1", 1)
     check("and a text", got and "underworld.text" in got, str(got))
     capture("22-both")
 
@@ -934,8 +935,8 @@ def gizmo_main():
     check("a move wire puts a file into a folder object", said(n, "1 files of object", "moved") and inside("New Folder 2") == ["New Text 2.txt", "New Text.txt"], str(inside("New Folder 2")))
 
     print("-- a gizmo with inputs")
-    n = len(lines("host"))
-    if not out(2, "at:-0.1,0.4,-1"):
+    got = out("mill", "at:-0.1,0.4,-1", 2)
+    if not got or "test.mill" not in got:
         print("SKIP  this host has no gizmo for tests")
         return private()
     take("A")
@@ -985,7 +986,7 @@ def gizmo_main():
     capture("32-menu")
     check("its menu shows a folder in the file manager", wait("the call", 4, lambda: "ShowFolders" in open(TMP + "/files.log").read()), open(TMP + "/files.log").read())
     press("ungrip")
-    out(3, "at:-0.6,0.4,-1", 5)
+    out("needy", "at:-0.6,0.4,-1", 5)
     capture("33-needs")
     private()
 
