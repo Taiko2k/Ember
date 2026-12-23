@@ -1385,6 +1385,12 @@ impl Files {
         if o.busy {
             return true;
         }
+        if o.menu_proxy {
+            // Only a menu: the file stays where it is, and nothing is put away.
+            self.close_menu();
+            self.feel.push(Feel::Click(hand));
+            return true;
+        }
         if o.precious().is_some() {
             self.open_menu(hand, id);
             if let Some((_, menu)) = &mut self.menu
@@ -1804,7 +1810,7 @@ impl Files {
             menu::TRASH => (Job::Trash, "Moving to trash"),
             menu::PUT_AWAY => {
                 o.body.vanish(now);
-                self.feel.push(Feel::Dismiss { hand: Some(hand), pulse: true });
+                self.feel.push(if o.menu_proxy { Feel::Click(hand) } else { Feel::Dismiss { hand: Some(hand), pulse: true } });
                 return log::info!("[files] object {id} put away");
             }
             _ => return,
