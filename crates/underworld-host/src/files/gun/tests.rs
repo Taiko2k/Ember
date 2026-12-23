@@ -376,6 +376,7 @@ fn its_pictures_are_there_and_go_with_it() {
     assert_eq!((face.name.as_str(), face.place.as_str(), face.moves, face.kind, face.handles), ("1.png", "1 / 3", Some(false), Some(Kind::Image), true));
     r.pick_up();
     assert!(!r.files.gun_faces()[&gun].handles);
+    assert!(r.files.faint_wires().is_empty(), "nothing lies across them");
     assert_eq!(r.files.gun_models()[0].mesh, 0);
     r.files.flat_guns = true;
     r.until(|f| f.objects[&gun].gun().unwrap().flat.as_ref().is_some_and(|f| f.len() == 6));

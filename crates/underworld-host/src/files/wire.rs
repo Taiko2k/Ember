@@ -179,6 +179,10 @@ impl Files {
                 Goal::Object(id) => self.objects.get(id).map(|o| o.body.pos),
                 Goal::Middle | Goal::Folder(_) => None,
             });
+            // Not across the screens of a gun in use.
+            if g.gun.is_some() && o.body.holder().is_some() {
+                continue;
+            }
             for i in g.shown() {
                 wire(Node::Input(i), g.inputs[i].from.and_then(|(id, _)| Some(self.objects.get(&id)?.body.pos)));
             }
