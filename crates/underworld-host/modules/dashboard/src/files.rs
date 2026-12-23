@@ -8,6 +8,7 @@
 use serde::Deserialize;
 use serde_json::json;
 use underworld_proto::{Button, Command, CommandId, CommandKind, Hand, ObjectKind, ObjectRef, Output, PanelDesc, PanelId, PanelUpdate, Placement, PointerKind, Pose, SoundCue};
+use underworld_proto::display::{Fill, Rgba};
 use underworld_proto::object::ObjectUpdate;
 use underworld_ui::{AlignItemsReexport as Align, Div, Fonts, Id, PanelSize, Theme, Ui, shorten};
 
@@ -574,6 +575,9 @@ struct Image {
     id: String,
     w: f32,
     h: f32,
+    /// It only keeps the place: the host lays a film of another shape over it.
+    #[serde(default)]
+    hidden: bool,
 }
 
 /// The host's `Preview` signal; an empty one takes the preview away.
@@ -587,6 +591,10 @@ struct File {
     icon: String,
     tint: String,
     image: Option<Image>,
+    /// A video: the host plays it in the picture's place. How far it is (0 to 1), and how long.
+    film: bool,
+    part: f32,
+    length: Option<String>,
 }
 
 /// The large preview: the picture of a file, or its icon, and what is known about it.
@@ -646,9 +654,15 @@ impl Preview {
             Some((image, w, h)) => {
                 // Images are fitted into the middle of a square.
                 let long = w.max(h);
-                let frame = ui.add(card, Div::new().size(w, h).no_shrink().clip().radius(ui.dim("radius.md")));
+                let frame = ui.add(card, Div::new().size(w, h).no_shrink().clip().radius(if f.film { 0.0 } else { ui.dim("radius.md") }));
                 let middle = ui.add(frame, Div::new().abs(Some((w - long) * 0.5), Some((h - long) * 0.5), None, None).size(long, long));
-                ui.icon(middle, &image.id, long, None);
+                ui.icon(middle, &image.id, long, image.hidden.then_some("#00000000"));
+                if f.film {
+                    // Always there, so that nothing moves when it starts.
+                    let color = |c: &str| Fill::Solid(Rgba::from_hex(c).unwrap());
+                    let line = ui.add(card, Div::new().size(w, 3.0).no_shrink().fill(color("#FFFFFF24")));
+                    ui.add(line, Div::new().size(w * f.part.clamp(0.0, 1.0), 3.0).fill(color(COPIES)));
+                }
             }
             None => {
                 let frame = ui.add(card, Div::new().size(w, LARGE_ICON + 60.0).no_shrink().center());
@@ -658,7 +672,7 @@ impl Preview {
         for line in crate::pages::two_lines(&f.name, (w / 11.5) as usize).iter().filter(|l| !l.is_empty()) {
             ui.label(card, line, "card_title");
         }
-        let about: Vec<&str> = [&f.label, &f.size, &f.date].into_iter().map(String::as_str).filter(|s| !s.is_empty()).collect();
+        let about: Vec<&str> = [&f.label, &f.size, f.length.as_deref().unwrap_or_default(), &f.date].into_iter().filter(|s| !s.is_empty()).collect();
         ui.label(card, &about.join("  ·  "), "help");
     }
 
@@ -818,5 +832,23 @@ mod tests {
         p.set_file("{}").unwrap();
         p.output(anchor, 0.0, &mut out);
         assert!(matches!(out.panels[..], [PanelUpdate::Remove { id: PREVIEW }]));
+    }
+
+    #[test]
+    fn a_film_in_the_preview_moves_nothing() {
+        use underworld_proto::display::Primitive;
+        let place = |more: &str| {
+            let mut p = Preview::default();
+            let mut out = Output::default();
+            p.set_file(&format!(r##"{{"name":"a.mp4","label":"MP4","icon":"file:video","tint":"#80D6B0","film":true,"image":{{"id":"cover:1","w":640,"h":360{more}}}"##)).unwrap();
+            p.output(Pose { pos: [-0.5, 0.2, 0.0], rot: [0.0, 0.0, 0.0, 1.0] }, 0.0, &mut out);
+            let [PanelUpdate::Set { desc, .. }] = &out.panels[..] else { panic!() };
+            // The host finds the place by the image, also when it can't be seen.
+            desc.display.prims.iter().find_map(|p| if let Primitive::Image(i) = p { (i.id == "cover:1").then_some(i.rect) } else { None }).unwrap()
+        };
+        let still = place("}");
+        assert_eq!(still.w, 560.0);
+        assert_eq!(place(r#"},"part":0.4,"length":"0:30""#), still);
+        assert_eq!(place(r#","hidden":true},"part":0.4,"length":"1:02:30""#), still);
     }
 }

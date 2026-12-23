@@ -12,6 +12,7 @@
 
 mod clock;
 mod cover;
+mod silent;
 
 use std::collections::VecDeque;
 use std::fs::File;
@@ -23,6 +24,7 @@ use std::time::Instant;
 
 pub use clock::{Clock, Scrub};
 pub use cover::cover;
+pub use silent::Silent;
 
 use crate::sound::player::ffmpeg::{self, CONTAINERS, INPUT, Running, TURN, WAIT};
 use crate::sound::player::source::{self, Trouble};
@@ -35,8 +37,10 @@ const ENOUGH: usize = 4;
 const LATE: f64 = 0.2;
 /// A frame may come this much too early, s: less than one of the headset's.
 const NEARLY: f64 = 0.008;
+/// A film starts over no more often than this, s: it may be a single frame.
+pub const ROUND: f64 = 1.0;
 /// Longest side, px: half a metre wide and as far away, more can't be seen.
-const LARGEST: u32 = 1280;
+pub const LARGEST: u32 = 1280;
 /// A file that claims more than this is damaged.
 const SIDE: u32 = 16_384;
 /// More frames per second aren't worth it.
@@ -127,12 +131,12 @@ pub struct Film {
 }
 
 impl Film {
-    /// From its start.
-    pub fn open(path: &Path, stores: Stores) -> Self {
+    /// From its start. `largest`: of its longer side, px.
+    pub fn open(path: &Path, stores: Stores, largest: u32) -> Self {
         let shared = Arc::<Shared>::default();
         let (s, path) = (shared.clone(), path.to_path_buf());
         let spawned = std::thread::Builder::new().name("film".into()).spawn(move || {
-            if let Err(e) = run(&s, path, &stores) {
+            if let Err(e) = run(&s, path, &stores, largest) {
                 let mut state = s.lock();
                 (state.trouble, state.ended) = (Some(e), true);
             }
@@ -232,9 +236,10 @@ impl Drop for Film {
     }
 }
 
-fn run(shared: &Shared, path: PathBuf, stores: &Stores) -> Result<(), Trouble> {
+fn run(shared: &Shared, path: PathBuf, stores: &Stores, largest: u32) -> Result<(), Trouble> {
     let file = source::open(&path)?;
-    let facts = look(&file, &|| shared.lock().closed)?;
+    let mut facts = look(&file, &|| shared.lock().closed)?;
+    facts.size = facts.size.map(|s| fit(s, largest));
     let size = facts.size;
     let bytes = size.map(|(w, h)| w as usize * h as usize * 4);
     shared.lock().facts = Some(facts.clone());
@@ -397,7 +402,14 @@ fn read(said: &str) -> Option<Result<Facts, Trouble>> {
     Some(Ok(Facts { size: Some(shape(w, h, aspect, turned)), rate, seconds, sound, colors_unknown }))
 }
 
-/// The size to show it with: upright, with square pixels, not larger than needed.
+/// Not larger than needed.
+fn fit((w, h): (u32, u32), largest: u32) -> (u32, u32) {
+    let scale = (f64::from(largest) / f64::from(w.max(h))).min(1.0);
+    let even = |v: u32| ((f64::from(v) * scale / 2.0).round() as u32 * 2).clamp(2, largest);
+    (even(w), even(h))
+}
+
+/// Upright, with square pixels.
 fn shape(w: u32, h: u32, aspect: f64, turned: bool) -> (u32, u32) {
     let (mut w, mut h) = (f64::from(w), f64::from(h));
     // Wider pixels: a wider picture, and not a lower one.
@@ -405,9 +417,8 @@ fn shape(w: u32, h: u32, aspect: f64, turned: bool) -> (u32, u32) {
     if turned {
         (w, h) = (h, w);
     }
-    let scale = (f64::from(LARGEST) / w.max(h)).min(1.0);
-    let even = |v: f64| ((v * scale / 2.0).round() as u32 * 2).clamp(2, LARGEST);
-    (even(w), even(h))
+    // A made-up aspect can't make it endless.
+    (w.clamp(1.0, 1e6).round() as u32, h.clamp(1.0, 1e6).round() as u32)
 }
 
 /// The even rate that a film is shown with. `least`: that all its times fit into; `mean`: as it is.

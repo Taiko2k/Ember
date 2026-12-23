@@ -113,7 +113,7 @@ pub fn place(width: f32, button: Button, part: f32) -> Vec2 {
 }
 
 /// 0:07, 1:02:03.
-fn time(seconds: f64) -> String {
+pub fn time(seconds: f64) -> String {
     let s = seconds.max(0.0) as u64;
     match s / 3600 {
         0 => format!("{}:{:02}", s / 60, s % 60),

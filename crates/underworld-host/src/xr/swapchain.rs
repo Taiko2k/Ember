@@ -53,7 +53,7 @@ impl Chain {
                 let usage = if depth {
                     xr::SwapchainUsageFlags::DEPTH_STENCIL_ATTACHMENT
                 } else if sampled {
-                    xr::SwapchainUsageFlags::COLOR_ATTACHMENT | xr::SwapchainUsageFlags::SAMPLED | xr::SwapchainUsageFlags::TRANSFER_SRC
+                    xr::SwapchainUsageFlags::COLOR_ATTACHMENT | xr::SwapchainUsageFlags::SAMPLED | xr::SwapchainUsageFlags::TRANSFER_SRC | xr::SwapchainUsageFlags::TRANSFER_DST
                 } else {
                     xr::SwapchainUsageFlags::COLOR_ATTACHMENT | xr::SwapchainUsageFlags::TRANSFER_SRC
                 };

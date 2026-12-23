@@ -80,12 +80,68 @@ fn a_film_starts_by_itself_and_stays_with_its_sound() {
     assert!((r.s.at() - 0.78 * 4.0).abs() < 0.1, "{}", r.s.at());
     r.until("goes on there", |s| s.at() > 3.2);
     assert!(r.worst(0.3) < 0.05);
-    r.until("ends", |s| s.over);
-    let strip = r.s.strip(60.0, None);
-    assert!(!strip.plays && strip.over && Some(strip.at) == strip.length);
-    r.s.toggle(&crate::film::in_memory());
+    // At its end it starts over by itself.
     r.until("again", |s| (0.1..1.0).contains(&s.at()));
-    assert!(r.s.wanted() && !r.s.over);
+    assert!(r.s.wanted() && r.s.strip(60.0, None).at < 1.0);
+    assert!(r.worst(0.3) < 0.05);
+}
+
+#[test]
+fn round_after_round_it_stays_with_its_sound_and_always_shows_a_frame() {
+    let d = Folder::new("rounds");
+    let Some(p) = d.make("a.mkv", "-f lavfi -i testsrc2=s=320x180:r=30:d=1.2 -f lavfi -i sine=440:d=1.2 -c:v mpeg4 -c:a flac") else { return };
+    let mut r = Rig::new(&p, Kind::Video);
+    r.until("starts", |s| s.at() > 0.1);
+    for round in 0..5 {
+        let w = r.worst(0.5);
+        assert!(w < 0.05, "{round}: {w}");
+        let (mut gap, mut last) = (Instant::now(), 0.0);
+        r.until("starts over", |s| {
+            assert!(s.shown().is_some(), "never empty");
+            let back = s.at() < last && s.at() > 0.0;
+            if s.at() < last && s.at() == 0.0 {
+                return false;
+            }
+            if s.at() > last && !back {
+                gap = Instant::now();
+            }
+            last = s.at();
+            back
+        });
+        println!("round {round}: {:?} without a new frame", gap.elapsed());
+        assert!(gap.elapsed() < Duration::from_millis(900));
+    }
+}
+
+#[test]
+fn a_single_frame_starts_no_crowd_of_programs() {
+    let d = Folder::new("single");
+    let Some(p) = d.make("a.mkv", "-f lavfi -i testsrc2=s=320x180:r=30:d=0.03 -c:v ffv1") else { return };
+    let mut r = Rig::new(&p, Kind::Video);
+    r.until("is there", |s| s.shown().is_some());
+    let (t, mut starts, mut last) = (Instant::now(), 0, r.s.begun);
+    while t.elapsed() < Duration::from_millis(2500) {
+        r.frame();
+        starts += u32::from(r.s.begun != last);
+        last = r.s.begun;
+        assert!(r.s.shown().is_some());
+    }
+    assert!((1..=4).contains(&starts), "{starts}");
+}
+
+#[test]
+fn paused_at_the_end_it_stays_there() {
+    let d = Folder::new("paused-end");
+    let Some(p) = d.make("a.mkv", "-f lavfi -i testsrc2=s=320x180:r=30:d=2 -c:v mpeg4") else { return };
+    let mut r = Rig::new(&p, Kind::Video);
+    r.until("starts", |s| s.at() > 0.1);
+    r.s.pause();
+    r.s.drag(1.0);
+    r.s.drop_bar();
+    r.run(1.3);
+    assert!(!r.s.wanted() && r.s.at() == 2.0);
+    r.s.toggle(&crate::film::in_memory());
+    r.until("goes on from the start", |s| (0.05..1.0).contains(&s.at()));
 }
 
 #[test]
@@ -94,12 +150,13 @@ fn sound_and_picture_need_not_be_as_long() {
     let Some(p) = d.make("short.mkv", &format!("{PICTURE} -f lavfi -i sine=440:d=1 -c:v mpeg4 -c:a flac")) else { return };
     let mut r = Rig::new(&p, Kind::Video);
     r.until("the picture goes on alone", |s| s.at() > 2.0);
-    r.until("and ends", |s| s.over);
-    assert!(r.s.at() > 3.8, "{}", r.s.at());
+    r.until("up to its end", |s| s.at() > 3.8);
+    r.until("and both start over", |s| (0.05..1.0).contains(&s.at()));
+    assert_eq!(r.s.phase, Phase::Playing);
     let p = d.make("long.mkv", "-f lavfi -i testsrc2=s=320x180:r=30:d=1 -f lavfi -i sine=440:d=2 -c:v mpeg4 -c:a flac").unwrap();
     let mut r = Rig::new(&p, Kind::Video);
-    r.until("the sound goes on alone", |s| s.over);
-    assert!(r.s.at() > 1.8, "{}", r.s.at());
+    r.until("the sound goes on alone", |s| s.at() > 1.8);
+    r.until("and both start over", |s| (0.05..1.0).contains(&s.at()));
 }
 
 #[test]

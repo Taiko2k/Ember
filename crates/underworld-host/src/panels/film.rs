@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use anyhow::Result;
 use ash::vk;
 use glam::{Quat, Vec2, Vec3};
-use underworld_proto::PanelId;
+use underworld_proto::{ModuleId, PanelId};
 
 use crate::film::Shown;
 use crate::gfx::device::VkContext;
@@ -19,14 +19,21 @@ use crate::xr::swapchain::{Chain, Factory};
 /// As ffmpeg writes it, whatever the swapchains have.
 const FORMAT: vk::Format = vk::Format::R8G8B8A8_SRGB;
 
+type Key = (ModuleId, PanelId);
+
+/// Panels with a film on them are families of their own, with an even number that no file object has.
+pub const FAMILY: u64 = u64::MAX - 1;
+
 /// A picture and where it is.
 pub struct Screen {
     /// The sheet it lies on.
-    pub on: PanelId,
+    pub on: Key,
     pub shown: Shown,
     pub pos: Vec3,
     pub rot: Quat,
     pub size_m: Vec2,
+    /// Of the curve it lies on; 0 is flat.
+    pub radius: f32,
     pub opacity: f32,
 }
 
@@ -39,14 +46,15 @@ struct Canvas {
 
 #[derive(Default)]
 pub struct Films {
-    canvases: BTreeMap<PanelId, Canvas>,
-    /// Frames copied so far.
-    pub copied: u64,
+    canvases: BTreeMap<Key, Canvas>,
+    /// No image could be made for one: that is said once.
+    refused: bool,
 }
 
 impl Films {
-    /// Follows the open films. `force`: copy all again.
-    pub fn sync(&mut self, f: &Factory, vkc: &VkContext, screens: Vec<Screen>, force: bool) -> Result<()> {
+    /// Follows the open films. `force`: copy all again. `local`: those of file objects are drawn
+    /// into another layer.
+    pub fn sync(&mut self, f: &Factory, local: bool, vkc: &VkContext, screens: Vec<Screen>, force: bool) -> Result<()> {
         let mut old = std::mem::take(&mut self.canvases);
         for screen in screens {
             let extent = vk::Extent2D { width: screen.shown.size.0, height: screen.shown.size.1 };
@@ -61,7 +69,16 @@ impl Films {
                     if let Some(c) = other {
                         c.chain.destroy(&vkc.device);
                     }
-                    Canvas { chain: Chain::new(f, vkc, FORMAT, extent, 1, true)?, screen, drawn: None }
+                    let f = if local && screen.on.0 == crate::files::MODULE { &Factory::Local } else { f };
+                    match Chain::new(f, vkc, FORMAT, extent, 1, true) {
+                        Ok(chain) => Canvas { chain, screen, drawn: None },
+                        Err(e) => {
+                            if !std::mem::replace(&mut self.refused, true) {
+                                log::warn!("[film] no image for it: {e:#}");
+                            }
+                            continue;
+                        }
+                    }
                 }
             };
             if force || canvas.drawn != Some(canvas.screen.shown.serial) {
@@ -108,7 +125,6 @@ impl Films {
                 d.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().image_memory_barriers(&after));
             }
             c.drawn = Some(shown.serial);
-            self.copied += 1;
         }
     }
 
@@ -119,15 +135,15 @@ impl Films {
         Ok(())
     }
 
-    pub fn on(&self, sheet: PanelId) -> Option<(&Chain, &Screen)> {
+    pub fn on(&self, sheet: Key) -> Option<(&Chain, &Screen)> {
         self.canvases.get(&sheet).map(|c| (&c.chain, &c.screen))
     }
 
     /// As a layer of its own, which can't be see-through: while its object is, it is left out.
-    pub fn layer(&self, sheet: PanelId, family: u64) -> Option<Layer<'_>> {
+    pub fn layer(&self, sheet: Key, family: u64, popup: bool) -> Option<Layer<'_>> {
         let (chain, s) = self.on(sheet).filter(|c| c.1.opacity >= 1.0)?;
         let used = (chain.extent.width, chain.extent.height);
-        Some(Layer::Panel { chain, used, pos: s.pos, rot: s.rot, size: s.size_m.into(), radius: 0.0, family, popup: false })
+        Some(Layer::Panel { chain, used, pos: s.pos, rot: s.rot, size: s.size_m.into(), radius: s.radius, family, popup })
     }
 
     pub fn destroy(&mut self, d: &ash::Device) {

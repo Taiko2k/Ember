@@ -23,6 +23,7 @@ use underworld_proto::PanelId;
 use glam::Vec3;
 use serde_json::{Value as Json, json};
 
+use crate::film::{Shown, Silent, Stores};
 use super::drag::{Carry, NodeDrag};
 use super::folder::Picture;
 use super::gizmo::Goal;
@@ -35,6 +36,8 @@ use crate::gfx::icons::Icons;
 
 /// The page, a panel of the dashboard.
 pub const PANEL: PanelId = PanelId(22);
+/// The large preview.
+pub const PREVIEW: PanelId = PanelId(33);
 pub const SIGNAL: &str = "Files";
 pub const PREVIEW_SIGNAL: &str = "Preview";
 /// Stands for the page where an object's number is asked for: no object has it.
@@ -272,7 +275,21 @@ struct Large {
     small: Option<Shot>,
     full: Option<Shot>,
     asked: bool,
+    film: Option<Playing>,
 }
+
+/// What the page is told about a film in the preview. Its picture is laid over the still one.
+#[derive(Clone, Debug, PartialEq)]
+struct Playing {
+    size: (u32, u32),
+    seconds: Option<f64>,
+    /// How far it is, in steps that can be seen.
+    part: f64,
+}
+
+/// Steps of the line that shows how far a film is, and how often it moves, s.
+const LINE: f64 = 280.0;
+const LINE_S: f64 = 0.25;
 
 /// Where the user was, and the first file that was in view.
 type Stop = (PathBuf, usize);
@@ -320,6 +337,7 @@ pub(super) struct Browser {
     /// Nobody has wanted a preview since then.
     unwanted: f64,
     large: Option<Large>,
+    film: Silent,
     /// The page, and the preview, are to be told.
     news: [bool; 2],
     old: Vec<(f64, String)>,
@@ -362,6 +380,7 @@ impl Browser {
             wanted: [None, None],
             unwanted: 0.0,
             large: None,
+            film: Silent::default(),
             news: [true, true],
             old: Vec::new(),
         }
@@ -489,7 +508,7 @@ impl Browser {
     }
 
     /// Once per frame.
-    fn frame(&mut self, icons: &Icons, now: f64) {
+    fn frame(&mut self, icons: &Icons, stores: &Stores, now: f64) {
         for news in self.rx.try_iter().collect::<Vec<_>>() {
             match news {
                 News::Folder { visit, rows, watcher } if visit == self.visit && self.open => {
@@ -535,7 +554,7 @@ impl Browser {
                 (*shown, self.revealed, self.news[0]) = (true, now, true);
             }
         }
-        self.frame_large(icons, now);
+        self.frame_large(icons, stores, now);
         self.old.retain(|(t, id)| {
             let keep = now - t < LINGER_S;
             if !keep {
@@ -545,12 +564,13 @@ impl Browser {
         });
     }
 
-    fn frame_large(&mut self, icons: &Icons, now: f64) {
+    fn frame_large(&mut self, icons: &Icons, stores: &Stores, now: f64) {
         let on = |s: &Option<Spot>| if let Some(Spot { on: On::Item(i), .. }) = s { self.rows.get(*i).filter(|r| r.entry.kind != Kind::Folder).map(|r| r.entry.path.clone()) } else { None };
         // What is dragged stays, whatever it is dragged over.
         let hovered = self.dragged.clone().or_else(|| self.spots.iter().find_map(on));
         self.wanted[PreviewOwner::Browser as usize] = hovered;
         let want = self.wanted.iter().flatten().next().cloned();
+        self.film.step(want.as_deref().filter(|f| preview::at_first(&[f.to_path_buf()], None).kind == Kind::Video), now, stores);
         match want {
             Some(file) => {
                 self.unwanted = now;
@@ -573,6 +593,17 @@ impl Browser {
             l.asked = true;
             self.large_loader.ask(PAGE, &l.file, What::Full);
         }
+        if let Some(l) = &mut self.large {
+            let playing = self.film.shown().map(|s| {
+                let seconds = self.film.length();
+                let step = seconds.map_or(1.0, |s| LINE_S / s).max(1.0 / LINE);
+                Playing { size: s.size, seconds, part: (self.film.part() / step).floor() * step }
+            });
+            if l.film != playing {
+                l.film = playing;
+                self.news[1] = true;
+            }
+        }
     }
 
     fn begin_large(&mut self, file: PathBuf, now: f64) {
@@ -591,7 +622,7 @@ impl Browser {
         if about.kind.has_picture() {
             self.large_loader.ask(PAGE, &file, What::Small);
         }
-        self.large = Some(Large { file, since: now, about, date: day, small: None, full: None, asked: false });
+        self.large = Some(Large { file, since: now, about, date: day, small: None, full: None, asked: false, film: None });
         self.news[1] = true;
     }
 
@@ -635,14 +666,33 @@ impl Browser {
         })
     }
 
+    /// The still picture of the file in the preview.
+    fn still(&self) -> Option<Shot> {
+        let l = self.large.as_ref()?;
+        let own = || self.rows.iter().find(|r| r.entry.path == l.file).and_then(|r| if let Picture::Ready { id, size, .. } = &r.picture { Some((id.clone(), *size)) } else { None });
+        l.full.clone().or_else(|| l.small.clone()).or_else(own)
+    }
+
+    /// What marks the place of the picture on the panel. A film without a still one takes the
+    /// file's icon for it.
+    fn mark(&self) -> Option<Shot> {
+        let l = self.large.as_ref()?;
+        self.still().or_else(|| Some((l.about.kind.icon().into(), l.film.as_ref()?.size)))
+    }
+
     fn large_json(&self) -> Json {
         let Some(l) = &self.large else { return json!({}) };
-        let own = || self.rows.iter().find(|r| r.entry.path == l.file).and_then(|r| if let Picture::Ready { id, size, .. } = &r.picture { Some((id.clone(), *size)) } else { None });
-        let image = l.full.clone().or_else(|| l.small.clone()).or_else(own);
+        // Nothing may look out from behind the film.
+        let hidden = l.film.as_ref().is_some_and(|f| self.still().is_none_or(|(_, s)| {
+            let shape = |s: (u32, u32)| s.0 as f32 / s.1.max(1) as f32;
+            (shape(s) / shape(f.size) - 1.0).abs() > 0.02
+        }));
         json!({
             "name": l.about.name, "label": l.about.label, "size": l.about.size, "date": l.date,
             "icon": l.about.kind.icon(), "tint": hex(l.about.kind),
-            "image": image.map(|(id, (w, h))| json!({ "id": id, "w": w, "h": h })),
+            "image": self.mark().map(|(id, (w, h))| json!({ "id": id, "w": w, "h": h, "hidden": hidden })),
+            "film": l.about.kind == Kind::Video, "part": l.film.as_ref().map_or(0.0, |f| f.part),
+            "length": l.film.as_ref().and_then(|f| f.seconds).map(super::look::player::time),
         })
     }
 
@@ -717,7 +767,7 @@ impl Files {
         let dragged = self.node.as_ref().filter(|n| n.object == PAGE).and_then(|n| self.objects.get(&n.out?));
         self.browser.dragged = dragged.filter(|o| o.about.kind != Kind::Folder).and_then(|o| o.files.first().cloned());
         let (now, b) = (self.now, &mut self.browser);
-        b.frame(&self.icons, now);
+        b.frame(&self.icons, &self.stage.stores, now);
     }
 
     /// What the dashboard's module is to be told, if that has changed.
@@ -812,6 +862,18 @@ impl Files {
     #[allow(dead_code, reason = "the sort gun comes with its own branch")]
     pub fn show_preview(&mut self, owner: PreviewOwner, file: Option<PathBuf>) {
         self.browser.wanted[owner as usize] = file;
+    }
+
+    /// The film in the large preview, and the image on that panel that it covers.
+    pub fn preview_film(&self) -> Option<(String, Shown)> {
+        let b = &self.browser;
+        b.large.as_ref()?.film.as_ref()?;
+        Some((b.mark()?.0, b.film.shown()?))
+    }
+
+    /// The preview is out of sight.
+    pub(super) fn stop_preview_film(&mut self) {
+        self.browser.film.stop();
     }
 
     // ---- dragging
@@ -1306,5 +1368,46 @@ mod tests {
         r.files.show_preview(PreviewOwner::Gun, None);
         r.frame();
         assert_eq!(name(&r), "new.txt");
+    }
+
+    #[test]
+    fn a_video_plays_in_the_preview_for_both_owners() {
+        let mut r = Rig::new("preview-film");
+        let made = crate::film::tests::Folder::new("preview-film");
+        let Some(p) = made.make("a.mp4", "-f lavfi -i testsrc2=s=960x540:r=25:d=2 -c:v mpeg4") else { return };
+        let bad = r.home("bad.mp4");
+        std::fs::write(&bad, [7; 4000]).unwrap();
+        for owner in [PreviewOwner::Gun, PreviewOwner::Browser] {
+            let show = |r: &mut Rig, p: Option<PathBuf>| match owner {
+                PreviewOwner::Gun => r.files.show_preview(PreviewOwner::Gun, p),
+                PreviewOwner::Browser => r.files.browser.dragged = p,
+            };
+            // `frame_page` works out anew what is dragged.
+            let frame = |r: &mut Rig, p: &Path| {
+                r.now += 1.0 / 90.0;
+                show(r, Some(p.into()));
+                let (now, icons, stores) = (r.now, r.files.icons.clone(), r.files.stage.stores.clone());
+                r.files.browser.frame_large(&icons, &stores, now);
+                std::thread::sleep(Duration::from_millis(2));
+            };
+            frame(&mut r, &p);
+            let j = r.files.browser.large_json();
+            assert!(j["film"] == true && j["image"].is_null() && j["length"].is_null(), "{j}");
+            let started = r.now;
+            for _ in 0..4000 {
+                frame(&mut r, &p);
+                if r.files.preview_film().is_some() && r.files.browser.large_json()["part"].as_f64() > Some(0.2) {
+                    break;
+                }
+            }
+            assert!(r.now - started > 0.4);
+            let j = r.files.browser.large_json();
+            assert_eq!((j["length"].as_str(), j["image"]["id"].as_str(), j["image"]["hidden"].as_bool()), (Some("0:02"), Some("file:video"), Some(true)));
+            assert_eq!(r.files.preview_film().unwrap().1.size, (640, 360));
+            (0..600).for_each(|_| frame(&mut r, &bad));
+            assert!(r.files.preview_film().is_none());
+            assert!(r.files.browser.large_json()["image"].is_null(), "the icon, and not a word");
+            show(&mut r, None);
+        }
     }
 }

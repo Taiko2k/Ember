@@ -41,7 +41,7 @@ fn wait(what: &str, mut until: impl FnMut() -> bool) {
 }
 
 fn open(path: &Path) -> Film {
-    let f = Film::open(path, in_memory());
+    let f = Film::open(path, in_memory(), LARGEST);
     wait("opens", || f.gathered());
     f
 }
@@ -153,7 +153,7 @@ fn odd_files_say_what_is_wrong() {
     let d = Folder::new("odd");
     let Some(p) = d.make("a.mp4", "-f lavfi -i testsrc2=s=320x180:r=30:d=2 -c:v mpeg4") else { return };
     let trouble = |p: &Path| {
-        let f = Film::open(p, in_memory());
+        let f = Film::open(p, in_memory(), LARGEST);
         wait("says something", || f.gathered());
         f.trouble()
     };

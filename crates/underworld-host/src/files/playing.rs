@@ -22,7 +22,7 @@ const LIFT: f32 = 0.002;
 
 pub struct Stage {
     /// Makes the memory for the frames of films.
-    stores: Stores,
+    pub(super) stores: Stores,
     sound: fn() -> Player,
     /// A hand drags the bar of this object.
     bar: Option<(usize, u32)>,
@@ -97,7 +97,7 @@ impl Stage {
         });
         if let Some(shown) = show.shown() {
             let (at, size_m) = card.film();
-            self.screens.push(Screen { on: PanelId(id * PANELS + 1), shown, pos: o.body.place(at, eye), rot, size_m, opacity: alpha });
+            self.screens.push(Screen { on: (super::MODULE, PanelId(id * PANELS + 1)), shown, pos: o.body.place(at, eye), rot, size_m, radius: 0.0, opacity: alpha });
         }
         o.strip = Some(new);
     }
@@ -159,6 +159,7 @@ impl Files {
     /// The dashboard is out of sight, and with it their controls.
     pub fn pause_all(&mut self) {
         self.objects.values_mut().filter_map(|o| o.show.as_mut()).for_each(|s| s.pause());
+        self.stop_preview_film();
     }
 
     pub(super) fn press_player(&mut self, hand: usize, id: u32, button: Button) {

@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use ash::vk;
-use glam::{Mat4, Quat, Vec3, Vec4};
+use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 use underworld_proto::display::{DISPLAY_LIST_VERSION, DisplayList, Primitive};
 use underworld_proto::{ModuleId, PanelId, Placement};
 use underworld_ui::render::Renderer;
@@ -528,8 +528,12 @@ impl ModulePanels {
             if key.0 == crate::files::MODULE {
                 if !self.files_in_scene {
                     out.push(s.layer(crate::files::family(key.1), false));
-                    out.extend(self.films.layer(key.1, crate::files::family(key.1)));
+                    out.extend(self.films.layer(*key, crate::files::family(key.1), false));
                 }
+                continue;
+            }
+            if let Some(film) = self.films.layer(*key, super::film::FAMILY, true) {
+                out.extend([s.layer(super::film::FAMILY, false), film]);
                 continue;
             }
             out.push(s.layer(family, family != 0));
@@ -561,7 +565,7 @@ impl ModulePanels {
                     uv: [used.0 as f32 / s.chain.extent.width as f32, used.1 as f32 / s.chain.extent.height as f32],
                     opacity: 1.0,
                 };
-                let film = self.films.on(key.1).and_then(|(chain, f)| {
+                let film = self.films.on(*key).and_then(|(chain, f)| {
                     let i = chain.acquired.or(chain.last)?;
                     let model = Mat4::from_scale_rotation_translation(Vec3::new(f.size_m.x / 2.0, f.size_m.y / 2.0, 1.0), f.rot, f.pos);
                     Some((near, ObjectDraw { image: chain.images[i], view: chain.views[i], model, uv: [1.0, 1.0], opacity: f.opacity }))
@@ -636,6 +640,20 @@ impl ModulePanels {
         let s = self.map.get(k).filter(|s| s.size_m.0 > 0.0 && s.logical[0] > 0.0)?;
         let l = surface::point((x / s.logical[0] - 0.5) * s.size_m.0, (0.5 - y / s.logical[1]) * s.size_m.1, s.curve_radius);
         Some(s.pos + s.rot * l)
+    }
+
+    /// A film in place of the image with this id on a panel.
+    pub fn film_over(&self, on: Key, display: &DisplayList, id: &str, shown: crate::film::Shown) -> Option<super::film::Screen> {
+        let r = display.prims.iter().find_map(|p| if let Primitive::Image(i) = p { (i.id == id).then_some(i.rect) } else { None })?;
+        let s = self.map.get(&on).filter(|s| s.logical[0] > 0.0)?;
+        let (x, y) = (r.x + r.w * 0.5, r.y + r.h * 0.5);
+        let side = (self.px_to_world(&on, x + 1.0, y)? - self.px_to_world(&on, x - 1.0, y)?).normalize_or(s.rot * Vec3::X);
+        let up = s.rot * Vec3::Y;
+        // Images are fitted into their squares, and so is this.
+        let (w, h) = (shown.size.0 as f32, shown.size.1 as f32);
+        let size_m = Vec2::new(w, h) * (r.w / w.max(h)) * (s.size_m.0 / s.logical[0]);
+        let rot = Quat::from_mat3(&glam::Mat3::from_cols(side, up, side.cross(up)));
+        Some(super::film::Screen { on, shown, pos: self.px_to_world(&on, x, y)?, rot, size_m, radius: s.curve_radius, opacity: 1.0 })
     }
 
     /// Centre of the first visible interactive panel (`--fake-aim` without a stream).

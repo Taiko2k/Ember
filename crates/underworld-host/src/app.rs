@@ -2759,7 +2759,12 @@ fn run_inner(
         mpanels.set_views(eye_extent, views.map(|v| v.fov));
         mpanels.dashboard_curve = dashboard_module.map(|id| (id, curve_radius));
         mpanels.sync(&fact(&rt), &vkc, &retained, &frames, &mut ui, over_game, capture_now, render && visible, now_i)?;
-        mpanels.films.sync(&if projection_layers { Factory::Local } else { fact(&rt) }, &vkc, files.take_screens(), capture_now)?;
+        let mut screens = files.take_screens();
+        if let (Some(module), Some((mark, shown))) = (dashboard_module, files.preview_film()) {
+            let on = (module, crate::files::browser::PREVIEW);
+            screens.extend(retained.panels.get(&on).and_then(|p| mpanels.film_over(on, &p.desc.display, &mark, shown)));
+        }
+        mpanels.films.sync(&fact(&rt), projection_layers, &vkc, screens, capture_now)?;
         {
             let wanted: Vec<String> = windows.icon_slots.iter().map(|s| s.icon.clone()).collect();
             let format = windows.format;

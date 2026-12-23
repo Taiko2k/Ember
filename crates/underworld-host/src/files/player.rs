@@ -2,12 +2,15 @@
 //! ([`Film`]), and the time that both keep ([`Clock`]). The sound leads. What the user wants, what
 //! the bar shows and what it says when something is wrong are in here; how it looks is in
 //! [`super::look::player`], and [`super::Files`] sees to it that only one plays at a time.
+//!
+//! A sound file is over at its end. A film starts over, with its sound: both are put back to the
+//! start and begin together again, so that they can't drift apart. Until then its last frame stays.
 
 use std::path::{Path, PathBuf};
 
 use super::look::Kind;
 use super::look::player::{Button, Strip};
-use crate::film::{Clock, Film, Scrub, Shown, Stores};
+use crate::film::{Clock, Film, LARGEST, ROUND, Scrub, Shown, Stores};
 use crate::sound::player::{Phase, Player};
 
 /// The time and the bar are drawn anew this often, s.
@@ -35,7 +38,10 @@ pub struct Show {
     wanted: bool,
     /// Until there is enough of the picture.
     waits: bool,
+    /// Only without a film.
     over: bool,
+    /// When this round of the film began.
+    begun: f64,
     scrub: Option<Scrub>,
     trouble: Option<&'static str>,
     #[cfg(test)]
@@ -45,7 +51,7 @@ pub struct Show {
 impl Show {
     /// It plays as soon as it can.
     pub fn open(path: &Path, kind: Kind, sound: Player, stores: &Stores) -> Self {
-        let film = (kind == Kind::Video).then(|| Film::open(path, stores.clone()));
+        let film = (kind == Kind::Video).then(|| Film::open(path, stores.clone(), LARGEST));
         let mut s = Self {
             path: path.into(),
             sound,
@@ -59,6 +65,7 @@ impl Show {
             wanted: true,
             waits: true,
             over: false,
+            begun: f64::NEG_INFINITY,
             scrub: None,
             trouble: None,
             #[cfg(test)]
@@ -172,7 +179,10 @@ impl Show {
         } else if runs {
             let heard = (!silent).then(|| sound.position - self.sound.delay());
             self.clock.go(now, heard);
-            self.over = silent && self.film.as_ref().is_none_or(Film::over);
+            if silent && self.film.as_ref().is_some_and(Film::over) && now - self.begun >= ROUND {
+                self.go_to(0.0);
+                self.begun = now;
+            }
         } else {
             self.clock.rest();
         }
