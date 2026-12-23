@@ -275,7 +275,11 @@ struct Large {
     small: Option<Shot>,
     full: Option<Shot>,
     asked: bool,
+    /// The small picture has been looked for, or it takes too long.
+    looked: bool,
     film: Option<Playing>,
+    /// It can't be played.
+    failed: bool,
 }
 
 /// What the page is told about a film in the preview. Its picture is laid over the still one.
@@ -286,6 +290,9 @@ struct Playing {
     /// How far it is, in steps that can be seen.
     part: f64,
 }
+
+/// A picture that takes longer than this gives way to the icon, s.
+const LOOK_S: f64 = 0.25;
 
 /// Steps of the line that shows how far a film is, and how often it moves, s.
 const LINE: f64 = 280.0;
@@ -583,10 +590,16 @@ impl Browser {
             None => {}
         }
         for (_, path, what, found) in self.large_loader.ready().collect::<Vec<_>>() {
-            let (Some(l), Found::Picture { png, size }) = (self.large.as_mut().filter(|l| l.file == path), found) else { continue };
+            let Some(l) = self.large.as_mut().filter(|l| l.file == path) else { continue };
+            l.looked = true;
+            self.news[1] = true;
+            let Found::Picture { png, size } = found else { continue };
             let new = Some((icons.add_cover(png), size));
             let was = if what == What::Full { std::mem::replace(&mut l.full, new) } else { std::mem::replace(&mut l.small, new) };
             self.old.extend(was.map(|w| (now, w.0)));
+        }
+        if let Some(l) = self.large.as_mut().filter(|l| !l.looked && now - l.since >= LOOK_S) {
+            l.looked = true;
             self.news[1] = true;
         }
         if let Some(l) = self.large.as_mut().filter(|l| !l.asked && now - l.since >= LARGE_S && l.about.kind.has_picture()) {
@@ -599,8 +612,8 @@ impl Browser {
                 let step = seconds.map_or(1.0, |s| LINE_S / s).max(1.0 / LINE);
                 Playing { size: s.size, seconds, part: (self.film.part() / step).floor() * step }
             });
-            if l.film != playing {
-                l.film = playing;
+            if l.film != playing || l.failed != self.film.failed() {
+                (l.film, l.failed) = (playing, self.film.failed());
                 self.news[1] = true;
             }
         }
@@ -622,7 +635,7 @@ impl Browser {
         if about.kind.has_picture() {
             self.large_loader.ask(PAGE, &file, What::Small);
         }
-        self.large = Some(Large { file, since: now, about, date: day, small: None, full: None, asked: false, film: None });
+        self.large = Some(Large { file, since: now, about, date: day, small: None, full: None, asked: false, looked: false, film: None, failed: false });
         self.news[1] = true;
     }
 
@@ -692,7 +705,9 @@ impl Browser {
             "icon": l.about.kind.icon(), "tint": hex(l.about.kind),
             "image": self.mark().map(|(id, (w, h))| json!({ "id": id, "w": w, "h": h, "hidden": hidden })),
             "film": l.about.kind == Kind::Video, "part": l.film.as_ref().map_or(0.0, |f| f.part),
-            "length": l.film.as_ref().and_then(|f| f.seconds).map(super::look::player::time),
+            // Empty: it will never be known.
+            "length": l.film.as_ref().map(|f| f.seconds.map(super::look::player::time).unwrap_or_default()).or_else(|| l.failed.then(String::new)),
+            "pending": !l.looked && l.about.kind.has_picture() && self.mark().is_none(),
         })
     }
 

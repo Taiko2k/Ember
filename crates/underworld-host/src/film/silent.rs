@@ -5,12 +5,15 @@
 use std::path::{Path, PathBuf};
 use std::sync::Weak;
 
-use super::{Clock, Film, ROUND, Shared, Shown, Stores};
+use super::{Clock, Film, ROUND, Shared, Shown, Soft, Stores};
 
 /// It must be wanted for so long, s.
 const REST: f64 = 0.4;
 /// Longest side of the picture, px.
 const LARGEST: u32 = 640;
+/// It floats without a frame: its corners are cut like those of the still picture (the dashboard's
+/// `LARGE_CORNER`), and it fades in over it for this long, s.
+const SOFT: Soft = Soft { corner: 0.022, fade: 0.12 };
 #[derive(Default)]
 pub struct Silent {
     /// What is wanted, and since when.
@@ -35,7 +38,7 @@ impl Silent {
         let Some((path, since)) = &self.file else { return };
         let Some(film) = &mut self.film else {
             if !self.failed && now - since >= REST && self.last.strong_count() == 0 {
-                let film = Film::open(path, stores.clone(), LARGEST);
+                let film = Film::open_soft(path, stores.clone(), LARGEST, SOFT);
                 self.last = std::sync::Arc::downgrade(&film.shared);
                 (self.film, self.waits, self.begun) = (Some(film), true, now);
                 self.clock.set(0.0);
@@ -66,6 +69,10 @@ impl Silent {
     /// At once. What is wanted has to rest again.
     pub fn stop(&mut self) {
         (self.film, self.file, self.failed) = (None, None, false);
+    }
+
+    pub fn failed(&self) -> bool {
+        self.failed
     }
 
     pub fn shown(&self) -> Option<Shown> {
