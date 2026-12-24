@@ -1,4 +1,4 @@
-# ![Halcyon XR](data/branding/halcyon-xr-banner.png)
+# ![Halcyon XR](data/branding/halcyon-xr-banner-dark-3x1.png)
 
 Halcyon is a VR dashboard overlay. (Think [WayVR](https://github.com/wayvr-org/wayvr) but its different.)
 
