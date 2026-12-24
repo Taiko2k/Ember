@@ -2305,7 +2305,10 @@ impl Files {
             }
         }
         for s in self.handoff.sent.iter().flatten() {
-            if let Some(handoff::Surface::Folder(folder)) = s.to {
+            // A gizmo's node lights up instead.
+            if let Some(handoff::Surface::Object(folder)) = s.to
+                && self.input_taking(s.object, folder, None).is_none()
+            {
                 drops.push((Some(s.object), folder, if self.copy_target(s.object, folder) { Action::Copy } else { Action::Move }));
             }
         }

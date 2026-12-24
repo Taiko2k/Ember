@@ -144,7 +144,7 @@ struct Bolt {
 pub struct Gun {
     pub latch: Latch,
     magazine: Magazine,
-    folder: Option<PathBuf>,
+    pub(super) folder: Option<PathBuf>,
     looked: f64,
     looking: bool,
     aim: Option<Aim>,

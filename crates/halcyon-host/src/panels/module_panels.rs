@@ -155,6 +155,8 @@ pub struct Frames {
 pub struct ModulePanels {
     pub map: BTreeMap<Key, Surface>,
     pub dashboard_curve: Option<(ModuleId, f32)>,
+    /// The pop-up of a dictation: in front of everything, see [`Self::prompt_layer`].
+    pub prompt: Option<Key>,
     pub window_control_families: Vec<u64>,
     pub window_shadows: Vec<super::window_shadow::Host>,
     /// Panels of file objects that are not opaque.
@@ -228,6 +230,7 @@ impl ModulePanels {
     pub fn new(format: vk::Format) -> Self {
         Self {
             dashboard_curve: None,
+            prompt: None,
             window_control_families: Vec::new(),
             window_shadows: Vec::new(),
             file_opacity: Default::default(),
@@ -560,7 +563,7 @@ impl ModulePanels {
         let preview_visible = self.dashboard_curve.is_some_and(|(module, _)| {
             self.visible().any(|(key, _)| *key == (module, PREVIEW))
         });
-        for (key, s) in self.visible().filter(|(key, _)| key.0 != super::window_shadow::MODULE) {
+        for (key, s) in self.visible().filter(|(key, _)| key.0 != super::window_shadow::MODULE && Some(**key) != self.prompt) {
             let family = if key.0 == super::window_controls::MODULE {
                 self.window_control_families.get(key.1.0 as usize).copied().unwrap_or(0)
             } else if key.1 == PanelId(5) && self.dashboard_curve.is_some_and(|(module, _)| key.0 == module) {
@@ -589,6 +592,12 @@ impl ModulePanels {
             }
             out.push(s.layer(family, family != 0));
         }
+    }
+
+    /// To be drawn after everything else, also after the scene with the file objects: one has to see
+    /// what is being understood, whatever is in the hand.
+    pub fn prompt_layer(&self) -> Option<Layer<'_>> {
+        self.visible().find(|(key, _)| Some(**key) == self.prompt).map(|(_, s)| s.layer(0, false))
     }
 
     /// The sheets of the file objects for the lasers layer, far to near.

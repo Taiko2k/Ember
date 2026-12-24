@@ -189,6 +189,9 @@ impl Files {
 
     /// Where a file or a wire would go if the hand let go of it now: see [`Files::released`].
     fn lets_go(&self, hand: usize) -> Option<&'static str> {
+        if let Some((.., found)) = self.page_input(hand) {
+            return Some(if found.is_ok() { "Connect" } else { "Cancel" });
+        }
         if let Some((_, action, _)) = self.page_drop(hand) {
             return Some(into_folder(action));
         }
@@ -197,8 +200,9 @@ impl Files {
         {
             return Some(if action == Action::Move { "Move here" } else { "Add to folder" });
         }
-        if let Some(Surface::Folder(to)) = self.handoff.sent[hand].as_ref().and_then(|s| s.to) {
-            return Some(if self.objects.get(&to)?.is_folder() { "Move here" } else { "Add to folder" });
+        if let Some(Surface::Object(to)) = self.handoff.sent[hand].as_ref().and_then(|s| s.to) {
+            let to = self.objects.get(&to)?;
+            return Some(if matches!(to.stuff, Stuff::Gizmo(_)) { "Connect" } else if to.is_folder() { "Move here" } else { "Add to folder" });
         }
         let Some(Over { fit: Fit::Yes, object, .. }) = &self.caught[hand] else { return None };
         let to = self.objects.get(object)?;

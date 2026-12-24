@@ -473,7 +473,7 @@ impl FilePage {
                 if item.out {
                     cell = cell.border(2.0, ui.color("primary"));
                 }
-                if self.list.target.as_deref() == Some(&format!("i{i}")[..]) && item.folder {
+                if self.list.target.as_deref() == Some(&format!("i{i}")[..]) {
                     cell = cell.border(3.0, glow).fill(ui.fill("hover_fill"));
                 }
                 let cell = ui.add(sheet, cell);

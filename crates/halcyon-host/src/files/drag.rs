@@ -287,6 +287,15 @@ impl Files {
             return self.undo(n);
         }
         if let Some(id) = n.out {
+            // It stays by the hand, and is connected.
+            if let Some(Over { fit: Fit::Yes, object: gizmo, node, .. }) = &over
+                && let Some(i) = self.input_taking(id, *gizmo, *node)
+            {
+                self.objects.get_mut(&id).unwrap().body.settle(hand);
+                self.give(id, *gizmo, i, false, true);
+                self.feel.push(Feel::Click(n.hand));
+                return;
+            }
             if self.drop_out(n.hand, n.object, id, over.as_ref()) {
                 return;
             }
@@ -310,9 +319,13 @@ impl Files {
         let click = now - n.since < CLICK && matches!(n.carry, Carry::Home);
         match over {
             Some(Over { fit: Fit::Yes, object, node, .. }) => {
-                let (from, wire) = (n.object, n.node);
+                let (hand, from, wire) = (n.hand, n.object, n.node);
                 self.undo(n);
-                self.connect_wire(from, wire, object, node);
+                let tile = self.on_tile[hand].filter(|t| t.0 == object).and_then(|(_, t)| self.objects.get(&object)?.open_folder()?.files.get(t));
+                match (wire, tile.map(|t| t.entry.path.clone())) {
+                    (Node::Input(i), Some(path)) => self.link(from, i, path),
+                    _ => self.connect_wire(from, wire, object, node),
+                }
             }
             Some(over) => {
                 self.springs[n.hand] = Some(super::wire::Spring::new(n.object, n.node, over.at, now));
@@ -327,6 +340,22 @@ impl Files {
                 self.undo(n);
             }
             None if click => self.click_node(n.hand, n.object, n.node),
+            None if self.wire_input(n.hand, &n).is_some() => {
+                let (_, i, _, found) = self.wire_input(n.hand, &n).unwrap();
+                let (hand, id, node) = (n.hand, n.object, n.node);
+                self.undo(n);
+                match found {
+                    Ok(path) => {
+                        self.link(id, i, path);
+                        self.feel.push(Feel::Click(hand));
+                    }
+                    Err(why) => {
+                        self.springs[hand] = self.ends[hand].map(|end| super::wire::Spring::new(id, node, end, now));
+                        self.tell(id, &why);
+                        self.feel.push(Feel::Refuse(hand));
+                    }
+                }
+            }
             // A gun may point at the page by now, but its shot was made at a window.
             None if n.node != Node::Shot && self.browser_target(n.hand).is_some() => {
                 let (id, node, folder) = (n.object, n.node, self.browser_target(n.hand).unwrap());

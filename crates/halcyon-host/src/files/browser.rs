@@ -27,6 +27,7 @@ use crate::film::{Hover, Shown, Stores};
 use super::drag::{Carry, NodeDrag};
 use super::folder::Picture;
 use super::gizmo::Goal;
+use super::gizmos::CLOSE;
 use super::look::Kind;
 use super::object::Node;
 use super::preview::{self, Entry, Found, Loader, What};
@@ -53,6 +54,8 @@ const FIRST: usize = 48;
 const KEEP: usize = 150;
 /// A press that moves this far on the page drags, px.
 const DRAG_PX: f32 = 16.0;
+/// A held object no further ahead than this is at the hand, and not out on its laser, m.
+const IN_HAND: f32 = 0.3;
 /// Pictures that have come in are shown this often, s, and so many at once: each costs a frame a little.
 const REVEAL_S: f64 = 0.06;
 const REVEAL: usize = 2;
@@ -837,8 +840,12 @@ impl Files {
     /// would do.
     pub fn frame_page(&mut self) {
         self.drag_from_page();
-        let aimed = [0, 1].into_iter().find_map(|h| Some((h, self.browser.spots[h]?.on, self.page_drop(h)?.1)));
-        let was = std::mem::replace(&mut self.browser.aimed, aimed.map(|a| (a.1, a.2)));
+        let aimed = [0, 1].into_iter().find_map(|h| match self.page_input(h) {
+            Some((.., on, found)) => found.is_ok().then_some((on, Action::Copy)),
+            // On a file it goes into the folder that is shown.
+            None => Some((self.browser.spots[h].map(|s| if self.item_on_page(h) == Some(false) { On::Shown } else { s.on })?, self.page_drop(h)?.1)),
+        });
+        let was = std::mem::replace(&mut self.browser.aimed, aimed);
         if self.browser.aimed != was {
             self.browser.news[0] = true;
         }
@@ -1046,13 +1053,20 @@ impl Files {
         true
     }
 
+    /// The hand itself has brought this object to the page. That its laser is on the page only counts
+    /// once the object has been sent there.
+    fn held_at_page(&self, hand: usize, id: u32) -> bool {
+        let (Some(o), Some(s)) = (self.objects.get(&id), &self.browser.spots[hand]) else { return false };
+        o.body.ahead() <= IN_HAND && o.body.distance(s.at) <= CLOSE
+    }
+
     /// What a hand would let go over the page, and what that does.
     fn page_item(&self, hand: usize) -> Option<(u32, Action)> {
         if self.caught[hand].is_some() || self.meets[hand].is_some() {
             return None;
         }
-        if let Some((id, _)) = self.objects.iter().find(|(_, o)| o.body.holder() == Some(hand)) {
-            return Some((*id, Action::Move));
+        if let Some(id) = self.held_by(hand).filter(|_| !self.solo(hand)) {
+            return self.held_at_page(hand, id).then_some((id, Action::Move));
         }
         if let Some(s) = &self.handoff.sent[hand] {
             return (s.to == Some(super::Surface::Page)).then_some((s.object, Action::Move));
@@ -1088,7 +1102,29 @@ impl Files {
         fits.then_some((id, action, folder))
     }
 
-    /// A held object is let go over the page. False: not to go into it.
+    /// The wire of a gizmo's input is on the page: the gizmo and the input, what there glows, and
+    /// what it gets, or why nothing. That is the file or folder under the laser, or else the folder
+    /// that is shown.
+    pub(super) fn page_input(&self, hand: usize) -> Option<(u32, usize, On, Result<PathBuf, String>)> {
+        self.wire_input(hand, self.node.as_ref().filter(|n| n.hand == hand && self.caught[hand].is_none())?)
+    }
+
+    pub(super) fn wire_input(&self, hand: usize, n: &NodeDrag) -> Option<(u32, usize, On, Result<PathBuf, String>)> {
+        let Node::Input(i) = n.node else { return None };
+        let (b, on) = (&self.browser, self.browser.spots[hand]?.on);
+        let design = &self.objects.get(&n.object)?.input(n.node)?.design;
+        let item = if let On::Item(k) = on { b.rows.get(k).map(|r| &r.entry) } else { None };
+        let found = match item.filter(|e| design.accepts(e.kind, &e.path)) {
+            Some(e) => (on, Ok(e.path.clone())),
+            None => match b.folder_at(on).filter(|f| design.accepts(Kind::Folder, f)) {
+                Some(f) => (if item.is_some() { On::Shown } else { on }, Ok(f.to_path_buf())),
+                None => (on, Err(design.wants())),
+            },
+        };
+        Some((n.object, i, found.0, found.1))
+    }
+
+    /// A held object is let go at the page. False: not to go into it.
     pub(super) fn drop_on_page(&mut self, hand: usize) -> bool {
         if !self.holding(hand) || self.gun_in(hand).is_some() {
             return false;
@@ -1491,7 +1527,7 @@ mod tests {
     }
 
     #[test]
-    fn past_the_border_it_is_an_object_and_that_goes_back_in_by_the_laser() {
+    fn past_the_border_it_is_an_object_and_that_goes_back_in_with_a_push() {
         let mut r = Rig::new("out");
         r.press("new.txt");
         r.point(None);
@@ -1503,10 +1539,14 @@ mod tests {
         let id = *r.files.objects.keys().next().unwrap();
         r.files.grip[1] = Some(id);
         assert!(r.files.grip_down(1, Some(HAND)));
+        r.point(Some(r.item("Music")));
+        assert_eq!((r.files.browser_target(1), r.files.page_drop(1)), (Some(r.home("Music")), None), "the laser alone does nothing");
+        assert!(r.files.aim_held(1, HAND, Some((1.2, Some(super::super::Surface::Page)))).is_some());
+        assert!(r.files.stick(1, (0.0, 1.0)) && r.files.sent(1));
         r.point(Some("shown".into()));
         assert_eq!(r.files.page_drop(1), None, "it is there already");
         r.point(Some(r.item("Music")));
-        assert_eq!(r.files.browser_target(1), Some(r.home("Music")));
+        assert!(r.files.page_drop(1).is_some());
         r.files.grip_up(1);
         r.until(|f| f.objects.is_empty());
         assert!(r.home("Music/new.txt").exists() && !r.home("new.txt").exists());
