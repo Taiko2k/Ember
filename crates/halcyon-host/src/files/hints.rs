@@ -6,7 +6,7 @@ use super::gizmo::{At, Doing, Input, Takes};
 use super::gun::Latch;
 use super::look::player::Button as OnPlayer;
 use super::wire::{Fit, Over};
-use super::{Action, Files, Glow, HeldPress, Kind, Node, Object, Part, Stuff};
+use super::{Action, Files, Glow, HeldPress, Kind, Node, Object, Part, Stuff, Surface};
 use crate::input::hints::{Button, Hints, Way};
 
 impl Node {
@@ -67,12 +67,21 @@ impl Files {
             out.add(Button::Stick, Way::Up, "Cancel");
             out.block(Button::Stick);
             out.release(Button::Grip, "Let go");
+        } else if let Some(s) = &self.handoff.sent[hand] {
+            // See `handoff`.
+            let drop = self.lets_go(hand).unwrap_or(if s.to == Some(Surface::Window) { "Drop" } else { "Let go" });
+            out.release(self.holds_with(hand), drop);
+            out.block(Button::Trigger);
+            out.block(Button::A);
+            out.block(Button::Grip);
+            self.pull_hint(hand, out);
         } else if let Some((id, o)) = held {
             self.held_hints(hand, *id, o, out);
         } else {
             if let Some(drop) = self.drag_ends(hand) {
                 out.release(Button::Trigger, drop);
             }
+            self.pull_hint(hand, out);
             if let Some(button) = self.pulls_crop(hand) {
                 return out.release(button, "Let go");
             }
@@ -86,11 +95,37 @@ impl Files {
         }
     }
 
+    /// What holds an object in this hand.
+    fn holds_with(&self, hand: usize) -> Button {
+        if self.by_trigger(hand) { Button::Trigger } else { Button::Grip }
+    }
+
+    /// See [`Files::laser_stick`].
+    fn pull_hint(&self, hand: usize, out: &mut Hints) {
+        if self.can_pull_in(hand) {
+            out.add(Button::Stick, Way::Down, "To hand");
+            out.block(Button::Stick);
+        }
+    }
+
     /// See [`Files::press_held`], [`Files::stick`] and [`Files::let_go_of`].
     fn held_hints(&self, hand: usize, id: u32, o: &Object, out: &mut Hints) {
         self.menu_hints(id, out);
         if self.gun_in(hand) == Some(id) {
             return self.gun_hints(id, out);
+        }
+        let page = self.page_drop(hand).map(|d| into_folder(d.1));
+        let join = self.meets[hand].as_ref().filter(|m| m.joins() && (m.item == id || m.to == id)).map(|m| match (m.moves, m.inputs.is_empty()) {
+            (true, _) => "Move in",
+            (_, true) => "Add to folder",
+            _ => "Connect",
+        });
+        let release = join.or(page).unwrap_or("Let go");
+        if self.by_trigger(hand) {
+            // So only A presses.
+            out.add(Button::Trigger, Way::Release, release);
+            out.block(Button::Trigger);
+            out.block(Button::Grip);
         }
         if let Stuff::Gizmo(g) = &o.stuff {
             self.makers[g.maker].hints(id, &g.design.id, At::Held, out);
@@ -110,19 +145,13 @@ impl Files {
         }
         out.block(Button::Trigger);
         out.block(Button::A);
-        let page = self.page_drop(hand).map(|d| into_folder(d.1));
-        let join = self.meets[hand].as_ref().filter(|m| m.joins() && (m.item == id || m.to == id)).map(|m| match (m.moves, m.inputs.is_empty()) {
-            (true, _) => "Move in",
-            (_, true) => "Add to folder",
-            _ => "Connect",
-        });
-        out.release(Button::Grip, join.or(page).unwrap_or("Let go"));
+        out.release(Button::Grip, release);
         out.add(Button::Stick, Way::Right, if o.has_settings() { "Settings" } else { "Menu" });
         if let Some(show) = &o.show {
             out.add(Button::Stick, Way::Left, if show.wanted() { "Pause" } else { "Play" });
         }
         scroll_hints(o, out);
-        out.add(Button::Stick, Way::Up, "Further");
+        out.add(Button::Stick, Way::Up, if self.handoff.aims[hand].takes.is_some() { "Send there" } else { "Further" });
         out.add(Button::Stick, Way::Down, "Closer");
         let from = match &o.stuff {
             Stuff::Gizmo(g) if !g.design.output || g.needs.is_some() => None,
@@ -167,6 +196,9 @@ impl Files {
             && let Some((_, action)) = p.folder
         {
             return Some(if action == Action::Move { "Move here" } else { "Add to folder" });
+        }
+        if let Some(Surface::Folder(to)) = self.handoff.sent[hand].as_ref().and_then(|s| s.to) {
+            return Some(if self.objects.get(&to)?.is_folder() { "Move here" } else { "Add to folder" });
         }
         let Some(Over { fit: Fit::Yes, object, .. }) = &self.caught[hand] else { return None };
         let to = self.objects.get(object)?;

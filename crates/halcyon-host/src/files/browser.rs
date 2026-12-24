@@ -341,6 +341,8 @@ pub(super) struct Browser {
     aimed: Option<(On, Action)>,
     out: Vec<PathBuf>,
     dragged: Option<PathBuf>,
+    /// Hands with a file, whose lasers look at nothing.
+    carrying: [bool; 2],
     wanted: [Option<PathBuf>; 2],
     /// Nobody has wanted a preview since then.
     unwanted: f64,
@@ -394,6 +396,7 @@ impl Browser {
             aimed: None,
             out: Vec::new(),
             dragged: None,
+            carrying: [false; 2],
             wanted: [None, None],
             unwanted: 0.0,
             large: None,
@@ -586,7 +589,7 @@ impl Browser {
     fn frame_large(&mut self, icons: &Icons, stores: &Stores, now: f64) {
         let on = |s: &Option<Spot>| if let Some(Spot { on: On::Item(i), .. }) = s { self.rows.get(*i).filter(|r| r.entry.kind != Kind::Folder).map(|r| r.entry.path.clone()) } else { None };
         // What is dragged stays, whatever it is dragged over.
-        let hovered = self.dragged.clone().or_else(|| self.spots.iter().find_map(on));
+        let hovered = self.dragged.clone().or_else(|| self.spots.iter().zip(self.carrying).filter(|(_, carrying)| !carrying).find_map(|(s, _)| on(s)));
         self.wanted[PreviewOwner::Browser as usize] = hovered;
         // Nobody's preview is in front of a drawer that is being used.
         let free = self.seen && (!self.on_drawer || self.dragged.is_some());
@@ -795,11 +798,8 @@ impl Files {
         let was = std::mem::replace(&mut self.browser.aimed, aimed.map(|a| (a.1, a.2)));
         if self.browser.aimed != was {
             self.browser.news[0] = true;
-            // A gun says so itself, wherever it points.
-            if let Some((hand, ..)) = aimed.filter(|a| self.gun_in(a.0).is_none()) {
-                self.feel.push(Feel::Hover(hand));
-            }
         }
+        self.browser.carrying = [0, 1].map(|h| self.carries(h));
         let out: Vec<PathBuf> = self.objects.values().filter(|o| matches!(o.body.state, State::Held { .. } | State::Transient { .. })).flat_map(|o| o.files.iter().cloned()).collect();
         if self.browser.open && out != self.browser.out {
             self.browser.out = out;
@@ -943,6 +943,11 @@ impl Files {
         self.browser.press.as_ref().filter(|p| p.hand == hand).map(|p| p.entry.kind == Kind::Folder)
     }
 
+    /// What the trigger is held on in the page, before it is dragged.
+    pub(super) fn take_press(&mut self) -> Option<(PathBuf, Vec3)> {
+        self.browser.press.take().map(|p| (p.entry.path, p.at))
+    }
+
     fn drag_from_page(&mut self) {
         if let Some(p) = &self.browser.press {
             let spot = self.browser.spots[p.hand];
@@ -1005,6 +1010,9 @@ impl Files {
         }
         if let Some((id, _)) = self.objects.iter().find(|(_, o)| o.body.holder() == Some(hand)) {
             return Some((*id, Action::Move));
+        }
+        if let Some(s) = &self.handoff.sent[hand] {
+            return (s.to == Some(super::Surface::Page)).then_some((s.object, Action::Move));
         }
         if let Some(n) = self.node.as_ref().filter(|n| n.hand == hand) {
             return Some(match n.out {

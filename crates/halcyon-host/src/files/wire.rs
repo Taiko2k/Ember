@@ -86,7 +86,9 @@ impl Files {
         let (id, node, distance) = [node, object, part].into_iter().flatten().min_by(|a, b| a.2.total_cmp(&b.2))?;
         let home = id == from || self.node.as_ref().is_some_and(|n| n.hand == hand && n.out == Some(from) && n.object == id);
         let fit = if home { Fit::Home } else { self.fits(from, wire, id, node) };
-        if fit != Fit::Home && self.caught_before[hand].as_ref().is_none_or(|o| (o.object, o.node, &o.fit) != (id, node, &fit)) {
+        // What is dragged itself, not by a wire, only shows where it goes.
+        let wired = self.node.as_ref().is_none_or(|n| n.hand != hand || n.out.is_none());
+        if wired && fit != Fit::Home && self.caught_before[hand].as_ref().is_none_or(|o| (o.object, o.node, &o.fit) != (id, node, &fit)) {
             self.feel.push(Feel::Hover(hand));
         }
         self.caught[hand] = Some(Over { object: id, node, fit, at: at.0 + at.1 * Vec3::NEG_Z * distance });

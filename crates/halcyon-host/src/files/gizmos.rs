@@ -16,9 +16,14 @@ use super::preview::Entry;
 use super::wire::inputs_for;
 use super::{Feel, Files, NOTE_S, Object, PROBLEM_S, Pose, State, Stuff, make};
 
-/// Two things this close belong together, m; once joined, this far apart they don't.
-const CLOSE: f32 = 0.03;
-const APART: f32 = 0.12;
+/// Two things this close belong together, m: the zone in which a held object combines with another
+/// one. The nearest one counts. (Below [`super::spacing::NEAR_HELD`], so that it waits there.)
+pub(super) const CLOSE: f32 = 0.10;
+/// Once joined, this far apart they don't.
+pub(super) const APART: f32 = CLOSE + 0.06;
+/// The same as [`CLOSE`] for what already lay beside it when it was taken.
+const TOUCHING: f32 = 0.03;
+const _: () = assert!(TOUCHING < CLOSE && CLOSE < APART && APART < super::spacing::NEAR_HELD);
 /// Results stop this far beside the gizmo's edge, and this far from each other, m.
 const BESIDE: f32 = 0.16;
 const LINE: f32 = 0.18;
@@ -303,14 +308,15 @@ impl Files {
             let held = self.objects.iter().find(|(_, o)| o.body.holder() == Some(hand)).map(|(id, _)| *id);
             let others = self.objects.iter().filter(|(id, o)| Some(**id) != held && o.body.real()).map(|(id, _)| *id);
             let near = held.filter(|_| self.wired().is_none()).and_then(|h| {
-                let near = others.map(|id| (id, self.apart(h, id))).filter(|n| n.1 <= CLOSE).filter_map(|(id, d)| {
+                let near = others.map(|id| (id, self.apart(h, id))).filter(|n| n.1 <= if self.lay_beside(hand, n.0) { TOUCHING } else { CLOSE }).filter_map(|(id, d)| {
                     let m = self.meet(h, id)?;
                     // Past a gun that has its folder others are only carried by, or shot at.
                     (!m.moves || m.item == h).then_some((m, d)).filter(|(m, _)| m.to != h || !self.gun_loaded(h))
                 });
                 near.min_by(|a, b| a.1.total_cmp(&b.1)).map(|n| n.0)
             });
-            if near.is_some() && near != self.meets[hand] {
+            // Into a folder it only shows.
+            if near.as_ref().is_some_and(|m| !m.inputs.is_empty()) && near != self.meets[hand] {
                 self.feel.push(Feel::Hover(hand));
             }
             self.meets[hand] = near;

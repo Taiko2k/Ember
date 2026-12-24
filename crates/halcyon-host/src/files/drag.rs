@@ -261,7 +261,7 @@ impl Files {
             self.finish_folder_press(drag);
             return;
         }
-        if self.click_page() {
+        if self.click_page() || self.drop_on_desktop(on_window) {
             return;
         }
         let taken_back = std::mem::take(&mut self.taken_back);

@@ -22,7 +22,7 @@ const LEAST_S: f64 = 1.4;
 /// An object rests this long after a hand, a laser or a menu has left it, s.
 const GRACE_S: f64 = 1.0;
 /// What is this close to a held object waits for it, m.
-const NEAR_HELD: f32 = 0.2;
+pub(super) const NEAR_HELD: f32 = 0.2;
 /// Never brought closer to the head than this, nor further away, m; nor further below or above it.
 /// What the user has put beyond that stays there.
 const COMFORT: f32 = 0.4;

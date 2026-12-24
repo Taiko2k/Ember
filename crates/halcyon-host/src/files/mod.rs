@@ -48,6 +48,7 @@ mod follow;
 pub mod gizmo;
 mod gizmos;
 pub mod gun;
+mod handoff;
 mod hints;
 mod legend;
 pub mod look;
@@ -91,6 +92,7 @@ use folder::{Folder, Picture};
 use look::{Dots, Face, Glow, Kind, Look, Mark, Page, Side, Stack, View};
 use menu::{Chosen, Item, Key, Menu, Outcome, Source};
 use name::{TextBox, Typed};
+pub use handoff::Surface;
 pub use object::Node;
 use object::{Body, DOTS_RADIUS_EM, EM, GAP_EM, Round, State};
 use preview::{About, Entry, Found, Listing, Loader, What};
@@ -156,7 +158,17 @@ struct Pull {
     /// Let go in the air at this time; the files are about to arrive.
     released: Option<(f64, Option<Pose>)>,
     folder: Option<(u32, Action)>,
-    previous_folder: Option<(u32, Action)>,
+    /// It is over our own window, since then.
+    here: Option<f64>,
+    /// A flick back wants it in the hand, since then; and our window has been asked for.
+    wanted: Option<f64>,
+    catching: bool,
+}
+
+impl Pull {
+    fn new(hand: usize, tip: Option<Vec3>, from: Vec3) -> Self {
+        Self { hand, tip, entered: None, from, object: None, released: None, folder: None, here: None, wanted: None, catching: false }
+    }
 }
 
 /// A drag from a node by the hand that holds the object, or held it: no button is down for it.
@@ -499,6 +511,9 @@ pub struct Files {
     sent: Option<Load>,
     quests: Vec<Quest>,
     solo: Option<Solo>,
+    handoff: handoff::Handoff,
+    /// The hands' aim, as of this frame.
+    hands: [Option<Pose>; 2],
     /// The drag that goes on is to end without a drop.
     taken_back: bool,
     /// The thumbstick has been held back since then.
@@ -605,6 +620,8 @@ impl Files {
             sent: None,
             quests: Vec::new(),
             solo: None,
+            handoff: Default::default(),
+            hands: [None; 2],
             taken_back: false,
             back: [None; 2],
             now: 0.0,
@@ -678,7 +695,7 @@ impl Files {
     pub fn left_windows(&mut self, hand: usize, from: Vec3) {
         if self.node.is_none() && self.pull.as_ref().is_none_or(|p| p.hand != hand || p.released.is_some()) {
             self.end_pull(0.0);
-            self.pull = Some(Pull { hand, tip: None, entered: None, from, object: None, released: None, folder: None, previous_folder: None });
+            self.pull = Some(Pull::new(hand, None, from));
         }
         self.carry(hand, None);
     }
@@ -690,7 +707,7 @@ impl Files {
             return false;
         }
         self.end_pull(0.0);
-        self.pull = Some(Pull { hand, tip: Some(at), entered: None, from: at, object: None, released: None, folder: None, previous_folder: None });
+        self.pull = Some(Pull::new(hand, Some(at), at));
         true
     }
 
@@ -739,8 +756,6 @@ impl Files {
                 self.pull.as_mut().unwrap().object = Some(id);
                 if self.pull.as_ref().is_some_and(|p| p.released.is_some()) {
                     self.materialize_pull(now, hands[hand]);
-                } else {
-                    self.feel.push(Feel::Hover(hand));
                 }
             }
             Event::Dropped(files) => {
@@ -762,6 +777,7 @@ impl Files {
                 }
                 let sent = self.sent.take();
                 self.drag_ended(sent, dropped);
+                self.answered(dropped);
             }
             Event::Gone => {
                 self.dnd = None;
@@ -770,18 +786,26 @@ impl Files {
             }
             Event::Entered { files } => {
                 if let Some(p) = &mut self.pull {
-                    p.entered = Some(files);
+                    (p.entered, p.here) = (Some(files), Some(now));
                 }
             }
-            Event::Left => {}
+            Event::Left => {
+                if let Some(p) = &mut self.pull {
+                    p.here = None;
+                }
+            }
         }
     }
 
     fn materialize_pull(&mut self, now: f64, fallback: Option<Pose>) {
         let Some(p) = self.pull.take() else { return };
         let Some(id) = p.object else { return };
+        let late = p.wanted.is_some() && p.catching;
+        if self.late_into_hand(p.hand, id, late) {
+            return;
+        }
         if let Some(o) = self.objects.get_mut(&id) {
-            o.body.settle(p.released.map_or(fallback, |(_, at)| at));
+            o.body.settle(p.released.map_or(fallback, |(_, at)| at).or(self.hands[p.hand].filter(|_| late)));
             log::info!("[files] object {id} materialized");
         }
         match p.folder {
@@ -818,9 +842,6 @@ impl Files {
         }).min_by(|a, b| a.1.total_cmp(&b.1));
         let folder = near.map(|(folder, _)| folder);
         let pull = self.pull.as_mut().unwrap();
-        if folder.is_some() && folder != pull.folder.or(pull.previous_folder) {
-            self.feel.push(Feel::Hover(hand));
-        }
         pull.folder = folder;
         near.map(|(_, distance)| distance)
     }
@@ -1116,6 +1137,7 @@ impl Files {
     /// Once per frame, before the hands are asked about.
     pub fn frame(&mut self, now: f64, dt: f32, hands: [Option<Pose>; 2], head: Option<Vec3>, floor: Option<f32>) {
         self.now = now;
+        self.hands = hands;
         while let Ok(e) = self.events.try_recv() {
             self.on_event(e, now, hands, head);
         }
@@ -1123,8 +1145,9 @@ impl Files {
             self.end_pull(now);
         }
         if let Some(p) = self.pull.as_mut().filter(|p| p.released.is_none()) {
-            p.previous_folder = p.folder.take();
+            p.folder = None;
         }
+        self.step_handoff();
         self.follow(now);
         self.finish_desk(now);
         self.listen();
@@ -1387,7 +1410,7 @@ impl Files {
 
     /// The hand holds, points at or drags from an object.
     pub fn engaged(&self, hand: usize) -> bool {
-        self.solo(hand) || self.holding(hand) || self.grip[hand].is_some() || self.on_node[hand].is_some() || self.on_tile[hand].is_some() || self.on_part[hand].is_some() || self.node.as_ref().is_some_and(|n| n.hand == hand)
+        self.carries(hand) || self.grip[hand].is_some() || self.on_node[hand].is_some() || self.on_tile[hand].is_some() || self.on_part[hand].is_some() || self.node.as_ref().is_some_and(|n| n.hand == hand)
     }
 
     /// The grip button went down; true if it took an object.
@@ -1407,6 +1430,7 @@ impl Files {
             gun::hold(&mut o.body, hand, at);
         }
         self.gripping[hand] = true;
+        self.taken(hand, id);
         self.feel.push(Feel::Click(hand));
         log::info!("[files] object {id} gripped");
         true
@@ -1473,6 +1497,9 @@ impl Files {
     pub fn grip_up(&mut self, hand: usize) {
         self.gripping[hand] = false;
         self.drop_handle(hand);
+        if self.let_sent_go(hand) {
+            return;
+        }
         if self.drop_on_page(hand) {
             return;
         }
@@ -1498,8 +1525,9 @@ impl Files {
         self.objects.values().find(|o| o.body.holder() == Some(hand)).map(|o| o.body.ahead())
     }
 
-    /// The thumbstick of a hand (x right, y forward). Holding an object, each flick forward or
-    /// back moves it by a notch. Held back for longer, it starts a drag with this hand alone, and
+    /// The thumbstick of a hand (x right, y forward). A flick back brings a file that is dragged with
+    /// the laser into the hand. Holding an object, a flick forward sends a file to the surface that it
+    /// is aimed at; else each flick forward or back moves it by a notch. Held back for longer, it starts a drag with this hand alone, and
     /// then chooses the node (right, left) or cancels (forward). Right opens the menu, or the settings
     /// of a gizmo that has some, and that then has the stick. In an open folder that is held or pointed at, and has more files than it
     /// shows, forward and back scroll. True: the stick is ours.
@@ -1512,6 +1540,9 @@ impl Files {
         let was = self.flicked[hand];
         let now = (axis(stick.0, was.0), axis(stick.1, was.1));
         self.flicked[hand] = now;
+        if self.laser_stick(hand, now.1 == -1 && was.1 != -1 && stick.1.abs() >= stick.0.abs()) {
+            return true;
+        }
         if let Some(s) = self.solo.as_mut().filter(|s| s.hand == hand) {
             let want = match now.0 {
                 _ if s.node == Node::Output => s.node,
@@ -1588,7 +1619,7 @@ impl Files {
             // Let go of soon enough: a flick.
             if self.back[hand].take().is_some()
                 && let Some(o) = held.and_then(|id| self.objects.get_mut(&id))
-                && o.body.push(false)
+                && o.body.push(false, self.handoff.aims[hand].stop)
             {
                 self.feel.push(Feel::Click(hand));
             }
@@ -1608,8 +1639,11 @@ impl Files {
             self.solo = Some(Solo { hand, object, node, waits: Some(f64::NEG_INFINITY) });
             return true;
         }
+        if held.is_some() && now.1 != was.1 && now.1 == 1 && !level && self.send(hand) {
+            return true;
+        }
         let Some(o) = held.and_then(|id| self.objects.get_mut(&id)) else { return false };
-        if now.1 != was.1 && now.1 == 1 && !level && o.body.push(true) {
+        if now.1 != was.1 && now.1 == 1 && !level && o.body.push(true, self.handoff.aims[hand].stop) {
             self.feel.push(Feel::Click(hand));
         }
         true
@@ -2138,6 +2172,7 @@ impl Files {
             self.drop_handle(hand);
         }
         (self.solo, self.back, self.menu, self.writing) = (None, [None; 2], None, None);
+        self.end_handoff();
         self.meets = [None, None];
         self.tile_drag = None;
         self.browser.drop_press();
@@ -2219,6 +2254,11 @@ impl Files {
                 && self.copy_target(item, *folder)
             {
                 drops.push((Some(item), *folder, Action::Copy));
+            }
+        }
+        for s in self.handoff.sent.iter().flatten() {
+            if let Some(handoff::Surface::Folder(folder)) = s.to {
+                drops.push((Some(s.object), folder, if self.copy_target(s.object, folder) { Action::Copy } else { Action::Move }));
             }
         }
         // Over the file manager page, and from there straight over a folder: always a move.
@@ -3196,7 +3236,7 @@ mod tests {
     }
 
     #[test]
-    fn folder_drops_preview_the_action_and_pulse_on_entry() {
+    fn folder_drops_preview_the_action_and_are_not_felt() {
         let (mut r, dir) = (Rig::new(), place("folder-copy"));
         let folder = r.taken(gizmos::FOLDER, FAR);
         let file = r.real(vec![dir.join("a.txt")], LEFT);
@@ -3218,18 +3258,12 @@ mod tests {
         r.files.take_feel();
         assert!(r.files.point_window_drop(1, move_aim, 9.0).is_some());
         assert_eq!(r.files.pull.as_ref().unwrap().folder, Some((disk_folder, Action::Move)));
-        assert_eq!(r.files.take_feel(), [Feel::Hover(1)]);
-        r.run(&[], 1);
-        assert!(r.files.point_window_drop(1, move_aim, 9.0).is_some());
-        assert!(r.files.take_feel().is_empty(), "staying on a folder does not repeat the pulse");
         assert!(r.files.point_window_drop(1, copy_aim, 9.0).is_some());
-        assert_eq!(r.files.take_feel(), [Feel::Hover(1)]);
         r.run(&[], 1);
         assert_eq!(r.files.point_window_drop(1, copy_aim, 0.1), None);
-        assert!(r.files.take_feel().is_empty());
         r.run(&[], 1);
         assert!(r.files.point_window_drop(1, copy_aim, 9.0).is_some());
-        assert_eq!(r.files.take_feel(), [Feel::Hover(1)], "leaving the target rearms the pulse");
+        assert_eq!(r.files.take_feel(), [], "the border shows it");
         r.files.sync(&mut Retained::default(), HEAD.unwrap(), r.now);
         assert!(matches!(r.files.objects[&dragged].drawn.as_ref().unwrap().node_lit, [Glow::Pulse(_), Glow::Idle]));
         r.files.released(r.now, false, Some(HAND));

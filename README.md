@@ -78,7 +78,9 @@ Point at a window with either controller's laser.
 |---|---|
 | Drag a file off its window and let go | The file becomes an object |
 | Hold the trigger on a running app in the dock | Context menu |
-| Thumbstick up / down on gripped object | Pull or push away |
+| Thumbstick up / down on gripped object | Push away or pull closer |
+| Thumbstick up while holding a file and aiming at the file manager, a folder or a window (gray laser) | Send the file there; let go to drop it |
+| Thumbstick down while dragging a file with the laser | Take the file into your hand |
 
 
 On SteamVR, click the right thumbstick to show or hide the dashboard (Index controllers; [others use a menu button](crates/halcyon-host/README.md#steamvr-openvr-overlay)). Moving the playspace isn't available there.
