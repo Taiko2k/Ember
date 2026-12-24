@@ -807,10 +807,10 @@ impl Files {
         self.pane(id).is_some_and(|p| p.size == p.goal()) && self.crop_face(id).is_some_and(|f| f.loaded())
     }
 
-    /// Hand 1 has the upper left corner, and has pulled it so far, in parts of the picture.
-    pub(super) fn pull_corner(&mut self, id: u32, by: [f32; 2]) {
+    /// Hand 1 has the upper left corner, and has pulled it to this place, in parts of the picture.
+    pub(super) fn pull_corner(&mut self, id: u32, to: [f32; 2]) {
         let c = self.crop(id).unwrap();
-        let to = [0, 1].map(|i| f64::from(by[i]) * f64::from(c.size[i]));
+        let to = [0, 1].map(|i| f64::from(to[i]) * f64::from(c.size[i]));
         c.area = c.area.pull(Handle::ALL[0], to, c.size, c.ratio);
         self.crops.pulls[1] = Some(Pull { object: id, handle: Handle::ALL[0], off: [0.0; 2], touch: true });
         self.crop_changed(id);
