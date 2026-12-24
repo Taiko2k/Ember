@@ -8,7 +8,7 @@ Windows can be placed from your desktop into the VR environment and back again. 
 
 Note: This is a vibe code project. It has undergone little testing and may blow up your computer. If you do decide to run this, tell me how it went :)
 
-![The Halcyon dashboard with the Files app open above the dock, over the Afterglow sky](data/branding/halcyon-xr-files.webp)
+![Halcyon’s dashboard in Aurora with Files open in dark mode showing sample folders and files](data/branding/halcyon-xr-files.webp)
 
 ## Features
 
