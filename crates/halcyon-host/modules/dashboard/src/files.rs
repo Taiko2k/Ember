@@ -1,10 +1,11 @@
-//! The file manager page, and the large preview to the left of the system rail. The host keeps the
+//! The file manager page, and the large preview beside the file grid. The host keeps the
 //! folder: its `Files` signal brings the names and pictures of the files in view, and this asks for
 //! others as it scrolls (`files.view`) and for other folders (`files.go`). It never sees a path.
 //!
 //! What is on the page is offered as objects, so that the host knows what a laser is on. A press on
 //! a file goes to the host, which opens it or takes it out; the rest is clicked here.
 
+use halcyon_layout::spec::FILE_SHORTCUTS_RIGHT_PX;
 use serde::Deserialize;
 use serde_json::json;
 use halcyon_proto::{Button, Command, CommandId, CommandKind, Hand, ObjectKind, ObjectRef, Output, PanelDesc, PanelId, PanelUpdate, Placement, PointerKind, Pose, SoundCue};
@@ -26,7 +27,7 @@ const HALO: (Rgba, f32) = (Rgba([0, 0, 0, 225]), 3.6);
 /// What is closest to the edge of the page has room for its shadow, px.
 const EDGE: f32 = 10.0;
 /// A shortcut, the bar with the way to the folder, and the line below the files, px.
-const PLACE: f32 = 54.0;
+const PLACE: f32 = FILE_SHORTCUTS_RIGHT_PX - EDGE;
 const PLACE_ICON: f32 = 30.0;
 const PLACE_GAP: f32 = 6.0;
 /// Beside the shortcut of the folder that is shown, as in the system rail.
@@ -85,10 +86,7 @@ const LARGE_NAME: f32 = 20.5;
 const LARGE_FACTS: f32 = 15.5;
 /// It is turned to the user about its right edge, rad.
 const LARGE_YAW: f32 = 0.35;
-/// Between the rail and the preview, m.
-const LARGE_GAP: f32 = 0.03;
-/// It stands so much nearer than the drawer of gizmos, which it covers while both are there, m. That
-/// is always so: then it stays where it is when the drawer opens.
+/// How far the preview's content edge stands in front of the shortcuts, m.
 const LARGE_NEAR: f32 = 0.025;
 /// From the head to the dashboard's curve, about: what is nearer is made smaller, to look the same.
 const LARGE_FROM: f32 = 1.5;
@@ -754,17 +752,17 @@ impl Preview {
         ui.label_styled(text, &facts.join("  ·  "), style, 0.0, false);
     }
 
-    /// `anchor`: the left edge of the rail's buttons, at the top.
-    fn pose(anchor: Pose) -> Pose {
-        let [w, h] = LARGE.map(|v| v * MM);
-        let edge = anchor.pos[0] - LARGE_GAP;
-        // Towards the eyes. Across, the dashboard's curve does that by itself.
-        let y = EYES + (anchor.pos[1] + LARGE_RISE * MM - h * 0.5 - EYES) * LARGE_SMALLER;
-        let pos = [edge - w * 0.5 * LARGE_YAW.cos(), y, anchor.pos[2] + w * 0.5 * LARGE_YAW.sin() + LARGE_NEAR];
+    fn pose(frame: &MainFrame) -> Pose {
+        let anchor = frame.attach(frame.left() + FILE_SHORTCUTS_RIGHT_PX * MM, frame.top() - EDGE * MM, glam::Vec2::ZERO, 0.0, 0.0);
+        let half = (LARGE[0] * 0.5 - LARGE_PAD[0]) * MM * LARGE_SMALLER;
+        let (sin, cos) = LARGE_YAW.sin_cos();
+        let [x, y, z] = anchor.pos;
+        let y = EYES + (y + (LARGE_RISE - LARGE[1] * 0.5) * MM - EYES) * LARGE_SMALLER;
+        let pos = [x - half * cos, y, z + half * sin + LARGE_NEAR];
         Pose { pos, rot: glam::Quat::from_rotation_y(LARGE_YAW).to_array() }
     }
 
-    pub fn output(&mut self, anchor: Pose, out: &mut Output) {
+    pub fn output(&mut self, frame: &MainFrame, out: &mut Output) {
         if self.file.is_none() {
             if self.sent.take().is_some() {
                 out.panels.push(PanelUpdate::Remove { id: PREVIEW });
@@ -774,7 +772,7 @@ impl Preview {
         if self.rebuild {
             self.build();
         }
-        let pose = Self::pose(anchor);
+        let pose = Self::pose(frame);
         let placement = Placement::Anchor(pose);
         let display = self.ui.update().cloned().or_else(|| self.sent.is_none().then(|| self.ui.current().cloned()).flatten());
         match display {
@@ -893,21 +891,25 @@ mod tests {
     }
 
     #[test]
-    fn the_preview_is_left_of_the_rail_and_a_little_nearer_than_the_drawer() {
-        let anchor = Pose { pos: [-0.5, 0.2, 0.0], rot: [0.0, 0.0, 0.0, 1.0] };
+    fn the_preview_covers_the_rail_and_shortcuts_beside_the_grid() {
+        let frame = MainFrame::default();
         let mut p = Preview::default();
         let mut out = Output::default();
-        p.output(anchor, &mut out);
+        p.output(&frame, &mut out);
         assert!(out.panels.is_empty());
         p.set_file(r##"{"name":"a.png","label":"PNG","icon":"file:image","tint":"#80D6B0","image":{"id":"cover:1","w":960,"h":640}}"##).unwrap();
-        p.output(anchor, &mut out);
+        p.output(&frame, &mut out);
         assert!(matches!(&out.panels[..], [PanelUpdate::Set { id: PREVIEW, desc }] if !desc.interactive));
-        let pose = Preview::pose(anchor);
-        let edge = glam::Vec3::from(pose.pos) + glam::Quat::from_array(pose.rot) * glam::Vec3::X * LARGE[0] * MM * 0.5 * LARGE_SMALLER;
-        assert!(edge.x < -0.5 && (0.02..0.03).contains(&(edge.z - anchor.pos[2])), "{edge}");
+        let pose = Preview::pose(&frame);
+        let edge = glam::Vec3::from(pose.pos)
+            + glam::Quat::from_array(pose.rot) * glam::Vec3::X * (LARGE[0] * 0.5 - LARGE_PAD[0]) * MM * LARGE_SMALLER;
+        let shortcut = frame.point(frame.left() + FILE_SHORTCUTS_RIGHT_PX * MM, frame.top());
+        let rail = crate::rail::drawer_anchor(&frame, &Theme::default());
+        assert!(pose.pos[0] < rail.pos[0] && rail.pos[0] < shortcut.x);
+        assert!((edge.x - shortcut.x).abs() < 0.001 && edge.z > shortcut.z, "{edge}");
         let mut out = Output::default();
         p.set_file("{}").unwrap();
-        p.output(anchor, &mut out);
+        p.output(&frame, &mut out);
         assert!(matches!(out.panels[..], [PanelUpdate::Remove { id: PREVIEW }]));
     }
 
@@ -957,7 +959,7 @@ mod tests {
             let mut p = Preview::default();
             let mut out = Output::default();
             p.set_file(&format!(r##"{{"name":"a.mp4","label":"MP4","icon":"file:video","tint":"#80D6B0","film":true,"image":{{"id":"cover:1","w":640,"h":360{more}}}"##)).unwrap();
-            p.output(Pose { pos: [-0.5, 0.2, 0.0], rot: [0.0, 0.0, 0.0, 1.0] }, &mut out);
+            p.output(&MainFrame::default(), &mut out);
             let [PanelUpdate::Set { desc, .. }] = &out.panels[..] else { panic!() };
             // The host finds the place by the image, also when it can't be seen.
             desc.display.prims.iter().find_map(|p| if let Primitive::Image(i) = p { (i.id == "cover:1").then_some(i.rect) } else { None }).unwrap()

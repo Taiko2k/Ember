@@ -1210,7 +1210,7 @@ impl Module for Dashboard {
         self.games.output(launcher, u.time_ns, &mut out);
         let beside_rail = rail::drawer_anchor(&frame, self.rail.ui.theme());
         self.gizmos.output(beside_rail, &mut out);
-        self.preview.output(beside_rail, &mut out);
+        self.preview.output(&frame, &mut out);
         self.extra.page.output(&frame, &mut out);
         self.pages.output(&self.frame, &mut out);
         if rebuilt {

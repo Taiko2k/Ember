@@ -40,6 +40,9 @@ pub const CURVE_MAX_HALF_ANGLE: f32 = 2.0;
 /// FEATURES 2.7 / PLAN 3.4: three or more windows curve.
 pub const CURVE_MIN_TILES: usize = 3;
 
+/// Right edge of the Files shortcut column in the page's logical pixels.
+pub const FILE_SHORTCUTS_RIGHT_PX: f32 = 64.0;
+
 /// FEATURES 5.1
 pub const DOCK_LONG_SIDE: f32 = 0.16;
 pub const DOCK_STACK_START: f32 = 0.05;

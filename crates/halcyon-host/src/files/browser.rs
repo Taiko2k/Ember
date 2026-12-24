@@ -7,7 +7,7 @@
 //! file hangs at its end, and past the border it is an object in the hand. Let go over the page it
 //! goes into the folder under the laser, let go in the air it is an object of its own.
 //!
-//! Also the large preview to the left of the system icons ([`PREVIEW_SIGNAL`]), which others may
+//! Also the large preview in front of the system icons ([`PREVIEW_SIGNAL`]), which others may
 //! use while any page is open.
 
 use std::cmp::Reverse;
@@ -895,7 +895,7 @@ impl Files {
         self.browser.folder_at(on).map(Path::to_path_buf)
     }
 
-    /// Shows a file in the large preview to the left of the system icons, or takes it away. The gun's
+    /// Shows a file in the large preview in front of the system icons, or takes it away. The gun's
     /// file wins over the one under the laser.
     pub fn show_preview(&mut self, owner: PreviewOwner, file: Option<PathBuf>) {
         self.browser.wanted[owner as usize] = file;

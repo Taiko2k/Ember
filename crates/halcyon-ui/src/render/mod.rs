@@ -243,6 +243,7 @@ pub struct Renderer {
     atlas_overflow: bool,
     next_raster: Option<(f32, u32)>,
     next_opacity: f32,
+    next_left_opacity: Option<(f32, f32)>,
 }
 
 impl Renderer {
@@ -415,6 +416,7 @@ impl Renderer {
                 atlas_overflow: false,
                 next_raster: None,
                 next_opacity: 1.0,
+                next_left_opacity: None,
             };
             r.inst = r.host_buffer(
                 ((MAX_INSTANCES * STRIDE + MAX_CLIPS * CLIP_STRIDE) * 16) as u64,
@@ -893,6 +895,11 @@ impl Renderer {
         self.next_raster = Some((scale, border));
     }
 
+    /// Multiply the next panel draw's opacity to the left of `x` in logical pixels.
+    pub fn set_next_left_opacity(&mut self, x: f32, opacity: f32) {
+        self.next_left_opacity = Some((x, opacity.clamp(0.0, 1.0)));
+    }
+
     /// Fade the whole panel in the next render call (1 = opaque as drawn).
     pub fn set_next_opacity(&mut self, opacity: f32) {
         self.next_opacity = opacity.clamp(0.0, 1.0);
@@ -1190,6 +1197,7 @@ impl Renderer {
         let Some(env) = self.env_view(env) else {
             self.next_raster = None;
             self.next_opacity = 1.0;
+            self.next_left_opacity = None;
             return Err("unrecognized environment id".into());
         };
         // This renderer owns the uploaded, shader-readable image.
@@ -1211,6 +1219,7 @@ impl Renderer {
     ) -> Res<RenderStats> {
         let raster = self.next_raster.take();
         let opacity = std::mem::replace(&mut self.next_opacity, 1.0);
+        let left_opacity = self.next_left_opacity.take();
         let (scale, border) = raster.unwrap_or((dl.scale, 0));
         let (w, h) = (target.extent.width, target.extent.height);
         if dl.version != DISPLAY_LIST_VERSION {
@@ -1291,7 +1300,7 @@ impl Renderer {
         let atlas = self.atlas_img.image;
         let staging = self.staging.buffer;
         let rot = glass.panel_to_world;
-        let pc = [
+        let mut pc = [
             w as f32,
             h as f32,
             dl.text_gamma,
@@ -1402,16 +1411,32 @@ impl Renderer {
                     height: h - 2 * border,
                 },
             };
-            d.cmd_set_scissor(cmd, 0, &[inset]);
-            d.cmd_push_constants(
-                cmd,
-                this.pipe_layout,
-                vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
-                0,
-                bytemuck::cast_slice(&pc),
-            );
             if n > 0 {
-                d.cmd_draw(cmd, 6, n as u32, 0, 0);
+                let (left_width, left_alpha) = left_opacity.map_or((0, 1.0), |(x, alpha)| {
+                    (((x * scale).round() as u32).min(inset.extent.width), alpha)
+                });
+                // Scissor two disjoint areas so the shortcut column can fade independently.
+                for (offset, width, alpha) in [
+                    (0, left_width, left_alpha),
+                    (left_width, inset.extent.width - left_width, 1.0),
+                ] {
+                    if width == 0 {
+                        continue;
+                    }
+                    let mut scissor = inset;
+                    scissor.offset.x += offset as i32;
+                    scissor.extent.width = width;
+                    pc[3] = opacity * alpha;
+                    d.cmd_set_scissor(cmd, 0, &[scissor]);
+                    d.cmd_push_constants(
+                        cmd,
+                        this.pipe_layout,
+                        vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
+                        0,
+                        bytemuck::cast_slice(&pc),
+                    );
+                    d.cmd_draw(cmd, 6, n as u32, 0, 0);
+                }
             }
             d.cmd_end_rendering(cmd);
             this.barrier(

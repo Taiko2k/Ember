@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use ash::vk;
 use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
+use halcyon_layout::spec::FILE_SHORTCUTS_RIGHT_PX;
 use halcyon_proto::display::{DISPLAY_LIST_VERSION, DisplayList, Primitive};
 use halcyon_proto::{ModuleId, PanelId, Placement};
 use halcyon_ui::render::Renderer;
@@ -43,13 +44,14 @@ const DASHBOARD_RAIL: PanelId = PanelId(7);
 const ICON_RASTER_MULTIPLIER: f32 = 1.4;
 const MIN_PANEL_SPAN: u32 = 64;
 const MAX_PANEL_EXTENT: u32 = 4096;
+const FILES_PAGE: PanelId = crate::files::browser::PANEL;
 /// The dashboard's page panels: apps and monitor, settings, audio, files.
-const PAGES: [PanelId; 4] = [PanelId(6), PanelId(20), PanelId(21), crate::files::browser::PANEL];
+const PAGES: [PanelId; 4] = [PanelId(6), PanelId(20), PanelId(21), FILES_PAGE];
 /// The large preview of a file.
 const PREVIEW: PanelId = crate::files::browser::PREVIEW;
-/// The drawer of gizmos beside the system icons. The large preview stands in front of it, partly
-/// without a plate: meanwhile the drawer is this faint.
+/// The dashboard's gizmo drawer.
 pub const DRAWER: PanelId = PanelId(32);
+/// Opacity of the system icons and Files shortcuts behind a fully open preview.
 const COVERED: f32 = 0.15;
 /// The dashboard's media bars: they come and go with their players.
 pub(super) const MEDIA: [PanelId; 3] = [PanelId(8), PanelId(9), PanelId(10)];
@@ -123,6 +125,7 @@ pub struct Surface {
     ready: bool,
     born: Instant,
     opacity: f32,
+    shortcut_opacity: f32,
     /// The picture to fade out with (fading panels only).
     last: Option<DisplayList>,
     /// Removed at this time, with this opacity.
@@ -157,7 +160,7 @@ pub struct ModulePanels {
     /// File objects are drawn into the lasers layer ([`Self::objects`]) instead of being layers of
     /// their own: there can be many, and each layer costs the runtime time in every frame.
     pub files_in_scene: bool,
-    /// How far the drawer has stepped back behind the preview (0 to 1), and when that was so.
+    /// How far the icons have faded behind the preview (0 to 1), and when that was so.
     covered: (f32, Option<Instant>),
     /// The moving pictures on them.
     pub films: super::film::Films,
@@ -257,9 +260,8 @@ impl ModulePanels {
         key.0 == super::notice::HOST_MODULE || (PAGES.contains(&key.1) || key.1 == PREVIEW || MEDIA.contains(&key.1)) && self.dashboard_curve.is_some_and(|(module, _)| key.0 == module)
     }
 
-    /// The drawer steps back while there is a preview, and comes forward again after it. It does so
-    /// too when it isn't there, so that one that is opened then never shows through the preview.
-    fn cover_drawer(&mut self, retained: &Retained, now: Instant) {
+    /// Fade the icons while the preview is present, even if the Files page is currently closed.
+    fn cover_icons(&mut self, retained: &Retained, now: Instant) {
         let covers = self.dashboard_curve.is_some_and(|(module, _)| retained.panels.contains_key(&(module, PREVIEW)));
         let dt = self.covered.1.map_or(0.0, |t| now.saturating_duration_since(t).as_secs_f32());
         let step = if covers { dt / FADE_IN.as_secs_f32() } else { -dt / FADE_OUT.as_secs_f32() };
@@ -285,6 +287,9 @@ impl ModulePanels {
             let view = glass_view(s.pos, s.rot, s.size_m, head.unwrap_or(s.pos + s.rot * Vec3::Z));
             ui.renderer.set_next_raster(s.scale, PANEL_BORDER);
             ui.renderer.set_next_opacity(s.opacity);
+            if s.shortcut_opacity < 1.0 {
+                ui.renderer.set_next_left_opacity(FILE_SHORTCUTS_RIGHT_PX, s.shortcut_opacity);
+            }
             if let Err(e) = ui.render(dl, s.chain.image(), s.chain.view(), s.extent, view, over_game) {
                 log::error!("[panels] module {} panel {}: fade failed: {e:#}", k.0.0, k.1.0);
                 let mut s = self.map.remove(&k).unwrap();
@@ -315,7 +320,8 @@ impl ModulePanels {
     ) -> Result<()> {
         let head = frames.head.map(|h| h.0);
         self.fade_out(vkc, retained, head, ui, over_game, draw, now)?;
-        self.cover_drawer(retained, now);
+        self.cover_icons(retained, now);
+        let covered_opacity = 1.0 - (1.0 - COVERED) * self.covered.0;
         for (k, p) in &retained.panels {
             let dl = &p.desc.display;
             let dashboard = self.dashboard_curve.filter(|(module, _)| k.0 == *module);
@@ -339,13 +345,14 @@ impl ModulePanels {
             // At least a trace on the first frame: it is submitted as soon as it exists.
             let opacity = if fades {
                 fade_in(now.duration_since(born) + Duration::from_millis(8))
-            } else if k.1 == DRAWER && dashboard.is_some() {
-                1.0 - (1.0 - COVERED) * self.covered.0
+            } else if k.1 == DASHBOARD_RAIL && dashboard.is_some() {
+                covered_opacity
             } else if k.0 == crate::files::MODULE {
                 self.file_opacity.get(&k.1).copied().unwrap_or(1.0)
             } else {
                 1.0
             };
+            let shortcut_opacity = if k.1 == FILES_PAGE && dashboard.is_some() { covered_opacity } else { 1.0 };
             let grow = if fades && k.1 != PREVIEW { GROW_FROM + (1.0 - GROW_FROM) * opacity } else { 1.0 };
             let size = (p.desc.width_m, p.height_m());
             let has_size = size.0.is_finite() && size.1.is_finite() && size.0 > 0.0 && size.1 > 0.0;
@@ -410,6 +417,7 @@ impl ModulePanels {
                 || old.is_some_and(|s| {
                     s.drawn_revision != Some(p.revision)
                         || s.opacity != opacity
+                        || s.shortcut_opacity != shortcut_opacity
                         || s.scale != scale
                         || has_glass
                             && (s.drawn_over_game != over_game
@@ -444,6 +452,9 @@ impl ModulePanels {
             let view = glass_view(pos, rot, size, head.unwrap_or(pos + rot * Vec3::Z));
             ui.renderer.set_next_raster(scale, PANEL_BORDER);
             ui.renderer.set_next_opacity(opacity);
+            if shortcut_opacity < 1.0 {
+                ui.renderer.set_next_left_opacity(FILE_SHORTCUTS_RIGHT_PX, shortcut_opacity);
+            }
             let stats = match ui.render(dl, chain.image(), chain.view(), extent, view, over_game) {
                 Ok(stats) => stats,
                 Err(e) => {
@@ -494,6 +505,7 @@ impl ModulePanels {
                     ready: false,
                     born,
                     opacity,
+                    shortcut_opacity,
                     last: None,
                     dying: None,
                 };
@@ -507,6 +519,7 @@ impl ModulePanels {
             s.logical = dl.size;
             s.size_m = (size.0 * grow, size.1 * grow);
             s.opacity = opacity;
+            s.shortcut_opacity = shortcut_opacity;
             if s.drawn_revision != Some(p.revision) {
                 s.last = fades.then(|| dl.clone());
             }
@@ -538,6 +551,9 @@ impl ModulePanels {
     }
 
     pub fn layers<'a>(&'a self, out: &mut Vec<Layer<'a>>, main_window: Option<&super::placement::WinPanel>) {
+        let preview_visible = self.dashboard_curve.is_some_and(|(module, _)| {
+            self.visible().any(|(key, _)| *key == (module, PREVIEW))
+        });
         for (key, s) in self.visible().filter(|(key, _)| key.0 != super::window_shadow::MODULE) {
             let family = if key.0 == super::window_controls::MODULE {
                 self.window_control_families.get(key.1.0 as usize).copied().unwrap_or(0)
@@ -553,12 +569,17 @@ impl ModulePanels {
                 }
                 continue;
             }
-            // The middle of the preview may be farther away than that of the drawer, but it is in
-            // front of it: they are ordered as one, first the drawer, then the preview and its film.
-            if matches!(key.1, DRAWER | PREVIEW) && self.dashboard_curve.is_some_and(|(module, _)| key.0 == module) {
-                out.push(s.layer(super::film::FAMILY, key.1 == PREVIEW));
-                out.extend(self.films.layer(*key, super::film::FAMILY, true));
-                continue;
+            // The preview and its film draw over the rails even when panel centres sort differently.
+            if preview_visible && self.dashboard_curve.is_some_and(|(module, _)| key.0 == module) {
+                if key.1 == PREVIEW {
+                    out.push(s.layer(super::film::FAMILY, true));
+                    out.extend(self.films.layer(*key, super::film::FAMILY, true));
+                    continue;
+                }
+                if matches!(key.1, DASHBOARD_RAIL | FILES_PAGE) {
+                    out.push(s.layer(super::film::FAMILY, false));
+                    continue;
+                }
             }
             out.push(s.layer(family, family != 0));
         }

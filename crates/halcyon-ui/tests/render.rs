@@ -240,3 +240,42 @@ fn headless_renderer_draws_japanese_fallback_outlines() {
     let pixels = renderer.read_target(&mut target).unwrap();
     assert!(pixels.chunks_exact(4).any(|rgba| rgba[3] != 0));
 }
+
+#[test]
+fn left_opacity_dims_only_the_requested_part_of_the_panel() {
+    let gpu = match HeadlessGpu::new() {
+        Ok(gpu) => gpu,
+        Err(error) => {
+            assert!(std::env::var_os("HALCYON_UI_REQUIRE_VULKAN").is_none(), "{error}");
+            eprintln!("Skipping Vulkan readback: {error}");
+            return;
+        }
+    };
+    let mut renderer = unsafe { Renderer::new(gpu.ctx.clone(), vec![], Box::new(Icons)) }.unwrap();
+    let env = renderer.neutral_environment();
+    let mut display = DisplayList::new([32.0, 16.0], 1.0);
+    display.prims.push(Primitive::Rect {
+        rect: Rect::new(0.0, 0.0, 32.0, 16.0),
+        radii: Radii::default(),
+        fill: Fill::Solid(Rgba::new(255, 255, 255, 255)),
+        border: None,
+        shadow: None,
+    });
+    let (width, height) = Renderer::scaled_target_size(display.size, 2.0, 2);
+    let mut target = renderer.create_target(width, height).unwrap();
+    let alpha = |pixels: &[u8], x: u32| pixels[((8 * width + x) * 4 + 3) as usize];
+
+    renderer.set_next_raster(2.0, 2);
+    renderer.set_next_opacity(0.8);
+    renderer.set_next_left_opacity(12.0, 0.15);
+    renderer.render(&display, &mut target, env, GlassView::default()).unwrap();
+    let pixels = renderer.read_target(&mut target).unwrap();
+    // The split is at 12 logical pixels, scaled by two and offset by the two-pixel border.
+    assert_eq!(alpha(&pixels, 25), 31);
+    assert_eq!(alpha(&pixels, 26), 204);
+
+    renderer.set_next_raster(2.0, 2);
+    renderer.render(&display, &mut target, env, GlassView::default()).unwrap();
+    let pixels = renderer.read_target(&mut target).unwrap();
+    assert_eq!(alpha(&pixels, 25), 255);
+}
