@@ -144,17 +144,20 @@ impl Pad {
         }
     }
 
-    /// Lines kept for it at least, so that nothing moves as the usual hints come and go.
-    pub fn lines(self, hand: usize, part: Part) -> usize {
-        let menu = usize::from(self.part(hand, Button::Menu) == Some(part)) * 2;
-        let back = usize::from(self.part(hand, Button::B) == Some(part)) * 3;
+    /// Lines kept for it, so that nothing moves as hints come and go. What only one hand has counts
+    /// for both, so that they mirror each other.
+    pub fn lines(self, part: Part) -> usize {
+        let on = |button| [0, RIGHT].iter().any(|h| self.part(*h, button) == Some(part));
+        let menu = usize::from(on(Button::Menu)) * 2;
+        let back = usize::from(on(Button::B)) * 3;
         let own = match part {
             Part::Trigger => 2,
-            Part::Stick => 4,
+            Part::Stick => 5,
             Part::Low | Part::Grip => 1,
             Part::High | Part::Menu => 0,
         };
-        (own + menu + back).max(1)
+        // More would leave no room for the others.
+        (own + menu + back).clamp(1, if part == Part::Stick { 6 } else { 3 })
     }
 }
 

@@ -186,7 +186,7 @@ Take "Controls" out of the gizmo drawer. Without a headset, `halcyonctl pads ind
 `steamvr:knuckles`, `steamvr:vive_controller`) sets the controllers it shows; without a name it shows the real ones again.
 `HALCYON_LEGEND_OUT=DIR cargo test -p halcyon-host legend_pictures -- --ignored` draws it straight on for each controller.
 
-- [ ] In the headset: the drawing is that of the controllers in use, the texts can be read at arm's length, and the texts of each hand follow what it points at and holds.
+- [ ] In the headset: the dials have the buttons of the controllers in use, the texts can be read at arm's length and the white does not glare, and the texts of each hand follow what it points at and holds.
 - [ ] Every text is true for the button it is at, also with SteamVR.
 
 ## Media bars

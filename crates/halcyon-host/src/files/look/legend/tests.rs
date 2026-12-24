@@ -84,7 +84,7 @@ fn everything() -> Vec<(String, [Side; 2])> {
 /// The room a mark takes.
 fn mark_box(way: Way, at: Vec2) -> Rect {
     let mut prims = Vec::new();
-    mark(way, at, AMBER, &mut prims);
+    mark(way, at, INK, &mut prims);
     let boxes = prims.iter().map(|p| match p {
         Primitive::Line { from, to, width, .. } => {
             let (a, b, r) = (Vec2::from(*from), Vec2::from(*to), Vec2::splat(width * 0.5));
@@ -101,9 +101,9 @@ fn mark_box(way: Way, at: Vec2) -> Rect {
 fn key(look: &mut Look) -> Rect {
     let mut out = Vec::new();
     look.legend(&Default::default(), Vec2::ZERO, &mut out);
-    let y = SIZE.y - FOOT * 0.5;
-    let runs: Vec<_> = out.iter().filter_map(|p| if let Primitive::Text(r) = p { Some(r) } else { None }).filter(|r| r.size == KEY).collect();
-    let from = runs.iter().map(|r| r.origin[0]).fold(f32::MAX, f32::min) - 25.0;
+    let y = SIZE.y - KEYS;
+    let runs: Vec<_> = out.iter().filter_map(|p| if let Primitive::Text(r) = p { Some(r) } else { None }).filter(|r| (r.origin[1] - y).abs() < KEY).collect();
+    let from = runs.iter().map(|r| r.origin[0]).fold(f32::MAX, f32::min) - 14.0;
     let to = runs.iter().map(|r| r.origin[0]).fold(0.0, f32::max) + look.width("let go", KEY, 500);
     Rect::new(from, y - KEY * 0.6, to - from, KEY * 1.2)
 }
@@ -141,8 +141,8 @@ fn nothing_overlaps_or_crosses_and_all_of_it_is_on_the_panel() {
         let (mut boxes, mut lines, mut controls) = (vec![("dots".to_owned(), dots), ("key".to_owned(), key)], Vec::new(), Vec::new());
         for (hand, side) in sheet.iter().enumerate() {
             let plan = look.plan(side, hand, Vec2::ZERO);
-            let x = SIZE.x * 0.5 + if hand == 0 { -FROM - pads::SIZE.x } else { FROM };
-            boxes.push((format!("drawing {hand}"), Rect::new(x, TOP + DOWN, pads::SIZE.x, pads::SIZE.y)));
+            let (half, up) = pads::arc();
+            boxes.push((format!("drawing {hand}"), Rect::new(plan.dial.x - pads::DIAL, plan.dial.y - up - half.y, 2.0 * pads::DIAL, 2.0 * (up + half.y))));
             boxes.extend(plan.names.iter().map(|n| (format!("name {hand} {:?}", n.0), n.1)));
             boxes.extend(plan.texts.iter().map(|t| (format!("text {hand} {}", t.0), t.1)));
             boxes.extend(plan.marks.iter().flatten().map(|m| (format!("mark {hand} {:?}", m.0), mark_box(m.0, m.1))));
@@ -150,9 +150,18 @@ fn nothing_overlaps_or_crosses_and_all_of_it_is_on_the_panel() {
             for (part, lead) in &plan.leads {
                 lines.extend(lead.windows(2).map(|p| ((hand, *part), [p[0], p[1]])));
             }
-            // Each name says something, and the names are in the order of the controls' lines.
-            assert_eq!(plan.names.len(), side.pad.parts().len());
-            assert!(plan.names.windows(2).all(|n| n[0].1.bottom() < n[1].1.y), "{what}");
+            // The texts are in the order of the buttons, and as many lines as each of them keeps fit.
+            assert_eq!(plan.rows.len(), side.pad.parts().len());
+            for (now, next) in plan.rows.iter().zip(&plan.rows[1..]) {
+                assert!(next.1 - now.1 >= side.pad.lines(now.0) as f32 * LINE - 0.01, "{what}");
+            }
+            let spots: Vec<f32> = plan.controls.iter().map(|c| c.1.y + c.1.h * 0.5).collect();
+            assert!(spots.is_sorted(), "{what}: {spots:?}");
+            // They bend at one angle, twice or not at all.
+            for (part, lead) in &plan.leads {
+                assert!(matches!(lead.len(), 2 | 4), "{what}: {part:?}");
+                assert!(lead.windows(2).all(|p| { let d = (p[1] - p[0]).abs(); d.y < 0.11 || (d.y / d.x - SLOPE).abs() < 0.01 }), "{what}: {part:?} {lead:?}");
+            }
         }
         for (i, (name, r)) in boxes.iter().enumerate() {
             for (other, o) in &boxes[..i] {
@@ -185,22 +194,24 @@ fn nothing_overlaps_or_crosses_and_all_of_it_is_on_the_panel() {
 }
 
 #[test]
-fn every_controller_is_drawn_and_holds_its_buttons() {
+fn every_dial_holds_its_buttons_and_the_arcs_are_where_their_boxes_are() {
     for name in PADS {
         let pad = Pad::named(name).unwrap();
-        for left in [true, false] {
-            for part in ["", "-trigger", "-grip"] {
-                let svg = super::super::icon_svg(&pads::id(pad.model, left, part)).unwrap();
-                assert_eq!(svg.contains("scale(-1 1)"), left, "{name} {part}: true mirror images");
+        for part in pad.parts() {
+            match pads::round(pad, *part) {
+                Some((at, r)) => assert!(at.length() + r < pads::DIAL, "{name} {part:?}"),
+                None => assert!(matches!(part, Part::Trigger | Part::Grip)),
             }
         }
-        for part in pad.parts() {
-            let c = pads::control(pad.model, *part);
-            assert!(c.at.x - c.half.x > 0.0 && c.at.x + c.half.x < pads::SIZE.x && c.at.y - c.half.y > 0.0 && c.at.y + c.half.y < pads::SIZE.y, "{name} {part:?}");
-            assert_eq!(c.at.x > pads::SIDE, *part == Part::Trigger, "{name}: the trigger is shown from the side");
+    }
+    let (half, up) = pads::arc();
+    assert!(up - half.y < pads::DIAL && up + half.y > pads::DIAL && half.max_element() < pads::HALF);
+    for part in [Part::Trigger, Part::Grip] {
+        for band in [Band::All, Band::Idle, Band::Active] {
+            assert!(super::super::icon_svg(&pads::id(part, band)).is_some());
         }
     }
-    assert!(pads::svg("index-up").is_none() && pads::svg("other-left").is_none());
+    assert!(pads::svg("trigger-up").is_none() && pads::svg("other").is_none());
 }
 
 #[test]
@@ -221,14 +232,15 @@ fn the_usual_texts_are_not_cut_and_what_has_no_room_is_counted() {
 }
 
 #[test]
-fn no_name_moves_as_the_usual_hints_come_and_go() {
+fn nothing_moves_whatever_the_buttons_do() {
     let mut look = Look::new();
     for name in PADS {
         let pad = Pad::named(name).unwrap();
         for hand in [0, 1] {
-            let mut names = contexts().iter().map(|(_, both)| look.plan(&side(pad, &both[hand]), hand, Vec2::ZERO).names);
-            let first = names.next().unwrap();
-            assert!(names.all(|n| n == first), "{name}");
+            let usual = contexts().iter().map(|(_, both)| side(pad, &both[hand]));
+            let mut places = usual.chain([worst(pad)]).map(|side| look.plan(&side, hand, Vec2::ZERO)).map(|p| (p.controls, p.names, p.rows));
+            let first = places.next().unwrap();
+            assert!(places.all(|p| p == first), "{name}");
         }
     }
 }
@@ -248,6 +260,29 @@ fn list(look: &mut Look, sheet: [Side; 2], hash: u64) -> DisplayList {
     list
 }
 
+/// Pressed buttons, and as much as there can be with real texts.
+fn told_by_hand(pad: Pad) -> [(&'static str, [Side; 2]); 2] {
+    use Button::*;
+    use Way::*;
+    let side = |down: &[Button], hints: &[(Button, Way, &'static str)]| Side {
+        pad,
+        hints: hints.iter().map(|&(button, way, text)| Hint::new(button, way, text)).collect(),
+        down: down.iter().fold(0, |d, b| d | 1 << *b as u8),
+    };
+    let full = [
+        (Trigger, Press, "Close settings"), (Trigger, Hold, "Drag corner"), (Stick, Up, "Further"), (Stick, Down, "Closer"), (Stick, HoldDown, "Drag to move"),
+        (Stick, Left, "Copy instead"), (Stick, Right, "Move instead"), (B, Press, "Right-click"), (B, Hold, "Dictate"), (B, DoubleHold, "Move space"),
+        (A, Press, "Cut the line"), (A, Hold, "Close settings"), (Menu, Press, "Hide"), (Menu, Hold, "Screenshot"), (Grip, Release, "Add to folder"),
+    ];
+    [
+        ("pressed", [
+            side(&[B, Stick], &[(B, Release, "Stop moving"), (Menu, Press, "Hide"), (Menu, Hold, "Screenshot"), (Stick, UpDown, "Scroll")]),
+            side(&[Trigger, A], &[(Trigger, Release, "Add to folder"), (B, Hold, "Dictate"), (B, DoubleHold, "Ask agent"), (A, Release, "Drop"), (Grip, Press, "Grab"), (Stick, UpDown, "Scroll")]),
+        ]),
+        ("full", [side(&[Grip], &full), side(&[Grip, Menu], &full)]),
+    ]
+}
+
 /// To look at the legend straight on, in its full size, without a headset:
 /// `HALCYON_LEGEND_OUT=DIR cargo test -p halcyon-host legend_pictures -- --ignored`
 #[test]
@@ -262,7 +297,7 @@ fn legend_pictures() {
     }
     let dir = std::path::PathBuf::from(std::env::var_os("HALCYON_LEGEND_OUT").expect("HALCYON_LEGEND_OUT"));
     let (mut look, hash) = (Look::new(), Fonts::embedded().table_info().hash);
-    for (name, model) in [("index", Model::Index), ("touch", Model::Touch), ("wand", Model::Wand), ("generic", Model::Generic)] {
+    for (name, model) in [("index", Model::Index), ("touch", Model::Touch), ("wand", Model::Wand), ("generic", Model::Generic), ("simple", Model::Generic)] {
         let pad = Pad::named(if name == "wand" { "steamvr:vive_controller" } else { name }).unwrap();
         assert_eq!(pad.model, model);
         for (what, [left, right]) in contexts() {
@@ -271,6 +306,9 @@ fn legend_pictures() {
             picture(&list(&mut look, sheet, hash), Icons, &dir.join(format!("{name}-{}.png", what.replace(' ', "-"))));
         }
         picture(&list(&mut look, [worst(pad), worst(pad)], hash), Icons, &dir.join(format!("{name}-everything.png")));
+        for (what, sheet) in told_by_hand(pad) {
+            picture(&list(&mut look, sheet, hash), Icons, &dir.join(format!("{name}-{what}.png")));
+        }
     }
 
     fn picture(dl: &DisplayList, icons: Icons, path: &std::path::Path) {
