@@ -308,6 +308,12 @@ pub struct DisplayList {
 }
 
 impl DisplayList {
+    /// How many primitives at the start are a plate behind everything else: 1 or 0.
+    pub fn back_plate(&self) -> usize {
+        let plate = |p: &Primitive| matches!(p, Primitive::Rect { rect, fill, shadow: None, .. } if *fill != Fill::None && [rect.x, rect.y, rect.w, rect.h] == [0.0, 0.0, self.size[0], self.size[1]]);
+        usize::from(self.prims.len() > 1 && self.prims.first().is_some_and(plate))
+    }
+
     pub fn new(size: [f32; 2], scale: f32) -> Self {
         DisplayList {
             version: DISPLAY_LIST_VERSION,

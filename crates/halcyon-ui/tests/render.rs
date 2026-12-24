@@ -278,4 +278,20 @@ fn left_opacity_dims_only_the_requested_part_of_the_panel() {
     renderer.render(&display, &mut target, env, GlassView::default()).unwrap();
     let pixels = renderer.read_target(&mut target).unwrap();
     assert_eq!(alpha(&pixels, 25), 255);
+
+    // A plate behind everything stays, without a seam: only what lies on it fades.
+    let Primitive::Rect { fill, .. } = &mut display.prims[0] else { panic!() };
+    *fill = Fill::Solid(Rgba::new(255, 255, 255, 51));
+    display.prims.push(Primitive::Rect {
+        rect: Rect::new(8.0, 0.0, 4.0, 16.0),
+        radii: Radii::default(),
+        fill: Fill::Solid(Rgba::new(255, 255, 255, 255)),
+        border: None,
+        shadow: None,
+    });
+    renderer.set_next_raster(2.0, 2);
+    renderer.set_next_left_opacity(12.0, 0.0);
+    renderer.render(&display, &mut target, env, GlassView::default()).unwrap();
+    let pixels = renderer.read_target(&mut target).unwrap();
+    assert_eq!([10, 22, 25, 26, 40].map(|x| alpha(&pixels, x)), [51; 5]);
 }

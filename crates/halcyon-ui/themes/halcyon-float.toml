@@ -79,6 +79,14 @@ card = "#141820"
 card_border = "#E9EEF52D"
 card_rule = "#E9EEF52D"     # lines between the rows of a card, outlines inside it
 
+# The sheet behind the file manager: barely there, a little lighter at its top (the last two digits
+# are the opacity). Colours are mixed in linear light, where a pale colour shows far more over the
+# dark than its opacity says, and a dark one less over something bright.
+files_plate_top = "#232F3539"
+files_plate_body = "#1A232939"
+files_plate_rim = "#E9EEF505"
+files_halo = "#000000E1"       # the shadow of its letters and symbols
+
 [dims]
 dashboard.curve_radius_m = 3.0
 space.xs = 4
@@ -271,6 +279,12 @@ stops = [[0.0, "glow"], [1.0, "glow@0"]]
 [fills.panel_flat]
 kind = "solid"
 color = "bg"
+
+[fills.files_plate]
+kind = "linear"
+from = [0.0, 0.0]
+to = [0.0, 1.0]
+stops = [[0.0, "files_plate_top"], [0.45, "files_plate_body"], [1.0, "files_plate_body"]]
 
 [fills.window_mode_selected]
 kind = "radial"

@@ -895,7 +895,8 @@ impl Renderer {
         self.next_raster = Some((scale, border));
     }
 
-    /// Multiply the next panel draw's opacity to the left of `x` in logical pixels.
+    /// Multiply the next panel draw's opacity to the left of `x` in logical pixels. A plate behind
+    /// everything ([`DisplayList::back_plate`]) stays as it is, or it would show a seam there.
     pub fn set_next_left_opacity(&mut self, x: f32, opacity: f32) {
         self.next_left_opacity = Some((x, opacity.clamp(0.0, 1.0)));
     }
@@ -1257,6 +1258,8 @@ impl Renderer {
         let t0 = std::time::Instant::now();
         let mut stats = RenderStats::default();
         let n = self.prepare_instances(dl, scale, &mut stats)?;
+        // It is a single instance, and the first one.
+        let plate = dl.back_plate().min(n);
         stats.instances = n;
         stats.build_ms = t0.elapsed().as_secs_f32() * 1000.0;
         self.write_descriptors(env);
@@ -1416,11 +1419,12 @@ impl Renderer {
                     (((x * scale).round() as u32).min(inset.extent.width), alpha)
                 });
                 // Scissor two disjoint areas so the shortcut column can fade independently.
-                for (offset, width, alpha) in [
-                    (0, left_width, left_alpha),
-                    (left_width, inset.extent.width - left_width, 1.0),
+                for (offset, width, first, count, alpha) in [
+                    (0, left_width, 0, plate, 1.0),
+                    (0, left_width, plate, n - plate, left_alpha),
+                    (left_width, inset.extent.width - left_width, 0, n, 1.0),
                 ] {
-                    if width == 0 {
+                    if width == 0 || count == 0 {
                         continue;
                     }
                     let mut scissor = inset;
@@ -1435,7 +1439,7 @@ impl Renderer {
                         0,
                         bytemuck::cast_slice(&pc),
                     );
-                    d.cmd_draw(cmd, 6, n as u32, 0, 0);
+                    d.cmd_draw(cmd, 6, count as u32, 0, first as u32);
                 }
             }
             d.cmd_end_rendering(cmd);
