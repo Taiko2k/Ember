@@ -12,9 +12,9 @@ Created with the assistance of Astra and Opus. You are the tester.
 
 ## Features
 
- - View your apps in high resolution with proper UI scaling.
- - Launch apps and move windows between your VR environment and your desktop.
- - Drag files out of a window into VR, keep them as objects, and drop them into other windows
+ - View your apps in high resolution with proper UI scaling
+ - Launch apps and move windows between your VR environment and your desktop
+ - Manage your files, move them in 3D space
  - Playspace mover (tap and hold `B`, Monado only)
  - Dictation support (hold `Y`)
  - Audio device patchbay with auto switching
@@ -72,26 +72,20 @@ Point at a window with either controller's laser.
 | `B` on object | Dismiss object |
 | Trigger, or `A` while holding object | Activate/Preview object |
 
-### Other actions
+### File tutorial
 
-| Input | Action |
-|---|---|
-| Drag a file off its window and let go | The file becomes an object |
-| Hold the trigger on a running app in the dock | Context menu |
-| Thumbstick up / down on gripped object | Push away or pull closer |
-| Thumbstick up while holding a file and aiming at the file manager, a folder or a window (gray laser) | Send the file there; let go to drop it |
-| Thumbstick down while dragging a file with the laser | Take the file into your hand |
+ - Open the file manager from the main system tab
+ - Hover over a file and pull trigger initiate drag
+ - Pull thumb stick ⬇ to pull file to your hand
+ - Release to free object in 3D space (it is a reference to a file location)
+ - Grab object using grip
+ - Push thumb stick ⬆ to send to another surface
+ - **OR** drag copy or move nodes to target location
+ - For floating objects you want to dismiss, aim pointer and press **Y**
 
 
 On SteamVR, click the right thumbstick to show or hide the dashboard (Index controllers; [others use a menu button](crates/halcyon-host/README.md#steamvr-openvr-overlay)). Moving the playspace isn't available there.
 
-### Display language
-
-Halcyon follows the desktop session’s message language by default. On a Japanese
-session, the launcher, Settings and status date appear in Japanese. Use
-**Settings → Language** to choose **System language**, **English** or **日本語**.
-The choice applies immediately and is saved in the Halcyon settings file. Japanese
-filenames and window titles can display in either language.
 
 ## Uninstall
 
