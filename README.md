@@ -6,7 +6,7 @@ It works on Linux (GNOME or KDE Plasma) with Monado (OpenXR) or SteamVR (OpenVR)
 
 Windows can be placed from your desktop into the VR environment and back again. This is achieved using a bridge extension to your desktop.
 
-Note: This is a vibe code project. It has undergone little testing and may blow up your computer. If you do decide to run this, tell me how it went :)
+Created with the assistance of Astra and Opus. You are the tester.
 
 ![Halcyon’s dashboard in Aurora with Files open in dark mode showing sample folders and files](data/branding/halcyon-xr-files.webp)
 
