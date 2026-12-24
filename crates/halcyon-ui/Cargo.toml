@@ -9,7 +9,7 @@ license.workspace = true
 default = ["embed-font"]
 # Native Vulkan renderer for display lists (host side). Not for wasm.
 render = ["dep:ash", "dep:shaderc", "dep:resvg", "dep:swash", "dep:png", "dep:bytemuck"]
-# Embed the bundled OFL-licensed Adwaita Sans. Custom font sets can be supplied separately.
+# Embed the OFL-licensed Adwaita Sans and Japanese fallback fonts. Custom font sets can be supplied separately.
 embed-font = []
 
 [[bin]]

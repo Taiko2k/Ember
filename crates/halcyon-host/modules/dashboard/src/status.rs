@@ -4,6 +4,7 @@
 //! through libmonado); a device that reports none is left out, and the row shows only the
 //! clock when nothing reports. A charge of 20% or less turns amber.
 
+use halcyon_l10n::{FluentArgs, Language};
 use halcyon_proto::{Command, CommandId, CommandKind, Output, PanelDesc, PanelId, PanelUpdate, Placement, Pose};
 use halcyon_ui::{AlignItemsReexport as Align, Div, Fonts, Id, PanelSize, Theme, Ui};
 use serde::Deserialize;
@@ -52,11 +53,11 @@ pub fn parse_batteries(json: &str) -> Vec<Battery> {
     serde_json::from_str(json).unwrap_or_default()
 }
 
-/// "Sat 19 Dec" for local time.
-pub fn date_text(unix_s: i64, utc_offset_s: i32) -> String {
+/// The status strip’s date in local time.
+fn date_text(language: Language, unix_s: i64, utc_offset_s: i32) -> String {
     let days = (unix_s + utc_offset_s as i64).div_euclid(86_400);
     // 1970-01-01 was a Thursday.
-    let weekday = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"][days.rem_euclid(7) as usize];
+    let weekday = ["status-thu", "status-fri", "status-sat", "status-sun", "status-mon", "status-tue", "status-wed"][days.rem_euclid(7) as usize];
     // Civil date from days since the epoch (proleptic Gregorian).
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
@@ -66,8 +67,11 @@ pub fn date_text(unix_s: i64, utc_offset_s: i32) -> String {
     let mp = (5 * doy + 2) / 153;
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    format!("{weekday} {day} {}", MONTHS[(month - 1) as usize])
+    let mut args = FluentArgs::new();
+    args.set("weekday", language.text(weekday));
+    args.set("day", day);
+    args.set("month", month);
+    language.message("status-date", Some(&args)).into_owned()
 }
 
 pub struct Status {
@@ -76,6 +80,7 @@ pub struct Status {
     date: Option<Id>,
     batteries: Vec<Battery>,
     time: (i64, i32),
+    language: Language,
     rebuild: bool,
     sent: Option<(Pose, [f32; 2])>,
     next_poll: u64,
@@ -90,6 +95,7 @@ impl Status {
             date: None,
             batteries: Vec::new(),
             time: (0, 0),
+            language: Language::En,
             rebuild: true,
             sent: None,
             next_poll: 0,
@@ -106,13 +112,18 @@ impl Status {
         }
     }
 
+    pub fn set_language(&mut self, language: Language) {
+        self.language = language;
+        self.set_time(self.time.0, self.time.1);
+    }
+
     pub fn set_time(&mut self, unix_s: i64, utc_offset_s: i32) {
         self.time = (unix_s, utc_offset_s);
         if let Some(c) = self.clock {
             self.ui.set_text(c, &crate::model::clock_text(unix_s, utc_offset_s));
         }
         if let Some(d) = self.date {
-            self.ui.set_text(d, &date_text(unix_s, utc_offset_s));
+            self.ui.set_text(d, &date_text(self.language, unix_s, utc_offset_s));
         }
     }
 
@@ -169,7 +180,7 @@ impl Status {
         // Boxes line up by their bottom edge, so the big clock's letters sit higher than the small texts'.
         // Padding (not margin, which a bottom-aligned box ignores) raises the others by the difference.
         let date = ui.add(time, Div::new().pad_ltrb(0.0, 0.0, 0.0, BASELINE_LIFT));
-        self.date = Some(ui.label(date, &date_text(self.time.0, self.time.1), "status_date"));
+        self.date = Some(ui.label(date, &date_text(self.language, self.time.0, self.time.1), "status_date"));
         for b in &self.batteries {
             let group = ui.add(row, Div::new().pad_ltrb(0.0, 0.0, 0.0, BASELINE_LIFT));
             let cell = floating(ui, group);
@@ -259,10 +270,11 @@ mod tests {
 
     #[test]
     fn dates() {
-        assert_eq!(date_text(0, 0), "Thu 1 Jan");
+        assert_eq!(date_text(Language::En, 0, 0), "Thu 1 Jan");
+        assert_eq!(date_text(Language::Ja, 0, 0), "1月1日（木）");
         // 2026-12-19 12:00 UTC
-        assert_eq!(date_text(1_797_681_600, 0), "Sat 19 Dec");
-        assert_eq!(date_text(1_797_724_799, 3600), "Sun 20 Dec", "local time");
+        assert_eq!(date_text(Language::En, 1_797_681_600, 0), "Sat 19 Dec");
+        assert_eq!(date_text(Language::En, 1_797_724_799, 3600), "Sun 20 Dec", "local time");
     }
 
     #[test]

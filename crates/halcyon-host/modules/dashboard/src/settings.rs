@@ -7,6 +7,7 @@
 //!
 //! Audio devices and their restore on exit belong to the Patch Bay (audio routing) page.
 
+use halcyon_l10n::{FluentArgs, Language, Preference};
 use serde::Deserialize;
 use halcyon_proto::{Button, Command, CommandId, CommandKind, Event, Hand, Output, PanelDesc, PanelId, PanelUpdate, Placement, PointerKind, Pose, SoundCue};
 use halcyon_ui::display::{Fill, Rgba, Stop};
@@ -35,6 +36,8 @@ const SKY_H: f32 = 104.0;
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Values {
+    pub language: Preference,
+    pub ui_language: Language,
     pub afterglow: bool,
     pub afterglow_unavailable: bool,
     pub agent: bool,
@@ -50,7 +53,7 @@ pub struct Values {
 
 impl Default for Values {
     fn default() -> Self {
-        Values { afterglow: false, afterglow_unavailable: false, agent: false, sounds: true, key_sounds: true, hover_haptics: true, block_game_input: true, screenshot_shortcut: true, web_covers: true, ui_sound_commands: false }
+        Values { language: Preference::System, ui_language: Language::En, afterglow: false, afterglow_unavailable: false, agent: false, sounds: true, key_sounds: true, hover_haptics: true, block_game_input: true, screenshot_shortcut: true, web_covers: true, ui_sound_commands: false }
     }
 }
 
@@ -103,27 +106,15 @@ impl Field {
         }
     }
 
-    fn title(self) -> &'static str {
+    fn messages(self) -> (&'static str, &'static str) {
         match self {
-            Field::Agent => "Voice agent",
-            Field::Sounds => "UI sounds",
-            Field::KeySounds => "Keyboard key sounds",
-            Field::HoverHaptics => "Hover haptics",
-            Field::BlockGameInput => "Block game input",
-            Field::ScreenshotShortcut => "Screenshot shortcut",
-            Field::WebCovers => "Load covers from the web",
-        }
-    }
-
-    fn help(self) -> &'static str {
-        match self {
-            Field::Agent => "The agent orb, its bubbles and its voice shortcut.",
-            Field::Sounds => "Soft ticks for hover, clicks and slider steps.",
-            Field::KeySounds => "A click for each key on the VR keyboard.",
-            Field::HoverHaptics => "A light pulse when the laser reaches a control.",
-            Field::BlockGameInput => "Stop controller input reaching the game while you point at Halcyon.",
-            Field::ScreenshotShortcut => "Hold the system button to save a screenshot to Pictures/Halcyon.",
-            Field::WebCovers => "Some players only link to them.",
+            Field::Agent => ("settings-voice-agent", "settings-voice-agent-help"),
+            Field::Sounds => ("settings-ui-sounds", "settings-ui-sounds-help"),
+            Field::KeySounds => ("settings-key-sounds", "settings-key-sounds-help"),
+            Field::HoverHaptics => ("settings-hover-haptics", "settings-hover-haptics-help"),
+            Field::BlockGameInput => ("settings-block-input", "settings-block-input-help"),
+            Field::ScreenshotShortcut => ("settings-screenshot", "settings-screenshot-help"),
+            Field::WebCovers => ("settings-web-covers", "settings-web-covers-help"),
         }
     }
 
@@ -162,6 +153,7 @@ pub struct Page {
     skies: Vec<(Id, bool)>,
     agents: Agents,
     agent_buttons: Vec<(Id, String)>,
+    language_buttons: Vec<(Id, Preference)>,
     over_game: bool,
     /// The App UI scale slider: the desktop's selectable scales, the current one's
     /// index, and the slider and its readout. The scale is applied when the slider is let go.
@@ -192,6 +184,7 @@ impl Page {
             skies: Vec::new(),
             agents: Agents::default(),
             agent_buttons: Vec::new(),
+            language_buttons: Vec::new(),
             over_game: false,
             ui_scales: Vec::new(),
             ui_index: 0,
@@ -239,6 +232,7 @@ impl Page {
             self.switches.clear();
             self.skies.clear();
             self.agent_buttons.clear();
+            self.language_buttons.clear();
             self.ui_slider = None;
             self.ui_readout = None;
             self.rebuild = true;
@@ -248,7 +242,8 @@ impl Page {
 
     /// The host's values (also its answer to a switch).
     pub fn set_values(&mut self, v: Values) {
-        self.rebuild |= self.values.afterglow != v.afterglow || self.values.afterglow_unavailable != v.afterglow_unavailable;
+        self.rebuild |= self.values.afterglow != v.afterglow || self.values.afterglow_unavailable != v.afterglow_unavailable
+            || self.values.language != v.language || self.values.ui_language != v.ui_language;
         self.values = v;
         for (id, f) in &self.switches {
             self.ui.set_switch(*id, f.get(&v));
@@ -300,6 +295,7 @@ impl Page {
 
     fn interactive(&self, id: Id) -> bool {
         self.switches.iter().any(|(i, _)| *i == id) || self.skies.iter().any(|(i, _)| *i == id) || self.agent_buttons.iter().any(|(i, _)| *i == id)
+            || self.language_buttons.iter().any(|(i, _)| *i == id)
     }
 
     pub fn pointer(&mut self, hand: Hand, x: f32, y: f32, kind: PointerKind, out: &mut Output) {
@@ -377,6 +373,15 @@ impl Page {
                         });
                         self.feedback(out, hand, true);
                     }
+                    if let Some(&(_, language)) = self.language_buttons.iter().find(|(i, _)| *i == id)
+                        && language != self.values.language
+                    {
+                        out.commands.push(Command {
+                            id: CommandId(0),
+                            kind: CommandKind::SetSetting { key: KEY.into(), value_json: serde_json::json!({ "language": language }).to_string() },
+                        });
+                        self.feedback(out, hand, true);
+                    }
                     if let Some((_, agent)) = self.agent_buttons.iter().find(|(i, _)| *i == id)
                         && *agent != self.agents.agent_backend
                     {
@@ -413,10 +418,18 @@ impl Page {
             }
             let row = ui.add(card, Div::new().row().items(Align::CENTER).w_pct(1.0).gap(ui.dim("space.md")));
             let text = ui.add(row, Div::new().col().w(0.0).grow(1.0).gap(2.0));
-            ui.label(text, f.title(), "card_row");
+            let (title, help_message) = f.messages();
+            let language = self.values.ui_language;
+            ui.label(text, &language.text(title), "card_row");
             let help = ui.text_style("card_help");
             let missing = self.agents.offered().find(|a| *f == Field::Agent && a.id == self.agents.agent_backend && !a.installed);
-            let line = missing.map_or(f.help().to_string(), |a| format!("The `{}` program is not installed.", a.id));
+            let line = if let Some(agent) = missing {
+                let mut args = FluentArgs::new();
+                args.set("program", agent.id.as_str());
+                language.message("settings-missing-program", Some(&args))
+            } else {
+                language.text(help_message)
+            };
             ui.label_styled(text, &line, help, 0.0, true);
             let switch = ui.switch(row, f.get(&self.values));
             self.switches.push((switch, *f));
@@ -480,14 +493,34 @@ impl Page {
         }
     }
 
+    fn language_choices(&mut self, card: Id) {
+        let ui = &mut self.ui;
+        let row = ui.add(card, Div::new().row().items(Align::CENTER).w_pct(1.0).gap(ui.dim("space.xs")));
+        ui.label(row, &self.values.ui_language.text("settings-language"), "card_row");
+        for preference in Preference::ALL {
+            let button = Div::new().grow(1.0).h(40.0).center().radius(ui.dim("radius.md"))
+                .press(ui.fill("press_fill")).lift(LIFT);
+            let button = if preference == self.values.language {
+                button.fill(ui.fill("selected_fill")).border(2.0, ui.color("selected_border"))
+            } else {
+                button.border(1.0, ui.color("card_rule"))
+            };
+            let id = ui.add(row, button);
+            ui.label(id, &preference.label(self.values.ui_language), "card_help");
+            self.language_buttons.push((id, preference));
+        }
+    }
+
     fn build(&mut self) {
         self.ui.clear();
         self.switches.clear();
         self.skies.clear();
         self.agent_buttons.clear();
+        self.language_buttons.clear();
         self.ui_slider = None;
         self.ui_readout = None;
         self.rebuild = false;
+        let language = self.values.ui_language;
         let smoke = if self.over_game { 1.0 } else { 0.0 };
         let ui = &mut self.ui;
         let (width, pad, gap) = (ui.dim("page.width"), ui.dim("page.pad"), ui.dim("page.gap"));
@@ -497,23 +530,23 @@ impl Page {
         let board = ui.add(root, Div::new().row().items(Align::FLEX_START).w(width).pad(pad).gap(gap));
         let [first, second, third] = std::array::from_fn(|_| ui.add(board, Div::new().col().w(column_w).gap(gap)));
 
-        let feedback = Self::card(ui, first, "Feedback", smoke);
+        let feedback = Self::card(ui, first, &language.text("settings-feedback"), smoke);
         self.switch_rows(feedback, &FEEDBACK);
-        let agent = Self::card(&mut self.ui, first, "Agent", smoke);
+        let agent = Self::card(&mut self.ui, first, &language.text("settings-agent"), smoke);
         self.switch_rows(agent, &[Field::Agent]);
         self.agent_choices(agent);
 
-        let sky = Self::card(&mut self.ui, second, "Sky", smoke);
+        let sky = Self::card(&mut self.ui, second, &language.text("settings-sky"), smoke);
         self.sky(sky, false, "Aurora", "asset:sky-aurora", inner_w);
         if !self.values.afterglow_unavailable {
             self.sky(sky, true, "Afterglow", "asset:sky-afterglow", inner_w);
         } else {
-            self.ui.label(sky, "Afterglow is unavailable this session.", "card_help");
+            self.ui.label(sky, &language.text("settings-afterglow-unavailable"), "card_help");
         }
 
-        let controls = Self::card(&mut self.ui, third, "Controls", smoke);
+        let controls = Self::card(&mut self.ui, third, &language.text("settings-controls"), smoke);
         self.switch_rows(controls, &CONTROLS);
-        let display = Self::card(&mut self.ui, second, "Display", smoke);
+        let display = Self::card(&mut self.ui, second, &language.text("settings-display"), smoke);
         self.switch_rows(display, &[Field::WebCovers]);
         if self.ui_scales.len() > 1 {
             let ui = &mut self.ui;
@@ -521,7 +554,7 @@ impl Page {
             ui.add(display, Div::new().h(ui.dim("border.hair")).w_pct(1.0).fill(rule).no_shrink());
             let row = ui.add(display, Div::new().row().items(Align::CENTER).w_pct(1.0).gap(ui.dim("space.md")));
             let text = ui.add(row, Div::new().col().w(0.0).grow(1.0));
-            ui.label(text, "App UI scale", "card_row");
+            ui.label(text, &language.text("settings-app-scale"), "card_row");
             let value = self.ui_scales.get(self.ui_index).map(|s| format!("{:.0}%", s * 100.0)).unwrap_or_default();
             self.ui_readout = Some(ui.label(row, &value, "readout"));
             let track = ui.add(display, Div::new().row().items(Align::CENTER).w_pct(1.0));
@@ -530,12 +563,16 @@ impl Page {
         }
 
         let ui = &mut self.ui;
-        let about = Div::new().col().items(Align::CENTER).w_pct(1.0).pad(ui.dim("space.lg")).gap(ui.dim("space.xs")).card(ui.theme(), smoke);
-        let about = ui.add(third, about);
-        ui.icon(about, "asset:halcyon-icon", 96.0, None);
-        ui.label(about, "Halcyon", "heading");
-        ui.label(about, "by Taiko2k", "card_help");
-        ui.label(about, "GNU GPL v3 or later", "card_help");
+        let about = ui.add(third, Div::new().col().w_pct(1.0).pad(ui.dim("space.lg")).gap(ui.dim("page.card_gap")).card(ui.theme(), smoke));
+        let brand = ui.add(about, Div::new().row().items(Align::CENTER).gap(ui.dim("space.md")));
+        ui.icon(brand, "asset:halcyon-icon", 64.0, None);
+        let credits = ui.add(brand, Div::new().col());
+        ui.label(credits, "Halcyon", "heading");
+        ui.label(credits, &language.text("settings-author"), "card_help");
+        ui.label(credits, &language.text("settings-license"), "card_help");
+        let rule = ui.fill("card_rule");
+        ui.add(about, Div::new().h(ui.dim("border.hair")).w_pct(1.0).fill(rule).no_shrink());
+        self.language_choices(about);
     }
 
     pub fn output(&mut self, frame: &MainFrame, out: &mut Output) {
@@ -734,6 +771,24 @@ mod tests {
             assert_eq!(set_settings(&out), vec![serde_json::json!({ field.key(): on }).to_string()]);
             assert_eq!(field.get(&p.page.values), on);
         }
+    }
+
+    #[test]
+    fn language_choice_sends_the_preference_and_japanese_fits_the_board() {
+        let mut p = opened();
+        let (id, _) = p.page.language_buttons.iter().find(|(_, choice)| *choice == Preference::Ja).unwrap();
+        let r = p.page.ui.rect(*id);
+        let mut out = Output::default();
+        click(&mut p, PAGE, (r.x + r.w * 0.5, r.y + r.h * 0.5), &mut out);
+        assert_eq!(set_settings(&out), [r#"{"language":"ja"}"#]);
+
+        p.event(&settings(r#"{"language":"ja","ui_language":"ja"}"#), &mut out);
+        show(&mut p);
+        let display = p.page.ui.current().unwrap();
+        let [w, h] = display.size;
+        let frame = MainFrame::default().size;
+        assert!(h / w <= frame.y / frame.x, "the Japanese board is {w} x {h} px");
+        assert!(display.prims.iter().any(|p| matches!(p, halcyon_ui::display::Primitive::Text(run) if run.font.0 == 1)));
     }
 
     #[test]

@@ -27,6 +27,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use halcyon_layout::{LayoutSettings, crossed_unity};
+use halcyon_l10n::FluentArgs;
 use halcyon_proto::display::Primitive;
 use halcyon_proto::guest::{LOG_INFO, LOG_WARN, Module, log_string};
 use halcyon_proto::object::{ObjectKind, ObjectRef, ObjectUpdate};
@@ -129,19 +130,19 @@ impl Rail {
             Rail::Power => "icon:power",
         }
     }
-    fn label(self) -> &'static str {
+    fn message(self) -> &'static str {
         match self {
-            Rail::Home => "Windows",
-            Rail::HideAll => "Minimize all",
-            Rail::Apps => "All apps",
-            Rail::Desktop => "Desktop mirroring",
-            Rail::Files => "Files",
-            Rail::Audio => "Audio routing",
-            Rail::Monitor => "System monitor",
-            Rail::Keyboard => "Keyboard",
-            Rail::Gizmos => "Gizmos",
-            Rail::Settings => "Settings",
-            Rail::Power => "Quit Halcyon",
+            Rail::Home => "rail-windows",
+            Rail::HideAll => "rail-minimize",
+            Rail::Apps => "rail-apps",
+            Rail::Desktop => "rail-desktop",
+            Rail::Files => "rail-files",
+            Rail::Audio => "rail-audio",
+            Rail::Monitor => "rail-monitor",
+            Rail::Keyboard => "rail-keyboard",
+            Rail::Gizmos => "rail-gizmos",
+            Rail::Settings => "rail-settings",
+            Rail::Power => "rail-quit",
         }
     }
     fn id(self) -> &'static str {
@@ -405,7 +406,7 @@ impl Dashboard {
     fn tooltip_text(&self, t: Target) -> Option<String> {
         match t {
             Target::Item(i) => self.st.items.get(i).map(Item::tooltip),
-            Target::Rail(r) => Some(r.label().to_string()),
+            Target::Rail(r) => Some(self.extra.page.values.ui_language.text(r.message()).into_owned()),
         }
     }
 
@@ -504,6 +505,7 @@ impl Dashboard {
         };
         self.ui.layout();
         let r = self.ui.rect(cell);
+        let language = self.extra.page.values.ui_language;
         let add = |ui: &mut Ui, left: f32| {
             let popover = ui.add(
                 ui.root(),
@@ -528,7 +530,7 @@ impl Dashboard {
                         .hover(ui.fill("hover_fill_strong"))
                         .press(ui.fill("press_fill")),
                 );
-                ui.label(button, action.label(), "label_selected");
+                ui.label(button, &language.text(action.message()), "label_selected");
                 (button, *action)
             });
             let buttons = buttons.collect::<Vec<_>>();
@@ -625,9 +627,12 @@ impl Dashboard {
                 });
             }
             Rail::Desktop => {
+                let language = self.extra.page.values.ui_language;
+                let mut args = FluentArgs::new();
+                args.set("feature", language.text(r.message()));
                 out.commands.push(Command {
                     id: CommandId(0),
-                    kind: CommandKind::Notify { text: format!("{} is not built yet", r.label()) },
+                    kind: CommandKind::Notify { text: language.message("rail-unavailable", Some(&args)).into_owned() },
                 });
             }
         }
@@ -924,7 +929,7 @@ impl Dashboard {
                 Target::Rail(r) => ObjectRef {
                     kind: ObjectKind::Other("control".into()),
                     id: r.id().into(),
-                    label: format!("rail / {}", r.label()),
+                    label: format!("rail / {}", self.extra.page.values.ui_language.text(r.message())),
                 },
             };
             now.insert(
@@ -979,7 +984,14 @@ impl Module for Dashboard {
         self.extra.page.advance_motion(u.dt_ms);
         let mut out = Output::default();
         for ev in &u.events {
+            let previous_language = self.extra.page.values.ui_language;
             self.extra.event(ev, &mut out);
+            let language = self.extra.page.values.ui_language;
+            if previous_language != language {
+                self.status.set_language(language);
+                self.pages.set_language(language);
+                self.rebuild = true;
+            }
             match ev {
                 Event::Theme(t) => {
                     if *t != self.st.theme || self.full {
@@ -1187,7 +1199,7 @@ impl Module for Dashboard {
         }
         self.controls_bottom = self.ctl.output(&frame, &self.scale, !patchbay_open, &mut out)
             .or_else(|| patchbay_open.then(|| self.ctl.bottom(&frame)));
-        self.rail.output(&frame, self.power_armed.is_some(), self.full, &mut out);
+        self.rail.output(&frame, self.extra.page.values.ui_language, self.power_armed.is_some(), self.full, &mut out);
         if let Some((bottom, _)) = self.controls_bottom {
             self.output_dock(bottom, &mut out);
         }

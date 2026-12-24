@@ -1,5 +1,6 @@
 //! The dashboard's left-hand system rail. App items are on their own panel.
 
+use halcyon_l10n::Language;
 use halcyon_proto::display::Primitive;
 use halcyon_proto::{Button, Hand, Output, PanelDesc, PanelId, PanelUpdate, Placement, PointerKind, Pose, SoundCue};
 use halcyon_ui::{AlignItemsReexport as Align, Div, Fonts, Id, PanelSize, Theme, Ui};
@@ -176,7 +177,7 @@ impl SystemRail {
         clicked
     }
 
-    fn sync_tooltip(&mut self, power_armed: bool) {
+    fn sync_tooltip(&mut self, language: Language, power_armed: bool) {
         let want = self.targets.iter().find(|(id, _)| Some(*id) == self.ui.hovered()).copied();
         if self.tip.map(|(rail, _)| rail) == want.map(|(_, rail)| rail) {
             return;
@@ -188,19 +189,15 @@ impl SystemRail {
         self.ui.layout();
         let r = self.ui.rect(target);
         let top = (r.y + (r.h - TIP_H) * 0.5).max(0.0);
-        let text = if rail == Rail::Power && power_armed {
-            "Press again to quit Halcyon"
-        } else {
-            rail.label()
-        };
+        let message = if rail == Rail::Power && power_armed { "rail-quit-confirm" } else { rail.message() };
         let root = self.ui.root();
         let place = Div::new().abs(None, Some(top), Some(r.w + TIP_TOP), None);
-        let tip = tooltip(&mut self.ui, root, place, text);
+        let tip = tooltip(&mut self.ui, root, place, &language.text(message));
         self.tip = Some((rail, tip));
     }
 
-    pub fn output(&mut self, frame: &MainFrame, power_armed: bool, full: bool, out: &mut Output) {
-        self.sync_tooltip(power_armed);
+    pub fn output(&mut self, frame: &MainFrame, language: Language, power_armed: bool, full: bool, out: &mut Output) {
+        self.sync_tooltip(language, power_armed);
         let dl = self
             .ui
             .update()

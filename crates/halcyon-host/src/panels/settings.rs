@@ -42,6 +42,7 @@ use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use halcyon_l10n::{Language, Preference, system_language};
 use serde::{Deserialize, Serialize};
 
 use crate::agent::Backend;
@@ -55,6 +56,8 @@ pub const SET_KEY: &str = "halcyon_settings";
 /// The effective values (also the JSON of the `Settings` signal).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Values {
+    #[serde(default)]
+    pub language: Preference,
     #[serde(default)]
     pub afterglow: bool,
     /// Session-only status for the dashboard, never saved.
@@ -79,7 +82,7 @@ pub struct Values {
 
 impl Default for Values {
     fn default() -> Self {
-        Self { afterglow: default_afterglow(), afterglow_unavailable: false, agent: false, agent_backend: Backend::Codex, sounds: true, key_sounds: true, hover_haptics: true, block_game_input: true, screenshot_shortcut: true, web_covers: true }
+        Self { language: Preference::System, afterglow: default_afterglow(), afterglow_unavailable: false, agent: false, agent_backend: Backend::Codex, sounds: true, key_sounds: true, hover_haptics: true, block_game_input: true, screenshot_shortcut: true, web_covers: true }
     }
 }
 
@@ -95,6 +98,7 @@ fn default_afterglow() -> bool {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Overrides {
+    pub language: Option<Preference>,
     pub afterglow: Option<bool>,
     pub agent: Option<bool>,
     pub agent_backend: Option<Backend>,
@@ -110,6 +114,8 @@ pub struct Overrides {
 
 #[derive(Serialize, Deserialize)]
 struct File {
+    #[serde(default)]
+    language: Preference,
     #[serde(default)]
     version: u32,
     #[serde(default = "default_afterglow")]
@@ -170,6 +176,7 @@ impl Default for Feedback {
 fn parse(text: &str) -> Result<(Values, u32)> {
     let f: File = toml::from_str(text).context("not a valid settings file")?;
     let v = Values {
+        language: f.language,
         afterglow: f.afterglow,
         afterglow_unavailable: false,
         agent: f.components.agent,
@@ -200,6 +207,7 @@ fn parse_voice_size(text: &str) -> Option<halcyon_voice::models::ModelSize> {
 fn render(v: &Values, audio: &[Option<String>; 2], voice_size: Option<halcyon_voice::models::ModelSize>) -> String {
     let f = File {
         version: VERSION,
+        language: v.language,
         afterglow: v.afterglow,
         halcyon_audio_output: audio[0].clone(),
         halcyon_audio_input: audio[1].clone(),
@@ -252,6 +260,7 @@ pub struct Change {
 }
 
 pub struct Store {
+    system_language: Language,
     path: Option<PathBuf>,
     /// What the file holds (or will hold after the next save).
     saved: Values,
@@ -274,7 +283,7 @@ pub struct Store {
 impl Store {
     /// Loads the file (missing: defaults). Problems are logged, never fatal.
     pub fn load(path: Option<PathBuf>, overrides: Overrides) -> Self {
-        let mut s = Store { path, saved: Values::default(), audio: [None, None], voice_size: None, overrides, given_agents: Vec::new(), afterglow_unavailable: false, read_only: false, broken: false, pending: false };
+        let mut s = Store { system_language: system_language(), path, saved: Values::default(), audio: [None, None], voice_size: None, overrides, given_agents: Vec::new(), afterglow_unavailable: false, read_only: false, broken: false, pending: false };
         let Some(p) = s.path.clone() else {
             log::warn!("[settings] no config directory (HOME unset): settings are not saved");
             return s;
@@ -306,6 +315,7 @@ impl Store {
     pub fn effective(&self) -> Values {
         let (s, o) = (&self.saved, &self.overrides);
         Values {
+            language: o.language.unwrap_or(s.language),
             afterglow: !self.afterglow_unavailable && o.afterglow.unwrap_or(s.afterglow),
             afterglow_unavailable: self.afterglow_unavailable,
             agent: o.agent.unwrap_or(s.agent),
@@ -338,10 +348,13 @@ impl Store {
             #[serde(flatten)]
             values: Values,
             ui_sound_commands: bool,
+            ui_language: Language,
         }
 
         let agents = Backend::ALL.map(|b| Choice { id: b.id(), name: b.label(), installed: self.given_agents.contains(&b) || b.find().is_some() }).into();
-        serde_json::to_string(&Signal { agents, values: self.effective(), ui_sound_commands: true }).unwrap_or_default()
+        let values = self.effective();
+        let ui_language = values.language.resolve(self.system_language);
+        serde_json::to_string(&Signal { agents, values, ui_sound_commands: true, ui_language }).unwrap_or_default()
     }
 
     /// Applies a module's change (a JSON object with any of the keys) and saves.
@@ -362,6 +375,7 @@ impl Store {
             }
         }
         let (s, o) = (&mut self.saved, &mut self.overrides);
+        set(patch.language, &mut s.language, &mut o.language);
         set(patch.afterglow, &mut s.afterglow, &mut o.afterglow);
         set(patch.agent, &mut s.agent, &mut o.agent);
         set(patch.agent_backend, &mut s.agent_backend, &mut o.agent_backend);
@@ -492,6 +506,22 @@ mod tests {
         assert!(!parse("version = 1\n").unwrap().0.agent);
         assert!(parse("version = 1\n[components]\nagent = true\n").unwrap().0.agent);
         assert!(!d.join("settings.toml").exists(), "loading never writes");
+    }
+
+    #[test]
+    fn language_overrides_the_session_and_round_trips() {
+        let path = dir("language").join("settings.toml");
+        let mut store = Store::load(Some(path.clone()), Overrides::default());
+        store.system_language = Language::Ja;
+        let signal = |store: &Store| serde_json::from_str::<serde_json::Value>(&store.to_json()).unwrap();
+        assert_eq!(signal(&store)["ui_language"], "ja");
+        store.set(r#"{"language":"en"}"#).unwrap();
+        let mut store = Store::load(Some(path), Overrides::default());
+        store.system_language = Language::Ja;
+        assert_eq!(signal(&store)["ui_language"], "en");
+        assert_eq!(signal(&store)["language"], "en");
+        store.set(r#"{"language":"system"}"#).unwrap();
+        assert_eq!(signal(&store)["ui_language"], "ja");
     }
 
     #[test]

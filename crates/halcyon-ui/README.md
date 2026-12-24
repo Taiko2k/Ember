@@ -28,6 +28,13 @@ The default `embed-font` feature makes the build independent of system fonts.
 construct an identical ordered `Fonts::new` table on both sides. The renderer checks the
 ordered table fingerprint before reading glyph IDs.
 
+The embedded font table starts with Adwaita Sans and falls back to
+[Noto Sans CJK JP Regular 2.004](https://github.com/notofonts/noto-cjk/releases/tag/Sans2.004)
+for Japanese text in every UI language. The bundled OpenType file contains the Japanese
+face from the upstream Regular collection. See [the OFL](fonts/NotoSansCJK-LICENSE).
+Rebuild the host and Wasm modules together after changing the table so that glyph IDs
+and the font-table fingerprint agree.
+
 ## Headless preview and Wasm sample
 
 From the workspace root, with a Vulkan 1.3 driver available for the preview:

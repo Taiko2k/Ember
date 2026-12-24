@@ -3,10 +3,13 @@
 //! Home on the rail (or the same entry again) closes it. Data comes from host calls
 //! (`apps.list`, `audio.*`, `system.stats`), polled while the page is open.
 
+use halcyon_l10n::Language;
 use halcyon_proto::{Button, Command, CommandId, CommandKind, Hand, Output, PanelDesc, PanelId, PanelUpdate, Placement, PointerKind, Pose};
 use halcyon_ui::{AlignItemsReexport as Align, Div, Fonts, Id, PanelSize, Theme, Ui};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 pub const PANEL: PanelId = PanelId(6);
 const MM: f32 = 0.001;
@@ -53,18 +56,33 @@ fn yes() -> bool {
     true
 }
 
-/// A name on at most two lines of `width` characters, broken between words where possible.
-pub(crate) fn two_lines(name: &str, width: usize) -> [String; 2] {
-    let chars: Vec<char> = name.trim().chars().collect();
-    if chars.len() <= width {
-        return [chars.iter().collect(), String::new()];
+/// A name on at most two lines. Full-width glyphs use two columns.
+pub(crate) fn two_lines(name: &str, columns: usize) -> [String; 2] {
+    let name = name.trim();
+    if name.width() <= columns {
+        return [name.into(), String::new()];
     }
-    let split = chars[..=width].iter().rposition(|c| *c == ' ').filter(|i| *i > 0).unwrap_or(width);
-    let first: String = chars[..split].iter().collect();
-    let rest: String = chars[split..].iter().collect();
+    let end = column_end(name, columns);
+    let split = if name.as_bytes().get(end) == Some(&b' ') { Some(end) } else { name[..end].rfind(' ') };
+    let (first, rest) = name.split_at(split.filter(|i| *i > 0).unwrap_or(end));
     let rest = rest.trim();
-    let second = if rest.chars().count() > width { halcyon_ui::shorten(rest, width - 1) } else { rest.to_string() };
-    [first.trim_end().to_string(), second]
+    let second = if rest.width() > columns {
+        format!("{}…", &rest[..column_end(rest, columns.saturating_sub(1))])
+    } else {
+        rest.into()
+    };
+    [first.trim_end().into(), second]
+}
+
+fn column_end(text: &str, columns: usize) -> usize {
+    let mut used = 0;
+    for (offset, grapheme) in text.grapheme_indices(true) {
+        used += grapheme.width();
+        if used > columns {
+            return offset;
+        }
+    }
+    text.len()
 }
 
 /// What a temperature sensor's kernel driver measures, in plain words.
@@ -153,6 +171,7 @@ enum Target {
 }
 
 pub struct Pages {
+    language: Language,
     ui: Ui,
     page: Option<Page>,
     targets: Vec<(Id, Target)>,
@@ -183,6 +202,7 @@ fn gib(b: f64) -> String {
 impl Pages {
     pub fn new() -> Self {
         Pages {
+            language: Language::En,
             ui: Ui::new(Theme::default(), Fonts::embedded(), PanelSize::Fit),
             page: None,
             targets: Vec::new(),
@@ -200,6 +220,11 @@ impl Pages {
             sent: None,
             size_px: [0.0; 2],
         }
+    }
+
+    pub fn set_language(&mut self, language: Language) {
+        self.language = language;
+        self.rebuild = true;
     }
 
     pub fn set_theme(&mut self, toml: &str) {
@@ -358,7 +383,7 @@ impl Pages {
         ui.icon(field, "icon:search", 24.0, Some("text_variant"));
         let text = ui.add(field, Div::new().row().items(Align::CENTER).w(0.0).grow(1.0).clip());
         if self.query.is_empty() {
-            ui.label(text, "Search apps", "help");
+            ui.label(text, &self.language.text("apps-search"), "help");
         } else {
             ui.label(text, &self.query, "card_row");
             let caret = ui.fill("primary");
@@ -368,11 +393,11 @@ impl Pages {
             self.targets.push((clear, Target::ClearSearch));
         }
         let Some(apps) = &self.apps else {
-            ui.label(sheet, "Loading…", "help");
+            ui.label(sheet, &self.language.text("apps-loading"), "help");
             return;
         };
         if matches.is_empty() {
-            ui.label(sheet, "No apps match", "help");
+            ui.label(sheet, &self.language.text("apps-empty"), "help");
             return;
         }
         let (_, content) = ui.scroll_list(sheet, Div::new().w(w - 2.0 * pad).grow(1.0));
@@ -673,6 +698,9 @@ mod tests {
         assert_eq!(two_lines("LibreOffice Impress", 16), ["LibreOffice", "Impress"]);
         assert_eq!(two_lines("Advanced Network Configuration Tool", 16), ["Advanced Network", "Configuration T…"]);
         assert_eq!(two_lines("Supercalifragilistic", 16), ["Supercalifragili", "stic"]);
+        assert_eq!(two_lines("日本語の長いファイル名の例です.txt", 16), ["日本語の長いファ", "イル名の例です.…"]);
+        assert_eq!(two_lines("か\u{3099}きくけこ", 4), ["か\u{3099}き", "く…"]);
+
     }
 
     #[test]

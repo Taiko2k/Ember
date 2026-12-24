@@ -1,0 +1,9 @@
+[package]
+name = "halcyon-l10n"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+fluent-bundle = "0.16"
+serde = { version = "1", features = ["derive"] }

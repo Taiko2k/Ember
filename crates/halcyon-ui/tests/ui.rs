@@ -65,6 +65,25 @@ fn label_measures_and_shapes() {
     }
 }
 
+#[cfg(feature = "embed-font")]
+#[test]
+fn english_ui_shapes_japanese_names_with_the_shared_fallback() {
+    let mut ui = Ui::new(Theme::default(), Fonts::embedded(), PanelSize::Fit);
+    let name = "Notes_日本語のカタカナ.txt";
+    ui.label(ui.root(), name, "card_row");
+    let list = ui.update().unwrap();
+    assert_eq!(list.font_table_hash, Some(Fonts::embedded().table_info().hash));
+    let runs: Vec<_> = list.prims.iter().filter_map(|primitive| match primitive {
+        Primitive::Text(run) => Some(run),
+        _ => None,
+    }).collect();
+    assert!(runs.iter().any(|run| run.font == FontId(0)));
+    assert!(runs.iter().any(|run| run.font == FontId(1)));
+    let glyphs: Vec<_> = runs.iter().flat_map(|run| &run.glyphs).collect();
+    assert_eq!(glyphs.len(), name.chars().count());
+    assert!(glyphs.iter().all(|glyph| glyph.id != 0), "missing glyph in {name}");
+}
+
 #[test]
 fn tabular_digits_have_equal_advance() {
     let mut ui = ui(PanelSize::Fit);

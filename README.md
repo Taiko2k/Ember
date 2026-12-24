@@ -83,6 +83,14 @@ Point at a window with either controller's laser.
 
 On SteamVR, click the right thumbstick to show or hide the dashboard (Index controllers; [others use a menu button](crates/halcyon-host/README.md#steamvr-openvr-overlay)). Moving the playspace isn't available there.
 
+### Display language
+
+Halcyon follows the desktop session’s message language by default. On a Japanese
+session, the launcher, Settings and status date appear in Japanese. Use
+**Settings → Language** to choose **System language**, **English** or **日本語**.
+The choice applies immediately and is saved in the Halcyon settings file. Japanese
+filenames and window titles can display in either language.
+
 ## Uninstall
 
 Quit Halcyon and Envision, then run:

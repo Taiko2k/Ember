@@ -110,10 +110,10 @@ pub enum MenuAction {
 }
 
 impl MenuAction {
-    pub fn label(self) -> &'static str {
+    pub fn message(self) -> &'static str {
         match self {
-            MenuAction::NewWindow => "Open new window",
-            MenuAction::Close => "Close",
+            MenuAction::NewWindow => "menu-new-window",
+            MenuAction::Close => "menu-close",
         }
     }
 

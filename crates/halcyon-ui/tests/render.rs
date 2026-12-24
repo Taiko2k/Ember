@@ -213,3 +213,30 @@ fn environments_can_be_freed_and_stale_ids_are_rejected() {
         .render(&display, &mut target, neutral, GlassView::default())
         .unwrap();
 }
+
+
+#[cfg(feature = "embed-font")]
+#[test]
+fn headless_renderer_draws_japanese_fallback_outlines() {
+    use halcyon_ui::{Fonts, PanelSize, Ui};
+
+    let gpu = match HeadlessGpu::new() {
+        Ok(gpu) => gpu,
+        Err(error) => {
+            assert!(std::env::var_os("HALCYON_UI_REQUIRE_VULKAN").is_none(), "{error}");
+            eprintln!("Skipping Vulkan readback: {error}");
+            return;
+        }
+    };
+    let fonts = Fonts::embedded();
+    let mut renderer = unsafe { Renderer::new(gpu.ctx.clone(), fonts.blobs().to_vec(), Box::new(Icons)) }.unwrap();
+    let mut ui = Ui::new(Theme::default(), fonts, PanelSize::Fit);
+    ui.label(ui.root(), "日本語", "card_row");
+    let list = ui.update().unwrap();
+    let (width, height) = Renderer::target_size(list);
+    let mut target = renderer.create_target(width, height).unwrap();
+    let stats = renderer.render(list, &mut target, renderer.neutral_environment(), GlassView::default()).unwrap();
+    assert_eq!(stats.glyphs_rasterized, 3);
+    let pixels = renderer.read_target(&mut target).unwrap();
+    assert!(pixels.chunks_exact(4).any(|rgba| rgba[3] != 0));
+}

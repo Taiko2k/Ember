@@ -40,6 +40,7 @@ halcyon-dnd = { path = "../halcyon-dnd" }
 halcyon-proto = { path = "../halcyon-proto" }
 halcyon-ui = { path = "../halcyon-ui", features = ["render"] }
 halcyon-layout = { path = "../halcyon-layout" }
+halcyon-l10n = { path = "../halcyon-l10n" }
 # Whisper backend is picked by this crate's features: `voice-hip` (default, ROCm; needs /opt/rocm/bin on
 # PATH to build), `voice-vulkan` (any Vulkan GPU; needs glslc + Vulkan headers) or neither (CPU-only).
 # At run time a failing GPU backend falls back to the CPU. Use tools/build-host.sh to pick one.

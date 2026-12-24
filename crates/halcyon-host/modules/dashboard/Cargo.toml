@@ -23,9 +23,12 @@ crate-type = ["cdylib", "rlib"]
 halcyon-proto = { path = "../../../halcyon-proto", features = ["guest"] }
 halcyon-ui = { path = "../../../halcyon-ui" }
 halcyon-layout = { path = "../../../halcyon-layout" }
+halcyon-l10n = { path = "../../../halcyon-l10n" }
 glam = "0.30"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+unicode-segmentation = "1.13"
+unicode-width = "0.2"
 
 [profile.release]
 # The module itself rebuilds on every save; its dependencies (taffy, cosmic-text) stay fast.

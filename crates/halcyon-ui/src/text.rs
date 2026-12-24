@@ -12,20 +12,30 @@ use std::sync::Arc;
 pub const FONT_PATH_ADWAITA_SANS: &str = "/usr/share/fonts/Adwaita/AdwaitaSans-Regular.ttf";
 
 #[cfg(feature = "embed-font")]
+use std::sync::LazyLock;
+
+#[cfg(feature = "embed-font")]
 pub static EMBEDDED_ADWAITA_SANS: &[u8] = include_bytes!("../fonts/AdwaitaSans-Regular.ttf");
 
-pub struct Fonts {
-    pub(crate) sys: FontSystem,
-    /// fontdb id of each entry in the font table (index = `FontId`).
+#[cfg(feature = "embed-font")]
+static EMBEDDED: LazyLock<FontTable> = LazyLock::new(|| {
+    FontTable::new(vec![
+        EMBEDDED_ADWAITA_SANS.to_vec(),
+        include_bytes!("../fonts/NotoSansCJKjp-Regular.otf").to_vec(),
+    ])
+});
+
+/// Immutable font data and face IDs, shared by every UI in a host or Wasm instance.
+struct FontTable {
+    db: fontdb::Database,
     ids: Vec<Option<fontdb::ID>>,
     blobs: Vec<Arc<Vec<u8>>>,
-    table: FontTableInfo,
+    info: FontTableInfo,
 }
 
-impl Fonts {
-    /// First face of each blob, in fallback order. Index zero is the default UI font.
-    pub fn new(blobs: Vec<Vec<u8>>) -> Fonts {
-        let blobs: Vec<Arc<Vec<u8>>> = blobs.into_iter().map(Arc::new).collect();
+impl FontTable {
+    fn new(blobs: Vec<Vec<u8>>) -> Self {
+        let blobs: Vec<_> = blobs.into_iter().map(Arc::new).collect();
         let mut db = fontdb::Database::new();
         let mut ids = Vec::new();
         for b in &blobs {
@@ -43,22 +53,40 @@ impl Fonts {
             .and_then(|f| f.families.first().map(|(n, _)| n.clone()))
             .unwrap_or_else(|| "sans-serif".into());
         db.set_sans_serif_family(family.clone());
-        let table = FontTableInfo {
+        let info = FontTableInfo {
             family,
             hash: font_table_hash(blobs.iter().map(|b| b.as_slice())),
         };
-        let sys = FontSystem::new_with_locale_and_db("en-US".into(), db);
-        Fonts {
-            sys,
-            ids,
-            blobs,
-            table,
+        Self { db, ids, blobs, info }
+    }
+}
+
+pub struct Fonts {
+    pub(crate) sys: FontSystem,
+    /// Fontdb ID of each entry, indexed by the display list's FontId.
+    ids: Vec<Option<fontdb::ID>>,
+    blobs: Vec<Arc<Vec<u8>>>,
+    table: FontTableInfo,
+}
+
+impl Fonts {
+    /// First face of each blob, in fallback order. Index zero is the default UI font.
+    pub fn new(blobs: Vec<Vec<u8>>) -> Self {
+        Self::from_table(&FontTable::new(blobs))
+    }
+
+    fn from_table(table: &FontTable) -> Self {
+        Self {
+            sys: FontSystem::new_with_locale_and_db("en-US".into(), table.db.clone()),
+            ids: table.ids.clone(),
+            blobs: table.blobs.clone(),
+            table: table.info.clone(),
         }
     }
 
     #[cfg(feature = "embed-font")]
     pub fn embedded() -> Self {
-        Self::new(vec![EMBEDDED_ADWAITA_SANS.to_vec()])
+        Self::from_table(&EMBEDDED)
     }
 
     pub fn blobs(&self) -> &[Arc<Vec<u8>>] {

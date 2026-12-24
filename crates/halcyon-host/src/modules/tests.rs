@@ -77,6 +77,46 @@ fn synthetic_module(spin: bool) -> Vec<u8> {
     m.finish()
 }
 
+#[test]
+fn japanese_dashboard_uses_the_native_renderers_font_table() {
+    use halcyon_proto::display::Primitive;
+    use halcyon_proto::{Event, PanelUpdate};
+
+    let wasm = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/host/wasm32-unknown-unknown/release/halcyon_mod_dashboard.wasm");
+    if !wasm.is_file() {
+        eprintln!("SKIP: {} not built (see tools/build-host.sh)", wasm.display());
+        return;
+    }
+
+    let engine = runtime::make_engine().unwrap();
+    let compiled = runtime::compile(&engine, &std::fs::read(wasm).unwrap()).unwrap();
+    let (mut dashboard, _) = runtime::instantiate(&engine, &compiled, &init("dashboard"), 250).unwrap();
+    let update = Update {
+        events: vec![
+            Event::BusSignal {
+                name: "Settings".into(),
+                body: r#"{"language":"system","ui_language":"ja"}"#.into(),
+            },
+            Event::Clock { unix_s: 0, utc_offset_s: 0 },
+        ],
+        ..Default::default()
+    };
+    let (output, _) = dashboard.update(&update).unwrap();
+    let display = output.unwrap().panels.into_iter().find_map(|panel| match panel {
+        PanelUpdate::Set { id: PanelId(4), desc } => Some(desc.display),
+        _ => None,
+    }).expect("the status panel");
+    let fonts = halcyon_ui::Fonts::embedded();
+    crate::panels::module_panels::validate(&display, fonts.table_info().hash).unwrap();
+    let japanese = display.prims.iter().filter_map(|primitive| match primitive {
+        Primitive::Text(run) if run.font.0 == 1 => Some(run),
+        _ => None,
+    }).flat_map(|run| &run.glyphs).collect::<Vec<_>>();
+    assert_eq!(japanese.len(), 5, "月日（木）");
+    assert!(japanese.iter().all(|glyph| glyph.id != 0));
+}
+
 fn init(name: &str) -> halcyon_proto::Init {
     halcyon_proto::Init { module: Some(halcyon_proto::ModuleId(1)), name: name.into(), host_version: "test".into() }
 }
