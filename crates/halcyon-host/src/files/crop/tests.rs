@@ -542,6 +542,42 @@ fn the_large_preview_shows_what_would_be_written() {
 }
 
 #[test]
+fn a_file_of_the_page_is_cropped_without_an_object_and_the_wire_to_it_sees_the_page() {
+    let (mut r, _, id) = Rig::loaded("linked");
+    let folder = r.place.0.join("page");
+    std::fs::create_dir(&folder).unwrap();
+    let path = folder.join("other.png");
+    std::fs::write(&path, png(&picture(200, 80).into())).unwrap();
+    let objects = r.files.objects.len();
+    r.files.link(id, 0, path.clone());
+    let live = |r: &mut Rig, size: (u32, u32)| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !shown(r).is_some_and(|s| s.0 == size) {
+            assert!(std::time::Instant::now() < end, "it never came: {}", r.preview);
+            r.aim(1, FAR, id, [100.0, 40.0]);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    };
+    live(&mut r, (200, 80));
+    assert_eq!(r.preview["name"], "other crop.png");
+    let input = |r: &Rig| r.files.objects[&id].input(Node::Input(0)).unwrap().clone();
+    assert_eq!((input(&r).value, input(&r).from, r.files.objects.len()), (Value::Files(vec![path.clone()]), None, objects));
+
+    // Its wire goes to the page: what it makes is out of the way, though the gizmo is in use.
+    r.files.browser.go_home(folder);
+    assert!(r.files.drag_node(0, id, Node::Input(0)));
+    r.aim(1, FAR, id, [100.0, 40.0]);
+    r.aim(1, FAR, id, [100.0, 40.0]);
+    assert!(r.files.browser.shows_made(), "no page is open");
+    r.files.show_page(true);
+    r.aim(1, FAR, id, [100.0, 40.0]);
+    assert_eq!(r.preview["name"], serde_json::Value::Null);
+    r.files.released(r.now, false, None);
+    live(&mut r, (200, 80));
+    assert!(path.exists());
+}
+
+#[test]
 fn only_the_newest_wish_is_made_and_one_at_a_time() {
     let wish = |x: u32| Wish { part: Some(Area { x, y: 0, w: 9, h: 9 }), turn: Turn::NONE, format: Format::Png };
     let mut l = Crop::made_up([400, 300]).live;

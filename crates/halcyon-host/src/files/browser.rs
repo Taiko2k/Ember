@@ -362,6 +362,9 @@ pub(super) struct Browser {
     wanted: [Option<PathBuf>; 2],
     /// Wanted, and in the preview.
     result: Option<Made>,
+    /// The wire of an input is out: it may go to any file and folder here, so that nothing made
+    /// covers them.
+    wired: bool,
     made: Option<Made>,
     /// Nobody has wanted a preview since then.
     unwanted: f64,
@@ -418,6 +421,7 @@ impl Browser {
             carrying: [false; 2],
             wanted: [None, None],
             result: None,
+            wired: false,
             made: None,
             unwanted: 0.0,
             large: None,
@@ -628,7 +632,7 @@ impl Browser {
             None if self.large.is_some() && now - self.unwanted > BETWEEN_S => self.end_large(now),
             None => {}
         }
-        let made = self.result.as_ref().filter(|_| free && !files && self.large.is_none());
+        let made = self.result.as_ref().filter(|_| free && !files && self.large.is_none() && !(self.open && self.wired));
         if self.made.as_ref() != made {
             (self.made, self.news[1]) = (made.cloned(), true);
         }
@@ -850,6 +854,7 @@ impl Files {
             self.browser.news[0] = true;
         }
         self.browser.carrying = [0, 1].map(|h| self.carries(h));
+        self.browser.wired = self.node.as_ref().is_some_and(|n| matches!(n.node, Node::Input(_)));
         let out: Vec<PathBuf> = self.objects.values().filter(|o| matches!(o.body.state, State::Held { .. } | State::Transient { .. })).flat_map(|o| o.files.iter().cloned()).collect();
         if self.browser.open && out != self.browser.out {
             self.browser.out = out;

@@ -291,6 +291,8 @@ fn other_inputs_go_to_files_of_the_page_and_in_an_open_folder() {
     for f in ["a.png", "b.mp4"] {
         std::fs::write(dir.join(f), "not a real one").unwrap();
     }
+    // Not refused by the cropper.
+    image::RgbImage::new(8, 8).save(dir.join("a.png")).unwrap();
     b.until(|f| f.browser.lists("a.png") && f.browser.lists("b.mp4"));
     let video = b.r.taken(convert::VIDEO, Vec3::new(-3.0, 1.2, -1.0));
     for (on, glows) in [("a.png", false), ("b.mp4", true)] {
