@@ -263,7 +263,7 @@ impl Keeper {
                 }
                 self.bars(object);
             }
-            Ask::Crop { .. } => {}
+            Ask::Crop { .. } | Ask::Live { .. } => {}
             Ask::Menu { job, .. } => self.tell(Say::Result { job, files: Vec::new(), text: String::new() }),
         }
     }

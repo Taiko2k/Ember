@@ -8,6 +8,7 @@ use super::*;
 use crate::files::menu;
 use crate::files::object::Node;
 use crate::gfx::icons::Icons;
+use halcyon_ui::render::ImageSource;
 
 const EYE: Vec3 = Vec3::new(0.0, 1.6, 0.0);
 
@@ -16,6 +17,8 @@ struct Rig {
     now: f64,
     place: Place,
     hands: [Option<Pose>; 2],
+    /// What the dashboard was told last.
+    preview: serde_json::Value,
 }
 
 fn picture(w: u32, h: u32) -> RgbaImage {
@@ -28,13 +31,19 @@ impl Rig {
         let mut files = Files::with_cache(Icons::default(), false, place.0.join("cache"));
         files.pretend = true;
         files.add_maker(Box::new(Cropper::new(files.temp.clone(), Some(place.0.join("config")))));
-        Self { files, now: 1.0, place, hands: [None; 2] }
+        Self { files, now: 1.0, place, hands: [None; 2], preview: serde_json::Value::Null }
     }
 
     fn frames(&mut self, n: usize) {
         for _ in 0..n {
             self.now += 1.0 / 90.0;
             self.files.frame(self.now, 1.0 / 90.0, self.hands, Some(EYE), None);
+            self.files.frame_page();
+            for (name, json) in self.files.page_signals() {
+                if name == crate::files::browser::PREVIEW_SIGNAL {
+                    self.preview = serde_json::from_str(&json).unwrap();
+                }
+            }
         }
     }
 
@@ -75,7 +84,7 @@ impl Rig {
     /// Where a place in the picture is.
     fn place_of(&self, id: u32, at: [f64; 2]) -> Vec3 {
         let face = self.files.crop_face(id).unwrap();
-        self.files.objects[&id].body.place(face.to_sheet(at).extend(0.0), EYE)
+        self.files.objects[&id].body.place(face.to_sheet(at).extend(self.files.objects[&id].body.gap), EYE)
     }
 
     /// The laser of a hand from here to a place in the picture; what it is on.
@@ -95,9 +104,13 @@ fn area(f: &Files, id: u32) -> Option<Area> {
     }
 }
 
+/// With its button, or in the list of settings.
 fn press(r: &mut Rig, id: u32, control: Control) {
-    let i = CONTROLS.iter().position(|c| *c == control).unwrap();
-    r.files.press_button(1, id, i);
+    match control {
+        Control::Shape(i) => r.files.set(id, SHAPE.into(), SHAPES[i].0.into()),
+        Control::Format(f) => r.files.set(id, FORMAT.into(), f.map_or("Original", Format::label).into()),
+        _ => r.files.press_button(1, id, CONTROLS.iter().position(|c| *c == control).unwrap()),
+    }
 }
 
 fn note(f: &Files, id: u32) -> String {
@@ -155,7 +168,10 @@ fn a_laser_pulls_the_corners_without_a_jump_and_the_crop_is_that_part() {
     r.files.drop_handle(1);
     assert_eq!(area(&r.files, id), Some(Area { x: 110, y: 40, w: 150, h: 120 }));
 
-    // Its button, twice: two files.
+    // Its button, twice: two files. It has to come first.
+    for _ in 0..20 {
+        r.aim(1, FAR, id, [185.0, 100.0]);
+    }
     let button = r.files.aim_button(1, 0).unwrap();
     let pose = (FAR, Quat::from_rotation_arc(Vec3::NEG_Z, (button - FAR).normalize()));
     r.files.point(1, pose, 10.0);
@@ -361,13 +377,15 @@ fn cropping_can_be_off_and_the_selection_comes_back() {
 fn it_turns_with_its_selection_and_stays_where_it_is() {
     let (mut r, _, id) = Rig::loaded("turn");
     r.files.crop(id).unwrap().area = Area { x: 10, y: 20, w: 100, h: 50 };
-    let (at, half) = (r.files.objects[&id].body.pos, r.files.objects[&id].body.half);
+    let at = r.files.objects[&id].body.pos;
+    r.frames(200);
     press(&mut r, id, Control::Turn(Turn::RIGHT));
-    r.frames(20);
+    r.frames(200);
     // What was at the bottom is at the left.
     assert_eq!(area(&r.files, id), Some(Area { x: 230, y: 10, w: 50, h: 100 }));
     let body = &r.files.objects[&id].body;
-    assert!(body.pos == at && body.half == half);
+    assert!(body.pos == at && body.half.y > body.half.x, "the pane has the shape of the picture");
+    assert!((body.half * 2.0).cmple(pane::LARGEST + 1e-4).all());
     r.files.activate(1, id);
     r.until(|f| results(f).len() == 1);
     let got = image::open(results(&r.files).remove(0)).unwrap().into_rgba8();
@@ -405,8 +423,178 @@ fn without_the_program_jxl_cannot_be_chosen() {
     r.files.crop(id).unwrap().jxl = false;
     press(&mut r, id, Control::Format(Some(Format::Jxl)));
     assert_eq!(r.files.crop(id).unwrap().format, None);
-    assert_eq!(note(&r.files, id), "JXL needs cjxl, which is not installed");
-    assert!(r.files.take_feel().contains(&Feel::Refuse(1)));
+}
+
+/// The live result as the dashboard shows it: its size and the first pixel.
+fn shown(r: &Rig) -> Option<((u32, u32), [u8; 4])> {
+    let id = r.preview["image"]["id"].as_str()?;
+    let p = r.files.icons.clone().picture(id).expect("it is still there");
+    Some((p.size().into(), p.rgba()[..4].try_into().unwrap()))
+}
+
+#[test]
+fn the_parts_beside_it_show_only_while_a_hand_is_there() {
+    let (mut r, _, id) = Rig::loaded("beside");
+    let count = |r: &Rig| CONTROLS.iter().enumerate().filter(|(i, _)| {
+        let face = r.files.objects[&id].face(r.now, &|_| Glow::Idle, None).unwrap();
+        face.aside_at(face.button_center(*i).unwrap()) == Some(Some(*i))
+    }).count();
+    r.frames(200);
+    assert_eq!(count(&r), 0, "at rest");
+    for _ in 0..20 {
+        r.aim(1, FAR, id, [200.0, 150.0]);
+    }
+    assert_eq!(count(&r), CONTROLS.len(), "pointed at");
+    // On its way from the pane to the tools above it the laser is on nothing.
+    let pane = r.files.pane(id).unwrap();
+    let between = Vec3::new(0.0, (pane.size.y * 0.5 + 10.0) / 10.0 * EM, 0.0);
+    let to = r.files.objects[&id].body.place(between, EYE);
+    r.hands[1] = Some((FAR, Quat::from_rotation_arc(Vec3::NEG_Z, (to - FAR).normalize())));
+    for _ in 0..200 {
+        r.frames(1);
+        r.files.point(1, r.hands[1].unwrap(), 10.0);
+        assert_eq!(r.files.on_part[1], None);
+    }
+    assert_eq!(count(&r), CONTROLS.len(), "between its parts");
+    // While a handle is pulled no laser meets them.
+    r.aim(1, FAR, id, [3.0, 2.0]);
+    r.files.press(1);
+    for _ in 0..200 {
+        r.aim(1, FAR, id, [50.0, 40.0]);
+    }
+    assert_eq!(count(&r), 0, "pulling");
+    r.files.drop_handle(1);
+    r.aim(1, FAR, id, [200.0, 150.0]);
+    r.frames(1);
+    assert_eq!(count(&r), CONTROLS.len());
+    r.hands[1] = None;
+    r.frames(200);
+    assert_eq!(count(&r), 0, "and gone again");
+    // Held, without any laser on it.
+    let hand = (r.files.objects[&id].body.pos, Quat::IDENTITY);
+    r.hands[0] = Some(hand);
+    r.files.objects.get_mut(&id).unwrap().body.grip(0, hand);
+    r.frames(200);
+    assert_eq!(count(&r), CONTROLS.len(), "held");
+}
+
+#[test]
+fn the_large_preview_shows_what_would_be_written() {
+    let (mut r, _, id) = Rig::loaded("live");
+    r.frames(200);
+    assert_eq!(r.preview["name"], serde_json::Value::Null, "nobody uses it");
+    r.files.crop(id).unwrap().area = Area { x: 100, y: 50, w: 200, h: 120 };
+    r.aim(1, FAR, id, [200.0, 110.0]);
+    let stay = |r: &mut Rig, what: &dyn Fn(&Rig) -> bool| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !what(r) {
+            assert!(std::time::Instant::now() < end, "it never came: {}", r.preview);
+            r.aim(1, FAR, id, [200.0, 110.0]);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    };
+    stay(&mut r, &|r| shown(r).is_some());
+    assert_eq!(shown(&r), Some(((200, 120), [100, 50, 0, 255])));
+    assert_eq!([&r.preview["name"], &r.preview["label"], &r.preview["size"]], ["photo crop.png", "200 × 120 px", "PNG"]);
+    // Turned: the lower left corner is now the first.
+    press(&mut r, id, Control::Turn(Turn::RIGHT));
+    stay(&mut r, &|r| shown(r).is_some_and(|s| s.0 == (120, 200)));
+    assert_eq!(shown(&r).unwrap().1, [100, 169, 0, 255]);
+    assert_eq!(r.preview["label"], "120 × 200 px");
+    press(&mut r, id, Control::Switch);
+    stay(&mut r, &|r| shown(r).is_some_and(|s| s.0 == (300, 400)));
+    assert_eq!(r.preview["name"], "photo rotated.png");
+
+    // The files of the gun and the page go first, at once.
+    let folder = r.place.0.join("page");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("other.txt"), "x").unwrap();
+    r.files.browser.go_home(folder.clone());
+    r.files.show_page(true);
+    stay(&mut r, &|r| r.files.browser.lists("other.txt"));
+    let item = r.files.browser.item("other.txt");
+    r.files.on_page(0, Some(&item), (5.0, 5.0), Vec3::ZERO);
+    r.aim(1, FAR, id, [200.0, 110.0]);
+    assert_eq!(r.preview["name"], "other.txt", "of the page");
+    r.files.show_page(true);
+    r.aim(1, FAR, id, [200.0, 110.0]);
+    assert_eq!(r.preview["name"], "other.txt", "not for the moment between two files");
+    stay(&mut r, &|r| r.preview["name"] == "photo rotated.png");
+    r.files.show_preview(crate::files::browser::PreviewOwner::Gun, Some(folder.join("other.txt")));
+    r.files.frame_page();
+    let told = r.files.page_signals();
+    assert!(told.iter().any(|s| s.1.contains("other.txt")) && !r.files.browser.shows_made(), "of the gun");
+    // The gun's own step takes that back.
+    r.preview = serde_json::Value::Null;
+    stay(&mut r, &|r| r.preview["name"] == "photo rotated.png");
+    r.files.show_large(false);
+    r.aim(1, FAR, id, [200.0, 110.0]);
+    assert_eq!(r.preview["name"], serde_json::Value::Null, "the dashboard is away");
+    r.files.show_large(true);
+    stay(&mut r, &|r| shown(r).is_some());
+    let image = r.preview["image"]["id"].as_str().unwrap().to_owned();
+    r.hands[1] = None;
+    r.frames(120);
+    assert_eq!(r.preview["name"], serde_json::Value::Null, "a second after the last hand");
+    r.files.carry_out(1, id, menu::PUT_AWAY);
+    r.frames(60);
+    assert!(r.files.icons.clone().picture(&image).is_none(), "nothing stays behind");
+}
+
+#[test]
+fn a_file_of_the_page_is_cropped_without_an_object_and_the_wire_to_it_sees_the_page() {
+    let (mut r, _, id) = Rig::loaded("linked");
+    let folder = r.place.0.join("page");
+    std::fs::create_dir(&folder).unwrap();
+    let path = folder.join("other.png");
+    std::fs::write(&path, png(&picture(200, 80).into())).unwrap();
+    let objects = r.files.objects.len();
+    r.files.link(id, 0, path.clone());
+    let live = |r: &mut Rig, size: (u32, u32)| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !shown(r).is_some_and(|s| s.0 == size) {
+            assert!(std::time::Instant::now() < end, "it never came: {}", r.preview);
+            r.aim(1, FAR, id, [100.0, 40.0]);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    };
+    live(&mut r, (200, 80));
+    assert_eq!(r.preview["name"], "other crop.png");
+    let input = |r: &Rig| r.files.objects[&id].input(Node::Input(0)).unwrap().clone();
+    assert_eq!((input(&r).value, input(&r).from, r.files.objects.len()), (Value::Files(vec![path.clone()]), None, objects));
+
+    // Its wire goes to the page: what it makes is out of the way, though the gizmo is in use.
+    r.files.browser.go_home(folder);
+    assert!(r.files.drag_node(0, id, Node::Input(0)));
+    r.aim(1, FAR, id, [100.0, 40.0]);
+    r.aim(1, FAR, id, [100.0, 40.0]);
+    assert!(r.files.browser.shows_made(), "no page is open");
+    r.files.show_page(true);
+    r.aim(1, FAR, id, [100.0, 40.0]);
+    assert_eq!(r.preview["name"], serde_json::Value::Null);
+    r.files.released(r.now, false, None);
+    live(&mut r, (200, 80));
+    assert!(path.exists());
+}
+
+#[test]
+fn only_the_newest_wish_is_made_and_one_at_a_time() {
+    let wish = |x: u32| Wish { part: Some(Area { x, y: 0, w: 9, h: 9 }), turn: Turn::NONE, format: Format::Png };
+    let mut l = Crop::made_up([400, 300]).live;
+    let made = |n: u32| Some((format!("cover:{n}"), (9, 9)));
+    assert_eq!(l.next(wish(1), false, 1.0), Some((wish(1), false)));
+    // Those that come while the thread is busy are never asked for, but the last one.
+    assert!((2..50).all(|x| l.next(wish(x), false, 1.0 + f64::from(x)).is_none()));
+    assert_eq!(l.came(made(1)), None);
+    assert_eq!(l.next(wish(50), false, 51.0), Some((wish(50), false)));
+    assert_eq!(l.came(made(2)).as_deref(), Some("cover:1"), "the old one goes");
+    // The same again, finer, once it is let go; and then nothing more.
+    assert_eq!((l.next(wish(50), false, 60.0), l.next(wish(50), true, 60.0)), (None, Some((wish(50), true))));
+    l.came(made(3));
+    assert_eq!((l.next(wish(50), true, 70.0), l.next(wish(50), false, 70.0)), (None, None));
+    // Not too often. What can't be made is not asked for again and again.
+    assert!(l.next(wish(51), true, 60.0 + LIVE_S * 0.5).is_none() && l.next(wish(51), true, 71.0).is_some());
+    assert_eq!((l.came(None), l.next(wish(51), true, 80.0), l.shown.as_ref().unwrap().0.as_str()), (None, None, "cover:3"));
 }
 
 /// The right laser is on a corner of the frame.

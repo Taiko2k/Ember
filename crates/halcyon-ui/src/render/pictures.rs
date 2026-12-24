@@ -46,6 +46,10 @@ impl Picture {
         self.size
     }
 
+    pub fn rgba(&self) -> &[u8] {
+        &self.rgba
+    }
+
     fn levels(&self) -> u32 {
         self.size[0].max(self.size[1]).ilog2() + 1
     }
@@ -101,11 +105,13 @@ impl Renderer {
         Ok(Some(p.size))
     }
 
-    /// Those that nothing has shown for the longest time go. What this display list shows stays.
+    /// Those that are no longer to be had go first, then those that nothing has shown for the longest
+    /// time. What this display list shows stays.
     fn make_room(&mut self, bytes: u64) {
         let mut all: u64 = bytes + self.pictures.values().map(|p| p.bytes).sum::<u64>();
         while all > KEEP || self.pictures.len() >= MOST {
-            let Some(id) = self.pictures.iter().filter(|p| p.1.used != self.lists).min_by_key(|p| p.1.used).map(|p| p.0.clone()) else { return };
+            let (source, lists) = (&mut self.source, self.lists);
+            let Some(id) = self.pictures.iter().filter(|p| p.1.used != lists).min_by_key(|p| (source.picture(p.0).is_some(), p.1.used)).map(|p| p.0.clone()) else { return };
             let p = self.pictures.remove(&id).unwrap();
             all -= p.bytes;
             self.picture_uploads.retain(|u| u.image != p.img.image);

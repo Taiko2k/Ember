@@ -17,7 +17,7 @@ pub const NODE_SIDE_EM: f32 = 2.4;
 
 /// The three-dot button on the right edge: its radius, and its centre above the lower edge, em.
 pub const DOTS_RADIUS_EM: f32 = 1.3;
-const DOTS_UP_EM: f32 = 3.5;
+pub const DOTS_UP_EM: f32 = 3.5;
 
 /// Where a wire starts or ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -124,6 +124,10 @@ pub struct Body {
     /// The settings button of a gizmo, on the right edge like the three dots: its centre above the
     /// lower edge, em.
     pub settings: Option<f32>,
+    /// The three-dot button: beyond the right edge, like the one above it, and above the lower edge, em.
+    pub dots: Vec2,
+    /// The corners of all that floats beside it, from the centre, m.
+    pub around: Option<(Vec2, Vec2)>,
     /// It vanishes at this time.
     leaves: Option<f64>,
     /// On its way to the hand that has just taken it: this far off, in the hand's frame.
@@ -157,7 +161,7 @@ pub fn facing(pos: Vec3, head: Vec3) -> Quat {
 
 impl Body {
     pub fn new(pos: Vec3, rot: Quat, half: Vec2, state: State) -> Self {
-        Self { pos, rot, half, state, gap: GAP_EM * EM, ports: None, settings: None, leaves: None, lag: Vec3::ZERO, turn: Quat::IDENTITY, stopped: None, trail: VecDeque::new() }
+        Self { pos, rot, half, state, gap: GAP_EM * EM, ports: None, settings: None, dots: Vec2::new(0.0, DOTS_UP_EM), around: None, leaves: None, lag: Vec3::ZERO, turn: Quat::IDENTITY, stopped: None, trail: VecDeque::new() }
     }
 
     /// Can be gripped and its node dragged.
@@ -358,7 +362,8 @@ impl Body {
     /// centre, m.
     pub fn outline(&self) -> (f32, f32) {
         let radius = NODE_RADIUS_EM * EM;
-        let sheet = (self.half.x + DOTS_RADIUS_EM * EM, -self.half.y);
+        let edge = (self.half.x + (self.dots.x + DOTS_RADIUS_EM) * EM, -self.half.y);
+        let sheet = self.around.map_or(edge, |(a, b)| (edge.0.max(-a.x).max(b.x), edge.1.min(a.y)));
         match &self.ports {
             Some(ports) => ports.iter().fold(sheet, |(side, low), (_, at)| (side.max(at.x.abs() + radius), low.min(at.y - radius))),
             None => (sheet.0, sheet.1 - NODE_DROP_EM * EM - radius),
@@ -397,12 +402,12 @@ impl Body {
 
     /// The centre of the three-dot button, on the right as the viewer sees it, for [`Self::place`].
     pub fn dots_at(&self) -> Vec3 {
-        Vec3::new(self.half.x, -self.half.y + (DOTS_UP_EM * EM).min(self.half.y), self.gap)
+        Vec3::new(self.half.x + self.dots.x * EM, -self.half.y + (self.dots.y * EM).min(self.half.y), self.gap)
     }
 
     /// The centre of the settings button, if it has one, for [`Self::place`].
     pub fn settings_at(&self) -> Option<Vec3> {
-        Some(Vec3::new(self.half.x, -self.half.y + self.settings? * EM, self.gap))
+        Some(Vec3::new(self.half.x + self.dots.x * EM, -self.half.y + self.settings? * EM, self.gap))
     }
 
     /// A point given from the centre, x right, y up and z towards the viewer at `eye`.

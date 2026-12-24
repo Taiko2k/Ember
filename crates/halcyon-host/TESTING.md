@@ -269,12 +269,30 @@ the room. `halcyonctl aim button:N,0` aims at play, `button:N,40` at 40 percent 
 
 ### The crop gizmo
 
-The crop gizmo without a desktop: a host with `--features test-gizmo` and `--headless --fake-bridge --fake-aim` brings
+Without a headset or a desktop: a host with `--features test-gizmo` and `--headless --fake-bridge --fake-aim` brings
 objects for the files in `HALCYON_TEST_FILES` (separated by `:`). `aim dots:0`, `aim menu:0,3` and a click open the gizmo;
-`aim crop:1,X,Y` is a place in its picture (0 to 1), `aim button:1,N` one of its settings. In the headset:
+`aim crop:1,X,Y` is a place in its picture (0 to 1), `aim button:1,N` one of its buttons: 0 the large one below, 1 to 4
+turn left, turn right and the two flips, 5 the switch. `HALCYON_GIZMO_OUT=DIR cargo test -p halcyon-host
+cropper_gizmo_pictures -- --ignored` draws it from the front, and `cost_of_the_live_preview` with `--release` measures
+what the live preview costs.
+In the headset:
 
-- [ ] Pull corners and edges with the laser, by hand, and with one hand while the other holds the gizmo. Nothing jumps.
-- [ ] Are the pills large enough for the laser at arm's length?
+- [ ] Give it a photo, a panorama, a tall screenshot and a small icon: the pane stays easy to hold and to look at. When
+      the picture is turned the pane takes its new shape, and stays where it is.
+- [ ] What is kept seems to float a little in front of the darkened rest, for both eyes. Is that too much or too little?
+- [ ] Pull corners and edges with the laser, by hand, and with one hand while the other holds the gizmo. Nothing jumps,
+      also in a very thin picture, and the tools fade meanwhile.
+- [ ] Pointed at or held, it has its tools: above it, below right, and the settings button beside it. On the way from the
+      pane to the tools the laser doesn't lose them. Without a hand they go after a second and a half. Is that right?
+- [ ] The tools are large enough for the laser at arm's length, and readable. They don't cover each other or what lies
+      beside the gizmo.
+- [ ] Shape and Format are in the settings, also with the thumbstick of the hand that holds it.
+- [ ] While it is used, the large preview at the dashboard shows the result: the part, turned and flipped, with name, size
+      in px and format. It follows while a handle is pulled, without a stutter, and gets sharp when that is let go. Files
+      under the laser and in the sort gun are shown instead, and a second after the last hand it goes.
+- [ ] Drag its input node to a picture in the file manager, also while it has one already: the page and the folders beside
+      it stay free for as long as the wire is out. No object comes of it, and cropping works.
+- [ ] The result looks like the preview, in each format, and the original is as it was.
 
 ## SteamVR headset checks
 

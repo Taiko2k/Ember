@@ -168,19 +168,19 @@ fn read(p: &Path) -> Option<ImageData> {
 impl Icons {
     /// Keeps a cover and returns its image id. Ids are never reused: the renderer caches by id.
     pub fn add_cover(&self, png: Vec<u8>) -> String {
-        self.keep(Picture::from_png(&png))
+        self.keep(Picture::from_png(&png).map(Arc::new))
     }
 
     /// The same for what is decoded already, which costs the frame loop nothing.
-    pub fn add_picture(&self, picture: Picture) -> String {
-        self.keep(Some(picture))
+    pub fn add_picture(&self, picture: impl Into<Arc<Picture>>) -> String {
+        self.keep(Some(picture.into()))
     }
 
-    fn keep(&self, picture: Option<Picture>) -> String {
+    fn keep(&self, picture: Option<Arc<Picture>>) -> String {
         let mut g = self.0.lock().unwrap();
         g.covers_seen += 1;
         let id = format!("cover:{}", g.covers_seen);
-        g.covers.extend(picture.map(|p| (id.clone(), Arc::new(p))));
+        g.covers.extend(picture.map(|p| (id.clone(), p)));
         id
     }
 

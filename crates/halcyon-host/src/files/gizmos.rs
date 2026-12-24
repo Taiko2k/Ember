@@ -419,6 +419,8 @@ impl Files {
         let Some(g) = self.gizmo(id) else { return };
         match g.needs.as_ref().map(|n| n.actions.get(i).map(|a| a.id.clone())) {
             None if i > 0 => self.press_control(hand, id, crop::CONTROLS[i]),
+            // Its place shows how far it is.
+            None if g.crop.is_some() && g.busy.is_some() => self.feel.push(Feel::Refuse(hand)),
             None => self.activate(hand, id),
             Some(Some(action)) => {
                 self.ask(id, Ask::Action { object: id, action });
@@ -432,7 +434,10 @@ impl Files {
     pub(super) fn set(&mut self, id: u32, option: String, choice: String) {
         // The same again is no change: a preset would become the user's own by it.
         let same = |s: &Setting| s.id == option && s.picks.chosen.as_ref() == Some(&choice);
-        if self.gizmo(id).is_some_and(|g| !g.settings().iter().any(same)) {
+        if self.gizmo(id).is_none_or(|g| g.settings().iter().any(same)) {
+            return;
+        }
+        if !self.set_crop(id, &option, &choice) {
             self.ask(id, Ask::Choose { object: id, option, choice });
         }
     }
@@ -475,7 +480,7 @@ impl Files {
         let now = self.now;
         let about = match &say {
             Say::Options { object, .. } | Say::Needs { object, .. } | Say::Set { object, .. } | Say::Progress { object, .. } | Say::Failed { object, .. }
-            | Say::Crop { object, .. } | Say::Board { object, .. } | Say::Picture { object, .. } | Say::Queue { object, .. } => Some(*object),
+            | Say::Crop { object, .. } | Say::Live { object, .. } | Say::Board { object, .. } | Say::Picture { object, .. } | Say::Queue { object, .. } => Some(*object),
             Say::Result { .. } | Say::Made { .. } | Say::Open { .. } | Say::Make { .. } => None,
         };
         // It may be gone, and nobody speaks for the gizmo of another one.
@@ -553,6 +558,8 @@ impl Files {
                 }
             }
             Say::Crop { object, picture } => self.picture_came(object, picture),
+            // Nothing of the gizmo itself changes.
+            Say::Live { object, number, pixels } => return self.live_came(object, number, pixels),
             Say::Open { job, folder } => {
                 let Some((id, _)) = self.finish(maker, job) else { return };
                 self.objects.get_mut(&id).unwrap().tell("Opening Files", false, now, NOTE_S);
@@ -573,7 +580,7 @@ impl Files {
     }
 
     /// An open list shows them as they are now.
-    fn renew_settings(&mut self, id: u32) {
+    pub(super) fn renew_settings(&mut self, id: u32) {
         let Some(settings) = self.gizmo(id).map(|g| g.settings().to_vec()) else { return };
         match self.menu.as_mut().filter(|m| m.0 == id && m.1.settings.is_some()) {
             Some(_) if settings.is_empty() => self.close_menu(),

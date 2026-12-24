@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use halcyon_proto::display::{DisplayList, Fill, GlyphRun, Image, Primitive, Radii, Rect, Rgba, Stop};
 use halcyon_ui::Fonts;
-use halcyon_ui::render::{GlassView, HeadlessGpu, Renderer};
+use halcyon_ui::render::{GlassView, HeadlessGpu, ImageSource, Renderer};
 
 use super::gizmo::{Bar, Doing, Value};
 use super::tests::Rig;
@@ -119,4 +119,150 @@ fn converter_gizmo_pictures() {
         ];
     }
     shot(&mut r, "run", Vec2::new(780.0, 640.0), Vec2::new(200.0, 400.0));
+}
+
+/// A made-up view over hills: bright and dark parts, and something to see everywhere.
+fn hills(w: u32, h: u32) -> image::RgbImage {
+    let (wf, hf) = (w as f32, h as f32);
+    let mix = |a: [f32; 3], b: [f32; 3], t: f32| [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * t.clamp(0.0, 1.0));
+    let ridge = |x: f32, k: f32| 0.42 + 0.13 * k + 0.05 * (x * (5.0 + k * 3.0) + k * 1.7).sin() + 0.02 * (x * (17.0 + k * 5.0) + k).sin();
+    image::RgbImage::from_fn(w, h, |px, py| {
+        // Repeated, not stretched, in very long ones.
+        let (x, y) = if w > h * 3 { (px as f32 / hf, py as f32 / hf) } else { (px as f32 / wf, py as f32 / wf.min(hf * 1.5) % 1.0) };
+        let mut c = mix([58.0, 96.0, 160.0], [250.0, 196.0, 142.0], y * 2.1);
+        let sun = (x % 2.0 - 0.68).hypot(y - 0.27);
+        c = mix(c, [255.0, 240.0, 205.0], (0.075 - sun) * 90.0);
+        for k in 0..4 {
+            if y > ridge(x, k as f32) {
+                let deep = k as f32 / 3.0;
+                c = mix([126.0, 128.0, 150.0], [24.0, 52.0, 46.0], deep);
+                c = mix(c, [235.0, 170.0, 90.0], if (x * 61.0 + y * 13.0).sin() * (y * 83.0).sin() > 0.93 { 0.5 * deep } else { 0.0 });
+            }
+        }
+        image::Rgb(c.map(|v| v as u8))
+    })
+}
+
+#[test]
+#[ignore = "needs a GPU, and writes pictures"]
+fn cropper_gizmo_pictures() {
+    use super::crop::{CROP, CONTROLS, Control, Cropper, Turn};
+    let out = from("HALCYON_GIZMO_OUT");
+    let size = Vec2::new(720.0, 640.0);
+    let shot = |r: &mut Rig, id: u32, name: &str| {
+        // Everything that comes and goes has done so.
+        r.run(&[], 40);
+        let mut prims = vec![ground(size)];
+        put(r, id, size * 0.5, &mut prims);
+        save(prims, size, &r.files.icons.clone(), &out.join(format!("cropper-{name}.png")));
+    };
+    let press = |r: &mut Rig, id: u32, control| r.files.press_button(0, id, CONTROLS.iter().position(|c| *c == control).unwrap());
+    for (name, w, h) in [("photo", 4000, 3000), ("wide", 6000, 500), ("tall", 700, 5000), ("small", 48, 40)] {
+        let mut r = Rig::new();
+        r.files.add_maker(Box::new(Cropper::new(r.files.temp.clone(), None)));
+        std::fs::create_dir_all(&r.files.cache).unwrap();
+        let file = r.files.cache.join(format!("evening {name}.jpg"));
+        hills(w, h).save(&file).unwrap();
+        let id = r.taken(CROP, Vec3::new(0.0, 1.4, -0.8));
+        if name == "photo" {
+            shot(&mut r, id, "empty");
+        }
+        r.files.set_input(id, 0, Value::Files(vec![file]), None);
+        r.until(|f| f.has_crop(id));
+        r.run(&[], 300);
+        shot(&mut r, id, &format!("{name}-idle"));
+        let hand = (r.body(id).pos + Vec3::Z * 0.1, Quat::IDENTITY);
+        r.files.objects.get_mut(&id).unwrap().body.grip(0, hand);
+        shot(&mut r, id, &format!("{name}-held"));
+        r.files.pull_corner(id, [0.22, 0.12]);
+        shot(&mut r, id, &format!("{name}-pulling"));
+        r.files.drop_handle(1);
+        shot(&mut r, id, &format!("{name}-cropped"));
+        if name != "photo" {
+            continue;
+        }
+        r.files.open_settings(0, id, false);
+        r.files.menu_key(0, id, Key::Select);
+        shot(&mut r, id, "photo-settings");
+        r.files.close_menu();
+        press(&mut r, id, Control::Turn(Turn::RIGHT));
+        shot(&mut r, id, "photo-turned");
+        press(&mut r, id, Control::Switch);
+        shot(&mut r, id, "photo-off");
+        if let Stuff::Gizmo(g) = &mut r.files.objects.get_mut(&id).unwrap().stuff {
+            g.busy = Some((None, "Converting".into()));
+        }
+        shot(&mut r, id, "photo-busy");
+    }
+}
+
+/// Only with `--release` it says something.
+#[test]
+#[ignore = "needs a GPU, and only measures"]
+fn cost_of_the_live_preview() {
+    use super::crop::{CROP, Cropper};
+    let ms = |t: &mut Vec<f64>| {
+        t.sort_by(f64::total_cmp);
+        format!("median {:.3} ms, 99 % {:.3} ms, most {:.3} ms, of {}", t[t.len() / 2], t[t.len() * 99 / 100], t[t.len() - 1], t.len())
+    };
+    let mut r = Rig::new();
+    r.files.add_maker(Box::new(Cropper::new(r.files.temp.clone(), None)));
+    std::fs::create_dir_all(&r.files.cache).unwrap();
+    let file = r.files.cache.join("large.jpg");
+    hills(6000, 4000).save(&file).unwrap();
+    let id = r.taken(CROP, Vec3::new(0.0, 1.4, -0.8));
+    r.files.set_input(id, 0, Value::Files(vec![file]), None);
+    r.until(|f| f.has_crop(id));
+    let mut images = Vec::new();
+    for seen in [false, true] {
+        r.files.show_large(seen);
+        let mut times = Vec::new();
+        for i in 0..900 {
+            // To and fro, in every frame a little.
+            let to = 0.0005 * (i % 300).min(300 - i % 300) as f32;
+            r.files.pull_corner(id, [to, to]);
+            let start = std::time::Instant::now();
+            r.run(&[], 1);
+            r.files.frame_page();
+            for (_, json) in r.files.page_signals() {
+                let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+                images.extend(json["image"]["id"].as_str().map(str::to_owned));
+            }
+            times.push(start.elapsed().as_secs_f64() * 1e3);
+            std::thread::sleep(std::time::Duration::from_millis(11).saturating_sub(start.elapsed()));
+        }
+        println!("frame, live preview {seen}: {}", ms(&mut times));
+    }
+    images.dedup();
+    println!("{} updates in {:.1} s", images.len(), 900.0 / 90.0);
+
+    // Drawn as large as in the dashboard, each time another one.
+    let mut icons = r.files.icons.clone();
+    images.retain(|i| icons.picture(i).is_some());
+    let gpu = HeadlessGpu::new().unwrap();
+    // The device outlives the renderer, and nothing else uses its queue.
+    let mut draw = unsafe { Renderer::new(gpu.ctx.clone(), Fonts::embedded().blobs().to_vec(), Box::new(icons.clone())) }.unwrap();
+    let env = draw.neutral_environment();
+    let pixels = icons.picture(&images[0]).unwrap();
+    let (w, h) = pixels.size().into();
+    let mut target = None;
+    let (mut new, mut same) = (Vec::new(), Vec::new());
+    for i in 0..60 {
+        let id = icons.add_picture(pixels.clone());
+        for times in [&mut new, &mut same] {
+            let mut list = DisplayList::new([722.0, 802.0], 2.0);
+            list.font_table_hash = Some(Fonts::embedded().table_info().hash);
+            list.prims = vec![ground(Vec2::new(722.0, 802.0)), Primitive::Image(Image { id: id.clone(), rect: Rect::new(25.0, 18.0, 672.0, 552.0), tint: None })];
+            let (tw, th) = Renderer::target_size(&list);
+            let target = target.get_or_insert_with(|| draw.create_target(tw, th).unwrap());
+            let start = std::time::Instant::now();
+            draw.render(&list, target, env, GlassView::default()).unwrap();
+            if i > 5 {
+                times.push(start.elapsed().as_secs_f64() * 1e3);
+            }
+        }
+        icons.drop_cover(&id);
+    }
+    println!("drawing the panel with a new image of {w} x {h}: {}", ms(&mut new));
+    println!("the same panel again: {}", ms(&mut same));
 }
