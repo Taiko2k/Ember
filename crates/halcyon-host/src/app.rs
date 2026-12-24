@@ -374,6 +374,7 @@ fn run_inner(
     download_progress.set_theme(&theme_text);
     // Files dragged into VR. Only with the bridge, which keeps their drag window in place.
     let mut files = crate::files::Files::new(icons.clone(), conn.is_some() && !args.direct);
+    files.set_media_volume(settings.effective().media_volume);
     files.flat_guns = !projection_layers || std::env::var_os("HALCYON_FLAT_GUN").is_some();
     if let (Some(l), Some(pad)) = (&link, files.pad()) {
         let _ = l.state().pad.set(pad);
@@ -2712,6 +2713,7 @@ fn run_inner(
                                     mpanels.mark_all_dirty();
                                 }
                                 media.set_web_covers(new.web_covers);
+                                files.set_media_volume(new.media_volume);
                                 crate::panels::settings::apply_feedback(&new, &args.sound, &mut haptics);
                                 let switched = std::mem::replace(&mut agent_backend, new.agent_backend) != new.agent_backend;
                                 if new.agent != agent.is_some() || (new.agent && switched) {

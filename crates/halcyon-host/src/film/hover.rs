@@ -6,6 +6,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::Weak;
 
+use halcyon_proto::DEFAULT_MEDIA_VOLUME;
+
 use super::{Film, Shared, Shown, Soft, Stores};
 use crate::files::player::Show;
 use crate::sound::player::Player;
@@ -31,6 +33,7 @@ pub struct Hover {
     /// It can't be played: the still picture stays.
     failed: bool,
     sound: fn() -> Player,
+    volume: f32,
 }
 
 impl Default for Hover {
@@ -39,11 +42,16 @@ impl Default for Hover {
         let sound = crate::sound::player::timed;
         #[cfg(not(test))]
         let sound = Player::new;
-        Self { file: None, show: None, leaves: None, last: Weak::new(), failed: false, sound }
+        Self { file: None, show: None, leaves: None, last: Weak::new(), failed: false, sound, volume: f32::from(DEFAULT_MEDIA_VOLUME) / 100.0 }
     }
 }
 
 impl Hover {
+    pub fn set_volume(&mut self, level: f32) {
+        self.volume = level;
+    }
+
+
     /// For each frame, with the file that is wanted now. `quiet`: something else can be heard.
     pub fn step(&mut self, file: Option<&Path>, now: f64, quiet: bool, stores: &Stores) {
         self.leaves.take_if(|l| now >= l.1);
@@ -65,7 +73,7 @@ impl Hover {
             }
             return;
         };
-        show.fade_to(if quiet { 0.0 } else { 1.0 });
+        show.fade_to(if quiet { 0.0 } else { self.volume });
         show.step(now);
         if show.failed() {
             (self.show, self.failed) = (None, true);
@@ -189,23 +197,25 @@ mod tests {
         let Some(p) = d.make("a.mp4", LOUD) else { return };
         let mut r = rig();
         let loud = |s: &Hover| s.show.as_ref().and_then(Show::loud);
-        r.until(&p, "is heard", |s| loud(s) == Some(1.0));
+        let default = f32::from(DEFAULT_MEDIA_VOLUME) / 100.0;
+        r.until(&p, "is heard", |s| loud(s) == Some(default));
         assert!(r.s.shown().is_some(), "not before the picture");
         for _ in 0..2 {
             r.until(&p, "comes to its end", |s| s.part() > 0.7);
-            r.until(&p, "is heard again", |s| s.part() < 0.4 && s.part() > 0.05 && loud(s) == Some(1.0));
+            r.until(&p, "is heard again", |s| s.part() < 0.4 && s.part() > 0.05 && loud(s) == Some(default));
         }
         r.quiet = true;
         r.frame(Some(&p));
         assert_eq!(loud(&r.s), Some(0.0), "it plays on without a sound");
+        r.s.set_volume(0.35);
         r.quiet = false;
         r.frame(Some(&p));
-        assert_eq!(loud(&r.s), Some(1.0));
+        assert_eq!(loud(&r.s), Some(0.35));
         r.frame(None);
         assert!(r.s.shown().is_none() && r.s.leaves.is_some(), "the sound fades");
         (0..30).for_each(|_| r.frame(None));
         assert!(r.s.leaves.is_none());
-        r.until(&p, "is heard", |s| loud(s) == Some(1.0));
+        r.until(&p, "the next preview uses the new level", |s| loud(s) == Some(0.35));
         r.s.stop();
         assert!(r.s.show.is_none() && r.s.leaves.is_none(), "at once");
     }

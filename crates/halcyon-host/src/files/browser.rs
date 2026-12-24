@@ -356,6 +356,10 @@ pub(super) struct Browser {
 }
 
 impl Browser {
+    pub(super) fn set_media_volume(&mut self, level: f32) {
+        self.film.set_volume(level);
+    }
+
     pub fn new() -> Self {
         let (tx, rx) = mpsc::channel();
         let home = std::env::var_os("HOME").map(PathBuf::from).filter(|h| h.is_absolute());

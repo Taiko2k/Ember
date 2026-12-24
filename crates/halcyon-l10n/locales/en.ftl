@@ -38,6 +38,8 @@ settings-screenshot = Screenshot shortcut
 settings-screenshot-help = Hold the system button to save a screenshot to Pictures/Halcyon.
 settings-web-covers = Load covers from the web
 settings-web-covers-help = Some players only link to them.
+settings-system-volume = System sounds
+settings-media-volume = Media
 settings-language = Language
 language-system = System language
 

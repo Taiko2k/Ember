@@ -9,7 +9,7 @@
 
 use halcyon_l10n::{FluentArgs, Language, Preference};
 use serde::Deserialize;
-use halcyon_proto::{Button, Command, CommandId, CommandKind, Event, Hand, Output, PanelDesc, PanelId, PanelUpdate, Placement, PointerKind, Pose, SoundCue};
+use halcyon_proto::{Button, DEFAULT_MEDIA_VOLUME, DEFAULT_SYSTEM_VOLUME, Command, CommandId, CommandKind, Event, Hand, Output, PanelDesc, PanelId, PanelUpdate, Placement, PointerKind, Pose, SoundCue};
 use halcyon_ui::display::{Fill, Rgba, Stop};
 
 use crate::LIFT;
@@ -42,6 +42,8 @@ pub struct Values {
     pub afterglow_unavailable: bool,
     pub agent: bool,
     pub sounds: bool,
+    pub system_volume: u8,
+    pub media_volume: u8,
     pub key_sounds: bool,
     pub hover_haptics: bool,
     pub block_game_input: bool,
@@ -53,7 +55,7 @@ pub struct Values {
 
 impl Default for Values {
     fn default() -> Self {
-        Values { language: Preference::System, ui_language: Language::En, afterglow: false, afterglow_unavailable: false, agent: false, sounds: true, key_sounds: true, hover_haptics: true, block_game_input: true, screenshot_shortcut: true, web_covers: true, ui_sound_commands: false }
+        Values { language: Preference::System, ui_language: Language::En, afterglow: false, afterglow_unavailable: false, agent: false, sounds: true, system_volume: DEFAULT_SYSTEM_VOLUME, media_volume: DEFAULT_MEDIA_VOLUME, key_sounds: true, hover_haptics: true, block_game_input: true, screenshot_shortcut: true, web_covers: true, ui_sound_commands: false }
     }
 }
 
@@ -143,6 +145,35 @@ impl Field {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Volume {
+    System,
+    Media,
+}
+
+impl Volume {
+    fn key(self) -> &'static str {
+        match self {
+            Self::System => "system_volume",
+            Self::Media => "media_volume",
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::System => "settings-system-volume",
+            Self::Media => "settings-media-volume",
+        }
+    }
+
+    fn value(self, values: &mut Values) -> &mut u8 {
+        match self {
+            Self::System => &mut values.system_volume,
+            Self::Media => &mut values.media_volume,
+        }
+    }
+}
+
 // ---------------------------------------------------------------- the page
 
 pub struct Page {
@@ -154,6 +185,8 @@ pub struct Page {
     agents: Agents,
     agent_buttons: Vec<(Id, String)>,
     language_buttons: Vec<(Id, Preference)>,
+    volume_sliders: Vec<(Id, Id, Volume)>,
+    volume_drag: Option<(Hand, Id)>,
     over_game: bool,
     /// The App UI scale slider: the desktop's selectable scales, the current one's
     /// index, and the slider and its readout. The scale is applied when the slider is let go.
@@ -185,6 +218,8 @@ impl Page {
             agents: Agents::default(),
             agent_buttons: Vec::new(),
             language_buttons: Vec::new(),
+            volume_sliders: Vec::new(),
+            volume_drag: None,
             over_game: false,
             ui_scales: Vec::new(),
             ui_index: 0,
@@ -222,6 +257,7 @@ impl Page {
     pub fn close(&mut self) {
         self.open = false;
         self.hand = None;
+        self.volume_drag = None;
         self.ui.pointer_leave();
         self.ui.pointer_up();
     }
@@ -233,6 +269,8 @@ impl Page {
             self.skies.clear();
             self.agent_buttons.clear();
             self.language_buttons.clear();
+            self.volume_sliders.clear();
+            self.volume_drag = None;
             self.ui_slider = None;
             self.ui_readout = None;
             self.rebuild = true;
@@ -247,6 +285,13 @@ impl Page {
         self.values = v;
         for (id, f) in &self.switches {
             self.ui.set_switch(*id, f.get(&v));
+        }
+        for &(slider, readout, field) in &self.volume_sliders {
+            if self.volume_drag.is_none_or(|(_, held)| held != slider) {
+                let value = *field.value(&mut self.values);
+                self.ui.set_slider(slider, f32::from(value));
+                self.ui.set_text(readout, &format!("{value}%"));
+            }
         }
     }
 
@@ -296,10 +341,11 @@ impl Page {
     fn interactive(&self, id: Id) -> bool {
         self.switches.iter().any(|(i, _)| *i == id) || self.skies.iter().any(|(i, _)| *i == id) || self.agent_buttons.iter().any(|(i, _)| *i == id)
             || self.language_buttons.iter().any(|(i, _)| *i == id)
+            || self.volume_sliders.iter().any(|(i, _, _)| *i == id)
     }
 
     pub fn pointer(&mut self, hand: Hand, x: f32, y: f32, kind: PointerKind, out: &mut Output) {
-        if !self.open {
+        if !self.open || self.volume_drag.is_some_and(|(owner, _)| hand != owner) {
             return;
         }
         let mut events = Vec::new();
@@ -319,10 +365,29 @@ impl Page {
                 events = self.ui.pointer_move(x, y);
                 self.ui_drag = self.ui_slider.is_some() && self.ui.hovered() == self.ui_slider;
                 events.extend(self.ui.pointer_down());
+                if self.ui.dragging_slider()
+                    && let Some(id) = self.ui.hovered().filter(|id| self.volume_sliders.iter().any(|(slider, _, _)| slider == id))
+                {
+                    self.volume_drag = Some((hand, id));
+                }
             }
             PointerKind::Up(Button::Primary) if self.hand.is_none_or(|h| h == hand) => {
                 events = if x >= 0.0 { self.ui.pointer_move(x, y) } else { self.ui.pointer_leave() };
                 events.extend(self.ui.pointer_up());
+                if let Some((_, slider)) = self.volume_drag.take()
+                    && let Some(&(_, _, field)) = self.volume_sliders.iter().find(|(id, _, _)| *id == slider)
+                {
+                    let percent = self.ui.slider_value(slider).round() as u8;
+                    let volume = field.value(&mut self.values);
+                    if *volume != percent {
+                        *volume = percent;
+                        out.commands.push(Command {
+                            id: CommandId(0),
+                            kind: CommandKind::SetSetting { key: KEY.into(), value_json: serde_json::json!({ field.key(): percent }).to_string() },
+                        });
+                        self.feedback(out, hand, true);
+                    }
+                }
                 if std::mem::take(&mut self.ui_drag)
                     && let Some(slider) = self.ui_slider
                 {
@@ -352,6 +417,11 @@ impl Page {
                     }
                 }
                 halcyon_ui::Event::SliderChanged(id, v) if self.ui_slider == Some(id) => self.update_ui_readout(v.round().max(0.0) as usize),
+                halcyon_ui::Event::SliderChanged(id, v) => {
+                    if let Some(&(_, readout, _)) = self.volume_sliders.iter().find(|(slider, _, _)| *slider == id) {
+                        self.ui.set_text(readout, &format!("{v:.0}%"));
+                    }
+                }
                 halcyon_ui::Event::Toggled(id, on) => {
                     let Some(field) = self.switches.iter().find(|(i, _)| *i == id).map(|(_, f)| *f) else { continue };
                     field.set(&mut self.values, on);
@@ -394,7 +464,6 @@ impl Page {
                         self.feedback(out, hand, true);
                     }
                 }
-                _ => {}
             }
         }
     }
@@ -511,12 +580,29 @@ impl Page {
         }
     }
 
+    fn volume_controls(&mut self, parent: Id) {
+        let ui = &mut self.ui;
+        let row = ui.add(parent, Div::new().row().w_pct(1.0).gap(ui.dim("space.sm")));
+        for field in [Volume::System, Volume::Media] {
+            let value = *field.value(&mut self.values);
+            let column = ui.add(row, Div::new().col().w(0.0).grow(1.0));
+            ui.label(column, &self.values.ui_language.text(field.title()), "card_row");
+            let controls = ui.add(column, Div::new().row().items(Align::CENTER).w_pct(1.0).gap(ui.dim("space.xs")));
+            let slider = ui.slider(controls, 0.0, 100.0, 1.0, f32::from(value));
+            let readout_box = ui.add(controls, Div::new().w(54.0).no_shrink().row());
+            let readout = ui.label(readout_box, &format!("{value}%"), "readout");
+            self.volume_sliders.push((slider, readout, field));
+        }
+    }
+
     fn build(&mut self) {
         self.ui.clear();
         self.switches.clear();
         self.skies.clear();
         self.agent_buttons.clear();
         self.language_buttons.clear();
+        self.volume_sliders.clear();
+        self.volume_drag = None;
         self.ui_slider = None;
         self.ui_readout = None;
         self.rebuild = false;
@@ -545,6 +631,7 @@ impl Page {
         }
 
         let controls = Self::card(&mut self.ui, third, &language.text("settings-controls"), smoke);
+        self.volume_controls(controls);
         self.switch_rows(controls, &CONTROLS);
         let display = Self::card(&mut self.ui, second, &language.text("settings-display"), smoke);
         self.switch_rows(display, &[Field::WebCovers]);
@@ -831,6 +918,28 @@ mod tests {
             let ([w, h], frame) = (p.page.ui.panel_size(), MainFrame::default().size);
             assert!(h / w <= frame.y / frame.x, "the board is {w} x {h} px, the window {frame} m");
         }
+    }
+
+    #[test]
+    fn volume_sliders_have_separate_defaults_and_save_on_release() {
+        let mut p = opened();
+        let slider_id = |p: &Panels, field| p.page.volume_sliders.iter()
+            .find(|(_, _, candidate)| *candidate == field).unwrap().0;
+        assert_eq!(p.page.ui.slider_value(slider_id(&p, Volume::System)), 100.0);
+        assert_eq!(p.page.ui.slider_value(slider_id(&p, Volume::Media)), 80.0);
+        let mut out = Output::default();
+        for (field, key) in [(Volume::System, "system_volume"), (Volume::Media, "media_volume")] {
+            let r = p.page.ui.rect(slider_id(&p, field));
+            let xy = (r.x + r.w * 0.5, r.y + r.h * 0.5);
+            p.event(&ptr(PAGE, xy, PointerKind::Down(Button::Primary)), &mut out);
+            assert!(set_settings(&out).is_empty());
+            p.event(&ptr(PAGE, xy, PointerKind::Up(Button::Primary)), &mut out);
+            assert_eq!(set_settings(&out), [serde_json::json!({ key: 50 }).to_string()]);
+            out.commands.clear();
+        }
+        p.event(&settings(r#"{"system_volume":0,"media_volume":90}"#), &mut out);
+        assert_eq!(p.page.ui.slider_value(slider_id(&p, Volume::System)), 0.0);
+        assert_eq!(p.page.ui.slider_value(slider_id(&p, Volume::Media)), 90.0);
     }
 
     #[test]

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use glam::{Vec2, Vec3};
-use halcyon_proto::{Output, PanelDesc, PanelId, PanelUpdate, Placement};
+use halcyon_proto::{DEFAULT_MEDIA_VOLUME, Output, PanelDesc, PanelId, PanelUpdate, Placement};
 
 use super::desk::{After, Did};
 use super::look::Look;
@@ -23,6 +23,7 @@ pub struct Stage {
     /// Makes the memory for the frames of films.
     pub(super) stores: Stores,
     sound: fn() -> Player,
+    volume: u8,
     /// A hand drags the bar of this object.
     bar: Option<(usize, u32)>,
     screens: Vec<Screen>,
@@ -31,10 +32,10 @@ pub struct Stage {
 impl Default for Stage {
     fn default() -> Self {
         #[cfg(test)]
-        return Self { stores: crate::film::in_memory(), sound: crate::sound::player::timed, bar: None, screens: Vec::new() };
+        return Self { stores: crate::film::in_memory(), sound: crate::sound::player::timed, volume: DEFAULT_MEDIA_VOLUME, bar: None, screens: Vec::new() };
         // Until the renderer gives it some, no film can be shown.
         #[cfg(not(test))]
-        Self { stores: std::sync::Arc::new(|_| None), sound: Player::new, bar: None, screens: Vec::new() }
+        Self { stores: std::sync::Arc::new(|_| None), sound: Player::new, volume: DEFAULT_MEDIA_VOLUME, bar: None, screens: Vec::new() }
     }
 }
 
@@ -105,6 +106,18 @@ impl Stage {
 }
 
 impl Files {
+    pub fn set_media_volume(&mut self, percent: u8) {
+        if self.stage.volume == percent {
+            return;
+        }
+        self.stage.volume = percent;
+        let level = f32::from(percent) / 100.0;
+        for show in self.objects.values_mut().filter_map(|object| object.show.as_mut()) {
+            show.fade_to(level);
+        }
+        self.browser.set_media_volume(level);
+    }
+
     /// Where the frames of films go.
     pub fn films(&mut self, stores: Stores) {
         self.stage.stores = stores;
@@ -121,7 +134,11 @@ impl Files {
         let Some(o) = self.objects.get_mut(&id).filter(|o| o.body.real()) else { return };
         let [path] = o.files.as_slice() else { return };
         o.expanded = !o.expanded;
-        o.show = o.expanded.then(|| Box::new(Show::open(path, o.about.kind, (self.stage.sound)(), &self.stage.stores)));
+        o.show = o.expanded.then(|| {
+            let mut sound = (self.stage.sound)();
+            sound.fade_to(f32::from(self.stage.volume) / 100.0);
+            Box::new(Show::open(path, o.about.kind, sound, &self.stage.stores))
+        });
         if o.expanded {
             let path = path.clone();
             if o.about.kind == look::Kind::Audio && o.full.is_none() {

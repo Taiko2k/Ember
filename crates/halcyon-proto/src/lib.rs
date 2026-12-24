@@ -50,6 +50,10 @@ pub use scene::{MeshUpdate, NodeUpdate};
 /// 3: theme data and clock events, window placement output (`Output::windows`), `Capability::Windows`.
 pub const ABI_VERSION: u32 = 3;
 
+/// Default levels in percent for the dashboard's Settings signal.
+pub const DEFAULT_SYSTEM_VOLUME: u8 = 100;
+pub const DEFAULT_MEDIA_VOLUME: u8 = 80;
+
 /// The raw ABI: export/import names, reply packing and status codes.
 pub mod abi {
     /// `abi_version() -> u32`: must equal [`crate::ABI_VERSION`]; called before anything else.

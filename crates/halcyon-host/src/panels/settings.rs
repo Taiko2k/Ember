@@ -12,6 +12,8 @@
 //!
 //! [feedback]
 //! sounds = true         # UI sounds (hover, click, detent, keys)
+//! system_volume = 100 # percent of the UI sound master gain
+//! media_volume = 80   # percent for Halcyon audio and video playback
 //! key_sounds = true     # the VR keyboard's key clicks
 //! hover_haptics = true  # a light pulse when the laser moves onto a control
 //! ```
@@ -43,6 +45,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use halcyon_l10n::{Language, Preference, system_language};
+use halcyon_proto::{DEFAULT_MEDIA_VOLUME, DEFAULT_SYSTEM_VOLUME};
 use serde::{Deserialize, Serialize};
 
 use crate::agent::Backend;
@@ -67,6 +70,10 @@ pub struct Values {
     #[serde(default)]
     pub agent_backend: Backend,
     pub sounds: bool,
+    #[serde(default = "default_system_volume")]
+    pub system_volume: u8,
+    #[serde(default = "default_media_volume")]
+    pub media_volume: u8,
     pub key_sounds: bool,
     pub hover_haptics: bool,
     /// Stop controller input reaching the game while pointing at Halcyon (FEATURES 6.10).
@@ -82,8 +89,16 @@ pub struct Values {
 
 impl Default for Values {
     fn default() -> Self {
-        Self { language: Preference::System, afterglow: default_afterglow(), afterglow_unavailable: false, agent: false, agent_backend: Backend::Codex, sounds: true, key_sounds: true, hover_haptics: true, block_game_input: true, screenshot_shortcut: true, web_covers: true }
+        Self { language: Preference::System, afterglow: default_afterglow(), afterglow_unavailable: false, agent: false, agent_backend: Backend::Codex, sounds: true, system_volume: DEFAULT_SYSTEM_VOLUME, media_volume: DEFAULT_MEDIA_VOLUME, key_sounds: true, hover_haptics: true, block_game_input: true, screenshot_shortcut: true, web_covers: true }
     }
+}
+
+fn default_system_volume() -> u8 {
+    DEFAULT_SYSTEM_VOLUME
+}
+
+fn default_media_volume() -> u8 {
+    DEFAULT_MEDIA_VOLUME
 }
 
 fn default_true() -> bool {
@@ -103,6 +118,8 @@ pub struct Overrides {
     pub agent: Option<bool>,
     pub agent_backend: Option<Backend>,
     pub sounds: Option<bool>,
+    pub system_volume: Option<u8>,
+    pub media_volume: Option<u8>,
     pub key_sounds: Option<bool>,
     pub hover_haptics: Option<bool>,
     pub block_game_input: Option<bool>,
@@ -154,6 +171,8 @@ struct Components {
 #[serde(default)]
 struct Feedback {
     sounds: bool,
+    system_volume: u8,
+    media_volume: u8,
     key_sounds: bool,
     hover_haptics: bool,
 }
@@ -168,7 +187,7 @@ impl Default for Components {
 impl Default for Feedback {
     fn default() -> Self {
         let v = Values::default();
-        Self { sounds: v.sounds, key_sounds: v.key_sounds, hover_haptics: v.hover_haptics }
+        Self { sounds: v.sounds, system_volume: v.system_volume, media_volume: v.media_volume, key_sounds: v.key_sounds, hover_haptics: v.hover_haptics }
     }
 }
 
@@ -182,6 +201,8 @@ fn parse(text: &str) -> Result<(Values, u32)> {
         agent: f.components.agent,
         agent_backend: f.components.agent_backend.parse().unwrap_or_default(),
         sounds: f.feedback.sounds,
+        system_volume: f.feedback.system_volume.min(100),
+        media_volume: f.feedback.media_volume.min(100),
         key_sounds: f.feedback.key_sounds,
         hover_haptics: f.feedback.hover_haptics,
         block_game_input: f.halcyon_block_game_input,
@@ -216,7 +237,7 @@ fn render(v: &Values, audio: &[Option<String>; 2], voice_size: Option<halcyon_vo
         halcyon_web_covers: v.web_covers,
         voice_model_size: voice_size.map(|m| m.as_str().to_string()),
         components: Components { agent: v.agent, agent_backend: v.agent_backend.id().into() },
-        feedback: Feedback { sounds: v.sounds, key_sounds: v.key_sounds, hover_haptics: v.hover_haptics },
+        feedback: Feedback { sounds: v.sounds, system_volume: v.system_volume, media_volume: v.media_volume, key_sounds: v.key_sounds, hover_haptics: v.hover_haptics },
     };
     let body = toml::to_string(&f).unwrap_or_default();
     format!("# Halcyon settings (written by Halcyon; edit while it is not running).\n{body}")
@@ -321,6 +342,8 @@ impl Store {
             agent: o.agent.unwrap_or(s.agent),
             agent_backend: o.agent_backend.unwrap_or(s.agent_backend),
             sounds: o.sounds.unwrap_or(s.sounds),
+            system_volume: o.system_volume.unwrap_or(s.system_volume),
+            media_volume: o.media_volume.unwrap_or(s.media_volume),
             key_sounds: o.key_sounds.unwrap_or(s.key_sounds),
             hover_haptics: o.hover_haptics.unwrap_or(s.hover_haptics),
             block_game_input: o.block_game_input.unwrap_or(s.block_game_input),
@@ -367,6 +390,9 @@ impl Store {
         if patch.afterglow == Some(true) && self.afterglow_unavailable {
             bail!("Afterglow is unavailable on this device");
         }
+        if [patch.system_volume, patch.media_volume].into_iter().flatten().any(|v| v > 100) {
+            bail!("volume must be between 0 and 100 percent");
+        }
         let old = self.effective();
         fn set<T>(field: Option<T>, saved: &mut T, ovr: &mut Option<T>) {
             if let Some(v) = field {
@@ -380,6 +406,8 @@ impl Store {
         set(patch.agent, &mut s.agent, &mut o.agent);
         set(patch.agent_backend, &mut s.agent_backend, &mut o.agent_backend);
         set(patch.sounds, &mut s.sounds, &mut o.sounds);
+        set(patch.system_volume, &mut s.system_volume, &mut o.system_volume);
+        set(patch.media_volume, &mut s.media_volume, &mut o.media_volume);
         set(patch.key_sounds, &mut s.key_sounds, &mut o.key_sounds);
         set(patch.hover_haptics, &mut s.hover_haptics, &mut o.hover_haptics);
         set(patch.block_game_input, &mut s.block_game_input, &mut o.block_game_input);
@@ -447,9 +475,14 @@ impl Store {
 
 // ---------------------------------------------------------------- applying the feedback values
 
-/// The UI sound settings for `v`, keeping the rest of `base` (gains, the per-cue flags).
+/// The system volume slider scales the existing master and per-cue settings.
 pub fn sound_cfg(base: &crate::sound::SoundCfg, v: &Values) -> crate::sound::SoundCfg {
-    crate::sound::SoundCfg { enabled: v.sounds, key_enabled: base.key_enabled && v.key_sounds, ..base.clone() }
+    crate::sound::SoundCfg {
+        enabled: v.sounds,
+        key_enabled: base.key_enabled && v.key_sounds,
+        volume: base.volume * (f32::from(v.system_volume) / 100.0),
+        ..base.clone()
+    }
 }
 
 /// Applies the feedback values to the running haptics / sounds. Turning sounds on starts the
@@ -522,6 +555,25 @@ mod tests {
         assert_eq!(signal(&store)["language"], "en");
         store.set(r#"{"language":"system"}"#).unwrap();
         assert_eq!(signal(&store)["ui_language"], "ja");
+    }
+
+    #[test]
+    fn volumes_default_for_old_settings_and_persist_independently() {
+        let path = dir("volume").join("settings.toml");
+        std::fs::write(&path, "version = 1\n[feedback]\nkey_sounds = false\n").unwrap();
+        let mut store = Store::load(Some(path.clone()), Overrides::default());
+        let defaults = store.effective();
+        assert_eq!((defaults.system_volume, defaults.media_volume), (100, 80));
+        assert!(!defaults.key_sounds);
+        assert!(store.set(r#"{"system_volume":50,"media_volume":101}"#).is_err());
+        assert_eq!(store.effective(), defaults);
+        store.set(r#"{"media_volume":0}"#).unwrap();
+        assert_eq!(store.effective().system_volume, 100);
+        store.set(r#"{"system_volume":50}"#).unwrap();
+        let saved = Store::load(Some(path), Overrides::default()).effective();
+        assert_eq!((saved.system_volume, saved.media_volume), (50, 0));
+        let base = crate::sound::SoundCfg::default();
+        assert_eq!(sound_cfg(&base, &saved).volume, base.volume * 0.5);
     }
 
     #[test]

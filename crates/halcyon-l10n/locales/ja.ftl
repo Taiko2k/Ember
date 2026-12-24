@@ -37,6 +37,8 @@ settings-screenshot = スクリーンショット
 settings-screenshot-help = システムボタンを長押しすると、スクリーンショットが画像フォルダー内の Halcyon に保存されます。
 settings-web-covers = カバー画像を取得
 settings-web-covers-help = リンクのみの場合もあります。
+settings-system-volume = システム音
+settings-media-volume = メディア
 settings-language = 表示言語
 language-system = システムの言語
 
