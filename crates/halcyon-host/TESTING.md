@@ -213,6 +213,13 @@ found, with GNOME Files. In the headset:
 - [ ] Release in the air instead: the object is solid and stays by your hand.
 - [ ] Grip it with your hand on it, off its centre: it turns around the point you hold. With two objects close together you get the one that lit up.
 - [ ] Point at a distant one and grip: it follows the laser at its distance. Each thumbstick flick moves it 75 cm; pulled all the way back it is in your hand.
+- [ ] Hold a gizmo or a text and flick up towards the dashboard or a floating folder: the notch that would end near it, or behind it, stops just in front. The next flick down brings it back to where it was.
+- [ ] Hold a file and aim at the file manager, a floating folder or a window: a gray laser ends there, and there is none when you aim at nothing. It is easy to see on dark and light windows.
+- [ ] Flick up: the file goes there and follows the laser, still held with the grip. Let go over a folder in the file manager, over a floating folder, and over a folder in Files or Dolphin: it is dropped there. An app that doesn't take it gives it back.
+- [ ] Flick down: it is in your hand again. Do it a few times without letting go; also move the laser off the surface instead. Let go: it stays, or flies on after a swing.
+- [ ] Drag a file with the trigger from the file manager, from an open folder and from a window of Files or Dolphin, and flick down each time: it comes into your hand, nothing is dropped in the window, and the mouse button isn't stuck there afterwards (select some text). Let go of the trigger: it stays.
+- [ ] While you hold or drag a file over the file manager and the dashboard, nothing ticks, lights up or opens a preview. Only the frame and the folder that takes it show.
+- [ ] Bring a file towards a floating folder: the frames show from about 10 cm. Is that the right distance, also with several folders close together? A file picked up right beside a folder doesn't go into it by itself.
 - [ ] Let go while swinging your arm: it flies on and drops, and vanishes when it is far away. Let go gently: it stays, or glides a hand's width or two and stops. A quick flick sends it straight off until it vanishes. Is the throwing speed natural?
 - [ ] Hold it in one hand and pull the trigger of the other on its left ring: a wire follows to the window, and releasing there copies the file.
 - [ ] Do the same from the red ring onto another folder: a red wire, and the file is moved. The object stays, and copying from it afterwards works. Also with Dolphin, and with a large file to another drive: the object stays until the file is there, then vanishes.

@@ -13,6 +13,7 @@ use wayland_client::protocol::wl_data_offer::{self, WlDataOffer};
 use wayland_client::protocol::wl_data_source::{self, WlDataSource};
 use wayland_client::protocol::wl_pointer::{self, ButtonState, WlPointer};
 use wayland_client::protocol::wl_seat::{self, Capability, WlSeat};
+use wayland_client::protocol::wl_callback::{self, WlCallback};
 use wayland_client::protocol::{wl_buffer::WlBuffer, wl_compositor::WlCompositor, wl_registry, wl_shm, wl_shm::WlShm};
 use wayland_client::protocol::{wl_shm_pool::WlShmPool, wl_surface::WlSurface};
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum, delegate_noop, event_created_child};
@@ -28,6 +29,8 @@ const SIZE: (i32, i32) = (240, 160);
 /// Longest wait for an app to hand over the list, and the longest list.
 const READ_TIMEOUT: Duration = Duration::from_secs(3);
 const READ_MAX: usize = 4 << 20;
+/// Longest wait for the compositor to answer.
+const SYNC: Duration = Duration::from_millis(500);
 
 type Sink = Arc<dyn Fn(Event) + Send + Sync>;
 
@@ -65,6 +68,8 @@ struct Outgoing {
     /// The pointer is on the window; and how often it was felt there.
     over: bool,
     felt: u64,
+    /// The compositor's answers to [`Pad::cancel`].
+    synced: u64,
 }
 
 struct Window {
@@ -110,6 +115,7 @@ pub struct Dnd {
 #[derive(Clone)]
 pub struct Pad {
     conn: Connection,
+    qh: QueueHandle<State>,
     out: Arc<Mutex<Outgoing>>,
     tx: Sink,
 }
@@ -144,16 +150,27 @@ impl Pad {
         let Some((source, _)) = o.source.take() else { return };
         source.destroy();
         (self.tx)(Event::Ended { dropped: false });
+        let before = o.synced;
         drop(o);
-        if let Err(e) = self.conn.roundtrip() {
-            log::warn!("[dnd] {e}");
+        // Not `Connection::roundtrip`: the thread that reads the events may take the answer from it,
+        // and then it waits for whatever comes next, with the button still down.
+        self.conn.display().sync(&self.qh, ());
+        if let Err(e) = self.conn.flush() {
+            return log::warn!("[dnd] {e}");
+        }
+        let end = Instant::now() + SYNC;
+        while self.out.lock().unwrap().synced == before {
+            if Instant::now() > end {
+                return log::warn!("[dnd] the compositor did not answer in time");
+            }
+            std::thread::sleep(Duration::from_millis(1));
         }
     }
 }
 
 impl Dnd {
     pub fn pad(&self) -> Pad {
-        Pad { conn: self.conn.clone(), out: self.out.clone(), tx: self.tx.clone() }
+        Pad { conn: self.conn.clone(), qh: self.qh.clone(), out: self.out.clone(), tx: self.tx.clone() }
     }
 
     pub fn connect(tx: impl Fn(Event) + Send + Sync + 'static) -> Result<Self> {
@@ -477,6 +494,12 @@ impl Dispatch<WlPointer, ()> for State {
             wl_pointer::Event::Leave { .. } => s.out.lock().unwrap().over = false,
             _ => {}
         }
+    }
+}
+
+impl Dispatch<WlCallback, ()> for State {
+    fn event(s: &mut Self, _: &WlCallback, _: wl_callback::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        s.out.lock().unwrap().synced += 1;
     }
 }
 

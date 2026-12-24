@@ -59,6 +59,11 @@ const TIP_TAU: f32 = 0.03;
 /// Held further away than this, turning the hand does not throw it: only moving the hand does.
 const ARM: f32 = 0.5;
 
+/// A notch that ends this close to a surface, in front of it or behind it, stops in front of it: so
+/// far, m.
+const SNAP: f32 = 0.3;
+const IN_FRONT: f32 = 0.06;
+
 /// Close enough to the three-dot button, for a hand and for a laser, m.
 const DOTS_REACH: f32 = 0.03;
 const DOTS_HIT: f32 = 0.015;
@@ -66,7 +71,7 @@ const DOTS_HIT: f32 = 0.015;
 /// Flying to the hand: the distance shrinks to a third in this time, s.
 const FLY_TAU: f32 = 0.09;
 /// Where a transient object floats, in the hand's aim frame: ahead and a little above.
-const AT_HAND: Vec3 = Vec3::new(0.0, 0.05, -0.12);
+pub const AT_HAND: Vec3 = Vec3::new(0.0, 0.05, -0.12);
 /// Slower than this at release it stays where it is, m/s.
 const THROW_MIN: f32 = 0.5;
 /// The hand's speed is measured over this time before the release, s.
@@ -125,6 +130,8 @@ pub struct Body {
     lag: Vec3,
     /// The same for how it is turned.
     turn: Quat,
+    /// It stopped in front of a surface: the push it had before that.
+    stopped: Option<f32>,
     /// The held object's last positions and turns, for a throw.
     trail: VecDeque<(f64, Vec3, Quat)>,
 }
@@ -150,7 +157,7 @@ pub fn facing(pos: Vec3, head: Vec3) -> Quat {
 
 impl Body {
     pub fn new(pos: Vec3, rot: Quat, half: Vec2, state: State) -> Self {
-        Self { pos, rot, half, state, gap: GAP_EM * EM, ports: None, settings: None, leaves: None, lag: Vec3::ZERO, turn: Quat::IDENTITY, trail: VecDeque::new() }
+        Self { pos, rot, half, state, gap: GAP_EM * EM, ports: None, settings: None, leaves: None, lag: Vec3::ZERO, turn: Quat::IDENTITY, stopped: None, trail: VecDeque::new() }
     }
 
     /// Can be gripped and its node dragged.
@@ -177,7 +184,7 @@ impl Body {
     pub fn grip(&mut self, hand: usize, at: Pose) {
         let inv = at.1.inverse();
         self.state = State::Held { hand, pos: inv * (self.pos - at.0), rot: (inv * self.rot).normalize(), push: 0.0, pushed: 0.0 };
-        (self.lag, self.turn) = (Vec3::ZERO, Quat::IDENTITY);
+        (self.lag, self.turn, self.stopped) = (Vec3::ZERO, Quat::IDENTITY, None);
         self.trail.clear();
     }
 
@@ -190,8 +197,11 @@ impl Body {
         }
     }
 
-    /// One notch along the laser: away from the hand, or back until it is in the hand.
-    pub fn push(&mut self, away: bool) -> bool {
+    /// One notch along the laser: away from the hand, or back until it is in the hand. It stops in
+    /// front of a `surface` that is this far along the laser, if it would end close to that or pass
+    /// it; the next notch back then goes where it came from.
+    pub fn push(&mut self, away: bool, surface: Option<f32>) -> bool {
+        let stopped = self.stopped.take();
         let State::Held { pos, push, .. } = &mut self.state else { return false };
         let ahead = -pos.z;
         let least = (IN_HAND - ahead).min(0.0);
@@ -202,8 +212,19 @@ impl Body {
             _ if away => NOTCH,
             _ => -NOTCH,
         };
-        let to = (*push + step).clamp(least, (PUSH_MAX - ahead).max(0.0));
-        let moved = to != *push;
+        let mut to = (*push + step).clamp(least, (PUSH_MAX - ahead).max(0.0));
+        let stop = surface.map(|d| d - IN_FRONT - ahead).filter(|s| *s > least);
+        // The hand may have moved a little since it stopped there.
+        match (away, stop) {
+            (true, Some(s)) if *push <= s + SNAP * 0.5 && to > s - SNAP => {
+                self.stopped = stopped.or(Some(*push));
+                to = s;
+            }
+            (false, _) if stopped.is_some_and(|before| before < *push) => to = stopped.unwrap_or(to).max(least),
+            (false, Some(s)) if *push > s + SNAP * 0.5 && to < s + SNAP => to = s,
+            _ => {}
+        }
+        let moved = (to - *push).abs() > 1e-3;
         *push = to;
         moved
     }
@@ -585,13 +606,34 @@ mod tests {
     }
 
     #[test]
+    fn a_notch_stops_in_front_of_a_surface_from_both_sides() {
+        let held = |z: f32| {
+            let mut b = resting(0.0, z);
+            b.grip(0, hand(0.0, 0.0, 0.0));
+            b
+        };
+        let push = |b: &Body| if let State::Held { push, .. } = b.state { push } else { panic!() };
+        let mut b = held(-0.5);
+        // Not near it yet; then it would pass it; and there it stays.
+        assert!(b.push(true, Some(2.0)) && push(&b) == NOTCH * 0.5);
+        assert!(b.push(true, Some(1.3)) && (push(&b) - (1.3 - IN_FRONT - 0.5)).abs() < 1e-5);
+        assert!(!b.push(true, Some(1.3)));
+        // The hand moved a little.
+        assert!(b.push(true, Some(1.27)));
+        assert!(b.push(false, Some(1.27)) && push(&b) == NOTCH * 0.5, "back to the notch before");
+        // From behind it, back.
+        let mut b = held(-3.0);
+        assert!(b.push(false, Some(2.1)) && (push(&b) - (2.1 - IN_FRONT - 3.0)).abs() < 1e-5, "2.25 is close behind it");
+    }
+
+    #[test]
     fn notches_push_it_away_and_pull_it_into_the_hand() {
         let at = hand(0.0, 0.0, -0.45);
         let mut b = resting(0.0, -0.5);
         b.grip(0, at);
-        assert!(!b.push(false), "it is in the hand already");
+        assert!(!b.push(false, None), "it is in the hand already");
         for notches in [0.5, 1.0, 2.0] {
-            assert!(b.push(true));
+            assert!(b.push(true, None));
             hold(&mut b, at, 60);
             assert!((b.pos.z - (-0.5 - notches * NOTCH)).abs() < 1e-3, "{:?}", b.pos);
         }
@@ -599,7 +641,7 @@ mod tests {
         let mut b = resting(0.0, -2.0);
         b.grip(0, hand(0.0, 0.0, 0.0));
         for (moves, z) in [(true, -1.25), (true, -0.5), (true, -IN_HAND), (false, -IN_HAND)] {
-            assert_eq!(b.push(false), moves);
+            assert_eq!(b.push(false, None), moves);
             hold(&mut b, hand(0.0, 0.0, 0.0), 60);
             assert!((b.pos.z - z).abs() < 1e-3, "{:?} for {z}", b.pos);
         }

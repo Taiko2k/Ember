@@ -49,6 +49,7 @@ use crate::input::gestures::{Action, Recogniser};
 use crate::input::monado::PlaySpace;
 use crate::input::pointer::{ClickHold, Hit, HoldCfg, OneEuro};
 use crate::haptics::{Haptics, Kind as Haptic};
+use crate::files::Surface;
 use crate::files::gun::Behind;
 use crate::files::name::Route;
 use crate::input::voice::{Delivery, Job, Mode, Target, VoiceCtl};
@@ -128,6 +129,8 @@ const WIRE_PIECES: usize = 10;
 /// The end of a wire that is refused.
 const WIRE_CYAN: Vec3 = Vec3::new(0.09, 0.76, 1.0);
 const WIRE_GREY: Vec3 = Vec3::new(0.34, 0.36, 0.4);
+/// The laser of a hand that holds a file and aims at something that takes it.
+const LASER_GREY: Vec3 = Vec3::new(0.55, 0.57, 0.6);
 const LASER_AMBER_HIT: Vec4 = Vec4::new(1.0, 0.85, 0.62, 1.0);
 /// The right ring while recording (linear RGB).
 const RING_RED: Vec4 = Vec4::new(1.0, 0.06, 0.04, RING_RADIUS_MM);
@@ -1333,13 +1336,23 @@ fn run_inner(
             }
             // A hand that holds a file object points at nothing else.
             if let Some(ahead) = files.held_ahead(h).filter(|_| !files.solo(h)) {
-                if ahead > 0.3 {
+                let page = files_page.and_then(|k| mpanels.hit_panel(k, origin, dir));
+                let front = [
+                    placement::hit(shown_panels, origin, dir).map(|hit| (hit.1, Some(Surface::Window))),
+                    mpanels.hit(origin, dir).filter(|hit| Some(hit.0) != files_page).map(|hit| (hit.1, None)),
+                    page.as_ref().map(|hit| (hit.1, Some(Surface::Page))),
+                ];
+                let front = front.into_iter().flatten().min_by(|a, b| a.0.total_cmp(&b.0));
+                // Grey up to a surface that would take it; else up to the object, if that is far away.
+                let takes = files.aim_held(h, (origin, to_quat(aim.orientation)), front).filter(|_| visible);
+                let beam = takes.map(|d| (d, LASER_GREY)).or((ahead > 0.3).then_some((ahead, LASER_AMBER_HIT.truncate())));
+                if let Some((len, color)) = beam {
                     let rot = Quat::from_rotation_arc(Vec3::NEG_Z, dir);
-                    pointers[h].beam = Some((origin, dir, ahead, LASER_AMBER_HIT.truncate()));
-                    scene.beams.push((Mat4::from_scale_rotation_translation(Vec3::new(1.0, 1.0, ahead * 0.5), rot, origin + dir * (ahead * 0.5)), LASER_AMBER_HIT.truncate().extend(0.35)));
+                    pointers[h].beam = Some((origin, dir, len, color));
+                    scene.beams.push((Mat4::from_scale_rotation_translation(Vec3::new(1.0, 1.0, len * 0.5), rot, origin + dir * (len * 0.5)), color.extend(0.35)));
                 }
                 // Let go over the file manager, the object goes in there.
-                if let Some((k, _, xy, p, _)) = files_page.and_then(|k| mpanels.hit_panel(k, origin, dir)) {
+                if let Some((k, _, xy, p, _)) = page.filter(|_| matches!(front, Some((_, Some(Surface::Page)))) && !files.aims_at_folder(h)) {
                     files.on_page(h, retained.object_at(k.0, k.1, xy.0, xy.1).map(|o| o.object.id.as_str()), xy, p);
                 }
                 halcyon_hit[h] = true;
@@ -1370,7 +1383,7 @@ fn run_inner(
                 }
             }
             // A window button beats whatever is behind it, but not what is in front of it.
-            if visible && focused && windows_shown && !files.solo(h) {
+            if visible && focused && windows_shown && !files.carries(h) {
                 if let Some(b) = buttons::pick(shown_panels, |k| buttons.pickable(k, hide_buttons), origin, dir).filter(|b| b.t < len) {
                     len = b.t;
                     raw[h] = None;
@@ -1378,7 +1391,7 @@ fn run_inner(
                     bhit[h] = Some(b);
                 }
             }
-            if focused && windows_shown && !win_grab.holding(h) && !files.solo(h) {
+            if focused && windows_shown && !win_grab.holding(h) && !files.carries(h) {
                 if let Some((t, target)) = window_controls.pick(shown_panels, &layout_json, resize_preview.as_ref(), origin, dir).filter(|(t, _)| *t < len) {
                     len = t;
                     raw[h] = None;
@@ -1387,7 +1400,7 @@ fn run_inner(
                     control_hit[h] = Some(target);
                 }
             }
-            if let (true, Some(o)) = (visible && anchor.is_some() && agent.is_some() && !files.solo(h), orb.as_ref()) {
+            if let (true, Some(o)) = (visible && anchor.is_some() && agent.is_some() && !files.carries(h), orb.as_ref()) {
                 if let Some(hit) = o.hit(origin, dir).filter(|hit| hit.distance < len) {
                     len = hit.distance;
                     raw[h] = None;
@@ -1407,7 +1420,7 @@ fn run_inner(
                 (raw[h], mhit[h], orb_hit[h], bhit[h], control_hit[h]) = (None, None, None, None, None);
             }
             // A file object is in front of what is behind it, but not in the way of a drag.
-            let dragging = files.solo(h) || pressed_by == Some(h) || right_down_by == Some(h) || mod_pressed[h].is_some() || resizer.is_dragging() || window_controls.dragging_hand() == Some(h) || win_grab.holding(h);
+            let dragging = files.carries(h) || pressed_by == Some(h) || right_down_by == Some(h) || mod_pressed[h].is_some() || resizer.is_dragging() || window_controls.dragging_hand() == Some(h) || win_grab.holding(h);
             let mut on_file = false;
             if visible && focused && !dragging && grip_panel[h].is_none() {
                 if let Some(p) = files.point(h, (origin, to_quat(aim.orientation)), len) {
@@ -1427,7 +1440,18 @@ fn run_inner(
                 on_file = true;
             }
             // Nodes and objects catch a wire, so that it never lets go into what is behind them.
-            if visible && focused && dragging && let Some(d) = files.catch_wire(h, (origin, to_quat(aim.orientation)), len) {
+            // What the hand has sent to a surface follows the laser over that.
+            if visible && files.sent(h) {
+                let on = match (mhit[h], raw[h]) {
+                    (Some(m), _) => (Some(m.0) == files_page).then_some(Surface::Page),
+                    (None, on) => on.map(|_| Surface::Window),
+                };
+                if let Some(d) = files.follow_sent(h, (origin, to_quat(aim.orientation)), len, on) {
+                    len = d;
+                    (raw[h], mhit[h]) = (None, None);
+                    on_file = true;
+                }
+            } else if visible && focused && dragging && let Some(d) = files.catch_wire(h, (origin, to_quat(aim.orientation)), len) {
                 len = d;
                 (raw[h], mhit[h], orb_hit[h], bhit[h], control_hit[h]) = (None, None, None, None, None);
                 on_file = true;
@@ -1561,6 +1585,18 @@ fn run_inner(
                 (pressed_by, caught, last_motion) = (None, false, None);
             }
         }
+        // A file came from the laser into the hand: its drag, wherever it is, ends without a drop.
+        // An app's is over our own window by then, which takes it.
+        if let Some(h) = files.take_recall().filter(|h| pressed_by == Some(*h)) {
+            if let (Some(tx), false) = (&pointer_tx, unpressed) {
+                let _ = tx.send(InputCmd::Cancel);
+                let _ = tx.send(InputCmd::Button(1, false));
+            }
+            hold.cancel(now, "file taken into the hand");
+            log::info!("[pointer] left UP by {}, without a drop", HANDS[h]);
+            (pressed_by, caught, last_motion, unpressed) = (None, false, None, false);
+            peek = Peek::default();
+        }
         // What a drag from an object carries is there now: it is a held left button from here on.
         if files.take_grab() && pressed_by.is_some() {
             if let Some(tx) = &pointer_tx {
@@ -1579,6 +1615,20 @@ fn run_inner(
             unpressed = true;
             hold.cancel(now, "drag from a file object");
             (pressed_by, active_hand, caught, last_motion, solo_drag) = (Some(h), h, true, None, Some(h));
+            peek = Peek::default();
+        }
+        // A file from the hand has come to a window: from there on it is a desktop drag.
+        if let Some(h) = files.sent_due()
+            && visible
+            && focused
+            && pressed_by.is_none()
+            && right_down_by.is_none()
+            && !voice.as_ref().is_some_and(|v| v.active())
+            && files.start_sent(h)
+        {
+            unpressed = true;
+            hold.cancel(now, "drag of a held file");
+            (pressed_by, active_hand, caught, last_motion) = (Some(h), h, true, None);
             peek = Peek::default();
         }
         // A shot into a window looks which folder is there, with a drag of its own.
@@ -1605,6 +1655,25 @@ fn run_inner(
                     continue;
                 }
             };
+            // The trigger holds a file in the hand, like a grip.
+            if files.by_trigger(hand) {
+                match (src, pressed) {
+                    (Some(Source::Trigger), false) => {
+                        swallow_select[hand] = false;
+                        if !files.sent_to_desktop(hand) {
+                            files.release_behind_shoulder(hand, head);
+                            files.trigger_up(hand);
+                            continue;
+                        }
+                    }
+                    (Some(Source::Grip), false) => {}
+                    _ => continue,
+                }
+            } else if files.sent(hand) && src == Some(Source::Trigger) && pressed {
+                // The grip holds it: the trigger neither clicks nor drops.
+                swallow_select[hand] = true;
+                continue;
+            }
             if src == Some(Source::Trigger) && !pressed {
                 files.release_bar(hand);
             }
@@ -1837,9 +1906,12 @@ fn run_inner(
         if let Some(hand) = pressed_by.filter(|_| files.shot_lands(!caught)) {
             input_events.push(InputEvent::Select { hand, pressed: false });
         }
+        if let Some(hand) = files.take_fall().filter(|h| pressed_by == Some(*h)) {
+            input_events.push(InputEvent::Select { hand, pressed: false });
+        }
         // Hover haptics: a new Halcyon control (dock object) or the orb under a laser.
         for h in 0..2 {
-            let obj = mhit[h].and_then(|(k, xy, _, _)| retained.object_at(k.0, k.1, xy.0, xy.1).map(|o| (k, o.object.id.clone())));
+            let obj = mhit[h].filter(|_| !files.carries(h)).and_then(|(k, xy, _, _)| retained.object_at(k.0, k.1, xy.0, xy.1).map(|o| (k, o.object.id.clone())));
             // The dashboard pulses for its window-mode / window-scale controls itself.
             let own_haptic = obj.as_ref().is_some_and(|(_, id)| id.starts_with("window-mode-") || id == "window-scale");
             if obj.is_some() && obj != last_hover_obj[h] && !own_haptic {
@@ -1897,9 +1969,18 @@ fn run_inner(
         hold.update(now, rays[owner], live);
         // A held button off the windows: its drag, if it is one, goes on over Halcyon's own window.
         if let Some(h) = pressed_by.filter(|_| visible && files.enabled()) {
+            // Into the hand with it: it goes over Halcyon's own window and stays there.
+            let catch = files.wants_catch(h);
+            if catch {
+                if !caught {
+                    send(InputCmd::Catch);
+                }
+                files.catching(!caught);
+                (caught, last_motion, peek.since) = (true, None, None);
+            }
             // In a window: soon after it starts to move, look whether it is a drag of files, which
             // the window's picture doesn't show.
-            if let Some(at) = live.filter(|_| h == owner && raw[h].is_some()) {
+            if let Some(at) = live.filter(|_| !catch && h == owner && raw[h].is_some()) {
                 if peek.since.is_none() && !caught && !hold.active() && peek.due(now, at.px) && files.peek(h, at.world) {
                     send(InputCmd::Catch);
                     (caught, last_motion, peek.since) = (true, None, Some(now));
@@ -1911,14 +1992,14 @@ fn run_inner(
                 }
                 files.carry(h, Some(at.world));
             }
-            if raw[h].is_none() && (!caught || peek.since.is_some()) && !hold.active() {
+            if !catch && raw[h].is_none() && (!caught || peek.since.is_some()) && !hold.active() {
                 if !caught {
                     send(InputCmd::Catch);
                 }
                 (caught, last_motion, peek.since) = (true, None, None);
                 let from = last_sent.map(|l| l.world).or(rays[h].map(|r| r.0 + r.1)).unwrap_or_default();
                 files.left_windows(h, from);
-            } else if let (true, Some(at)) = (caught && peek.since.is_none(), live.filter(|_| h == owner)) {
+            } else if let (true, Some(at)) = (caught && !catch && peek.since.is_none(), live.filter(|_| h == owner)) {
                 send(InputCmd::Motion(at.px.0, at.px.1));
                 (caught, last_motion, last_sent) = (false, Some(at.px), Some(at));
             }
@@ -2061,7 +2142,8 @@ fn run_inner(
         }
         // ---- module panel hover (Enter / Move / Leave)
         for h in 0..2 {
-            let cur = mhit[h].map(|m| (m.0, m.1));
+            // What carries a file only shows where that goes.
+            let cur = mhit[h].filter(|_| !files.carries(h)).map(|m| (m.0, m.1));
             let prev = mod_hover[h];
             match (prev, cur) {
                 (Some((pk, _)), Some((ck, xy))) if pk == ck => {
@@ -2083,7 +2165,7 @@ fn run_inner(
         }
 
         for h in 0..2 {
-            let Some((origin, dir)) = rays[h] else { continue };
+            let Some((origin, dir)) = rays[h].filter(|_| !files.carries(h)) else { continue };
             if resizer.dragging_hand() == Some(h) || window_controls.dragging_hand() == Some(h) {
                 continue;
             }
