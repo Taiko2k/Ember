@@ -561,6 +561,8 @@ fn run_inner(
     let mut last_ids: Vec<String> = Vec::new();
     let module_names: HashMap<u32, String> = modules.ids().into_iter().map(|(id, n)| (id.0, n)).collect();
     let dashboard_module = module_names.iter().find_map(|(&id, name)| (name == "dashboard").then_some(halcyon_proto::ModuleId(id)));
+    // The transcript widget of the agent module (`TRANSCRIPT` there).
+    mpanels.prompt = module_names.iter().find_map(|(&id, name)| (name == "agent").then_some((halcyon_proto::ModuleId(id), halcyon_proto::PanelId(1))));
     let keyboard_panel = dashboard_module.map(|id| (id, halcyon_proto::PanelId(3)));
     log::info!(
         "[pointer] hold {} ms after a press, {} ms after a release, drag beyond {:.1} deg; smoothing {}",
@@ -3550,7 +3552,8 @@ fn finish_shot_failed(job: crate::screenshot::Job, reason: &str, notices: &mut c
     }
 }
 
-/// Back to front: env (Home), window shadows, window quads, module panels, lasers.
+/// Back to front: env (Home), window shadows, window quads, module panels, lasers and file objects,
+/// the pop-up of a dictation.
 #[allow(clippy::too_many_arguments)]
 fn build_layers<'a>(
     over_game: bool,
@@ -3575,6 +3578,9 @@ fn build_layers<'a>(
         layers::sort_back_to_front(&mut ls, head);
     }
     ls.push(Layer::Projection { color: laser_color, depth: None, blend: true });
+    if visible {
+        ls.extend(mpanels.prompt_layer());
+    }
     ls
 }
 

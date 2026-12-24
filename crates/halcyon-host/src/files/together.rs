@@ -154,11 +154,17 @@ fn a_result_of_a_gizmo_goes_into_the_page_and_into_the_gun_s_folder() {
     for m in &made {
         std::fs::write(m, "made").unwrap();
     }
-    // Held over the page.
+    // Sent to the page from the hand.
     let id = b.r.real(vec![made[0].clone()], Vec3::new(2.0, 1.2, -1.0));
     b.r.files.grip[H] = Some(id);
-    assert!(b.r.files.grip_down(H, Some((Vec3::new(0.2, 1.2, -0.3), Default::default()))));
+    let hand = (Vec3::new(0.2, 1.2, -0.3), Default::default());
+    assert!(b.r.files.grip_down(H, Some(hand)));
     b.aim(b.r.files.browser.item("cats"));
+    // Past the gun, which floats in front of the hand.
+    let aim = (hand.0 + Vec3::Y * 0.3, hand.1);
+    assert!(b.r.files.aim_held(H, aim, Some((1.2, Some(Surface::Page)))).is_some());
+    assert!(b.r.files.stick(H, (0.0, 1.0)));
+    b.frame();
     b.r.files.grip_up(H);
     b.until(|f| !f.objects.contains_key(&id));
     assert!(is_there(&dir, "cats/part.png"));

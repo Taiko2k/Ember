@@ -558,6 +558,8 @@ mod tests {
         r: Rig,
         dir: PathBuf,
         on: Option<Surface>,
+        /// How far away that is.
+        wall: f32,
         /// On the page.
         item: Option<String>,
         /// Where the laser that shows the aim ends.
@@ -570,7 +572,7 @@ mod tests {
             let mut r = Rig::new();
             let dir = place(name);
             r.files.browser.go_home(dir.clone());
-            let mut h = Self { r, dir, on: None, item: None, grey: None };
+            let mut h = Self { r, dir, on: None, wall: WALL, item: None, grey: None };
             h.until(|f| f.browser.lists("to"));
             h
         }
@@ -583,7 +585,7 @@ mod tests {
             self.r.run(events, 1);
             let f = &mut self.r.files;
             f.show_page(true);
-            let front = self.on.map(|on| (WALL, Some(on)));
+            let front = self.on.map(|on| (self.wall, Some(on)));
             let mut page = self.on == Some(Surface::Page);
             self.grey = None;
             if f.holding(R) {
@@ -594,7 +596,7 @@ mod tests {
             }
             if page {
                 let item = self.item.clone().unwrap_or("shown".into());
-                f.on_page(R, Some(&item), (100.0, 100.0), HAND.0 + Vec3::NEG_Z * WALL);
+                f.on_page(R, Some(&item), (100.0, 100.0), HAND.0 + Vec3::NEG_Z * self.wall);
             }
             f.frame_page();
         }
@@ -717,6 +719,46 @@ mod tests {
         let moved = h.dir.join("to/a.txt");
         h.until(|_| moved.exists());
         assert!(!h.dir.join("a.txt").exists() && !h.r.files.sent(R) && !h.r.files.owns_grip(R));
+    }
+
+    #[test]
+    fn only_a_sent_file_or_one_brought_to_the_page_goes_there() {
+        let mut h = Hand::new("push-first");
+        let id = h.hold("a.txt");
+        let quiet = |h: &Hand| {
+            assert!(h.r.files.page_drop(R).is_none() && h.r.files.browser.glows().is_none());
+            assert!(h.hints().contains(&"Grip Release Let go".into()), "{:?}", h.hints());
+        };
+        // Aimed at it, the grey laser is all that shows; and so it is after a flick there and back.
+        h.aim(Some(Surface::Page), Some("to"));
+        assert_eq!(h.grey, Some(WALL));
+        quiet(&h);
+        h.flick(UP);
+        assert!(h.r.files.browser.glows().is_some());
+        h.flick(DOWN);
+        h.frames(30);
+        quiet(&h);
+        h.r.files.grip_up(R);
+        h.frames(90);
+        assert!(h.dir.join("a.txt").exists() && h.r.files.objects.contains_key(&id), "nothing has moved");
+        // Out on the laser it isn't at the hand, however close to the page that is.
+        let far = h.r.real(vec![h.dir.join("b.png")], HAND.0 + Vec3::NEG_Z * (WALL - 0.05));
+        h.grip(far);
+        h.frames(2);
+        quiet(&h);
+        h.r.files.grip_up(R);
+        h.frames(90);
+        assert!(h.dir.join("b.png").exists());
+        // With the hand at the page.
+        h.r.files.objects.get_mut(&id).unwrap().body.pos = HAND.0 + Vec3::NEG_Z * 0.15;
+        h.r.files.objects.get_mut(&far).unwrap().body.pos = Vec3::Y * 9.0;
+        h.grip(id);
+        h.wall = 0.2;
+        h.frames(2);
+        assert!(h.r.files.browser.glows().is_some());
+        h.r.files.grip_up(R);
+        let moved = h.dir.join("to/a.txt");
+        h.until(|_| moved.exists());
     }
 
     #[test]
@@ -959,7 +1001,7 @@ mod tests {
                 assert!(h.r.files.carries(R) && h.r.files.browser.previewed().is_none(), "{item}");
             }
             assert_eq!(h.r.files.take_feel(), []);
-            assert!(h.r.files.browser.glows().is_some(), "where it goes still shows");
+            assert_eq!(h.r.files.browser.glows().is_some(), sent, "where it goes shows once it has been sent");
         }
     }
 

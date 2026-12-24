@@ -27,6 +27,7 @@ use crate::film::{Hover, Shown, Stores};
 use super::drag::{Carry, NodeDrag};
 use super::folder::Picture;
 use super::gizmo::Goal;
+use super::gizmos::CLOSE;
 use super::look::Kind;
 use super::object::Node;
 use super::preview::{self, Entry, Found, Loader, What};
@@ -53,6 +54,8 @@ const FIRST: usize = 48;
 const KEEP: usize = 150;
 /// A press that moves this far on the page drags, px.
 const DRAG_PX: f32 = 16.0;
+/// A held object no further ahead than this is at the hand, and not out on its laser, m.
+const IN_HAND: f32 = 0.3;
 /// Pictures that have come in are shown this often, s, and so many at once: each costs a frame a little.
 const REVEAL_S: f64 = 0.06;
 const REVEAL: usize = 2;
@@ -1003,13 +1006,20 @@ impl Files {
         true
     }
 
+    /// The hand itself has brought this object to the page. That its laser is on the page only counts
+    /// once the object has been sent there.
+    fn held_at_page(&self, hand: usize, id: u32) -> bool {
+        let (Some(o), Some(s)) = (self.objects.get(&id), &self.browser.spots[hand]) else { return false };
+        o.body.ahead() <= IN_HAND && o.body.distance(s.at) <= CLOSE
+    }
+
     /// What a hand would let go over the page, and what that does.
     fn page_item(&self, hand: usize) -> Option<(u32, Action)> {
         if self.caught[hand].is_some() || self.meets[hand].is_some() {
             return None;
         }
-        if let Some((id, _)) = self.objects.iter().find(|(_, o)| o.body.holder() == Some(hand)) {
-            return Some((*id, Action::Move));
+        if let Some(id) = self.held_by(hand).filter(|_| !self.solo(hand)) {
+            return self.held_at_page(hand, id).then_some((id, Action::Move));
         }
         if let Some(s) = &self.handoff.sent[hand] {
             return (s.to == Some(super::Surface::Page)).then_some((s.object, Action::Move));
@@ -1045,7 +1055,7 @@ impl Files {
         fits.then_some((id, action, folder))
     }
 
-    /// A held object is let go over the page. False: not to go into it.
+    /// A held object is let go at the page. False: not to go into it.
     pub(super) fn drop_on_page(&mut self, hand: usize) -> bool {
         if !self.holding(hand) || self.gun_in(hand).is_some() {
             return false;
@@ -1448,7 +1458,7 @@ mod tests {
     }
 
     #[test]
-    fn past_the_border_it_is_an_object_and_that_goes_back_in_by_the_laser() {
+    fn past_the_border_it_is_an_object_and_that_goes_back_in_with_a_push() {
         let mut r = Rig::new("out");
         r.press("new.txt");
         r.point(None);
@@ -1460,10 +1470,14 @@ mod tests {
         let id = *r.files.objects.keys().next().unwrap();
         r.files.grip[1] = Some(id);
         assert!(r.files.grip_down(1, Some(HAND)));
+        r.point(Some(r.item("Music")));
+        assert_eq!((r.files.browser_target(1), r.files.page_drop(1)), (Some(r.home("Music")), None), "the laser alone does nothing");
+        assert!(r.files.aim_held(1, HAND, Some((1.2, Some(super::super::Surface::Page)))).is_some());
+        assert!(r.files.stick(1, (0.0, 1.0)) && r.files.sent(1));
         r.point(Some("shown".into()));
         assert_eq!(r.files.page_drop(1), None, "it is there already");
         r.point(Some(r.item("Music")));
-        assert_eq!(r.files.browser_target(1), Some(r.home("Music")));
+        assert!(r.files.page_drop(1).is_some());
         r.files.grip_up(1);
         r.until(|f| f.objects.is_empty());
         assert!(r.home("Music/new.txt").exists() && !r.home("new.txt").exists());

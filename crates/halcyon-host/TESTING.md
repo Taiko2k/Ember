@@ -215,6 +215,8 @@ found, with GNOME Files. In the headset:
 - [ ] Point at a distant one and grip: it follows the laser at its distance. Each thumbstick flick moves it 75 cm; pulled all the way back it is in your hand.
 - [ ] Hold a gizmo or a text and flick up towards the dashboard or a floating folder: the notch that would end near it, or behind it, stops just in front. The next flick down brings it back to where it was.
 - [ ] Hold a file and aim at the file manager, a floating folder or a window: a gray laser ends there, and there is none when you aim at nothing. It is easy to see on dark and light windows.
+- [ ] Let go while only the gray laser is on a folder in the file manager: nothing moves, and nothing lit up before. The same after a flick up and down again. Bring your hand with the file right up to the page: the folder lights up, and letting go moves the file.
+- [ ] Dictate into a text object, held and resting, also close to your face: the pop-up at your right hand is always in front of it.
 - [ ] Flick up: the file goes there and follows the laser, still held with the grip. Let go over a folder in the file manager, over a floating folder, and over a folder in Files or Dolphin: it is dropped there. An app that doesn't take it gives it back.
 - [ ] Flick down: it is in your hand again. Do it a few times without letting go; also move the laser off the surface instead. Let go: it stays, or flies on after a swing.
 - [ ] Drag a file with the trigger from the file manager, from an open folder and from a window of Files or Dolphin, and flick down each time: it comes into your hand, nothing is dropped in the window, and the mouse button isn't stuck there afterwards (select some text). Let go of the trigger: it stays.
