@@ -295,3 +295,148 @@ fn left_opacity_dims_only_the_requested_part_of_the_panel() {
     let pixels = renderer.read_target(&mut target).unwrap();
     assert_eq!([10, 22, 25, 26, 40].map(|x| alpha(&pixels, x)), [51; 5]);
 }
+
+/// Pictures by number. Of `old:`, the same as PNG files that go through the atlas like icons.
+struct Album {
+    pictures: Vec<(std::sync::Arc<halcyon_ui::render::Picture>, Vec<u8>)>,
+}
+
+impl Album {
+    /// Red on the left and blue on the right, with some noise so that the files aren't tiny.
+    fn new(sizes: &[(usize, usize)], files: bool) -> Self {
+        let pictures = sizes.iter().map(|&(w, h)| {
+            let mut seed = 7u32;
+            let px: Vec<u8> = (0..w * h).flat_map(|i| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                let n = (seed >> 29) as u8;
+                if i % w < w / 2 { [248 + n, n, n, 255] } else { [n, n, 248 + n, 255] }
+            }).collect();
+            let mut png = Vec::new();
+            if !files {
+                return (std::sync::Arc::new(halcyon_ui::render::Picture::new(w, h, px).unwrap()), png);
+            }
+            let mut enc = png::Encoder::new(&mut png, w as u32, h as u32);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_compression(png::Compression::Fast);
+            enc.write_header().unwrap().write_image_data(&px).unwrap();
+            (std::sync::Arc::new(halcyon_ui::render::Picture::new(w, h, px).unwrap()), png)
+        });
+        Self { pictures: pictures.collect() }
+    }
+}
+
+impl ImageSource for Album {
+    fn load(&mut self, id: &str) -> Option<ImageData> {
+        let n: usize = id.strip_prefix("old:")?.parse().ok()?;
+        Some(ImageData::Png(self.pictures.get(n)?.1.clone()))
+    }
+
+    fn picture(&mut self, id: &str) -> Option<std::sync::Arc<halcyon_ui::render::Picture>> {
+        self.pictures.get(id.strip_prefix("new:")?.parse::<usize>().ok()?).map(|p| p.0.clone())
+    }
+}
+
+fn album(sizes: &[(usize, usize)], files: bool) -> Option<(HeadlessGpu, Renderer)> {
+    let gpu = match HeadlessGpu::new() {
+        Ok(gpu) => gpu,
+        Err(error) => {
+            assert!(std::env::var_os("HALCYON_UI_REQUIRE_VULKAN").is_none(), "{error}");
+            return None;
+        }
+    };
+    let r = unsafe { Renderer::new(gpu.ctx.clone(), vec![], Box::new(Album::new(sizes, files))) }.unwrap();
+    Some((gpu, r))
+}
+
+fn image(id: String, rect: Rect, tint: Option<Rgba>) -> Primitive {
+    Primitive::Image(Image { id, rect, tint })
+}
+
+#[test]
+fn pictures_have_images_of_their_own_and_keep_their_place_among_the_rest() {
+    let Some((_gpu, mut r)) = album(&[(400, 200), (100, 200), (64, 64), (1, 1)], false) else { return };
+    let env = r.neutral_environment();
+    let green = |rect| Primitive::Rect { rect, radii: Radii::default(), fill: Fill::Solid(Rgba::new(0, 255, 0, 255)), border: None, shadow: None };
+    let mut dl = DisplayList::new([64.0, 64.0], 1.0);
+    dl.prims = vec![
+        // Wide: in the middle of its square. A box over it, and a picture over that.
+        image("new:0".into(), Rect::new(0.0, 0.0, 32.0, 32.0), None),
+        green(Rect::new(0.0, 12.0, 8.0, 8.0)),
+        image("new:1".into(), Rect::new(0.0, 12.0, 8.0, 8.0), None),
+        // Behind a box; see-through; and one that isn't there.
+        image("new:2".into(), Rect::new(32.0, 0.0, 16.0, 16.0), None),
+        green(Rect::new(32.0, 0.0, 16.0, 16.0)),
+        image("new:2".into(), Rect::new(32.0, 32.0, 16.0, 16.0), Some(Rgba::new(255, 255, 255, 0))),
+        image("new:9".into(), Rect::new(48.0, 48.0, 16.0, 16.0), None),
+        Primitive::PushClip { rect: Rect::new(48.0, 0.0, 16.0, 8.0), radii: Radii::default() },
+        image("new:2".into(), Rect::new(48.0, 0.0, 16.0, 16.0), None),
+        Primitive::PopClip,
+    ];
+    let mut target = r.create_target(64, 64).unwrap();
+    for round in 0..2 {
+        let stats = r.render(&dl, &mut target, env, GlassView::default()).unwrap();
+        assert_eq!((stats.pictures_uploaded, stats.atlas_cleared), (if round == 0 { 3 } else { 0 }, false));
+        let data = r.read_target(&mut target).unwrap();
+        let at = |x: usize, y: usize| <[u8; 4]>::try_from(&data[(y * 64 + x) * 4..][..4]).unwrap();
+        let is = |c: [u8; 4], want: [u8; 4]| c.iter().zip(want).all(|(a, b)| a.abs_diff(b) <= 12);
+        let (red, blue) = ([251, 4, 4, 255], [4, 4, 251, 255]);
+        assert_eq!((at(12, 6), at(12, 26)), ([0; 4], [0; 4]), "above and below the wide one");
+        assert!(is(at(12, 10), red) && is(at(24, 16), blue), "{:?} {:?}", at(12, 10), at(24, 16));
+        assert_eq!([at(0, 16), at(7, 16)], [[0, 255, 0, 255]; 2], "the box beside the narrow one");
+        assert!(is(at(2, 16), red) && is(at(5, 16), blue), "{:?} {:?}", at(2, 16), at(5, 16));
+        assert_eq!(at(40, 8), [0, 255, 0, 255], "the box is in front");
+        assert_eq!((at(40, 40), at(56, 56)), ([0; 4], [0; 4]));
+        assert!(is(at(50, 4), red) && at(50, 12) == [0; 4], "cut off");
+    }
+}
+
+#[test]
+fn far_more_pictures_than_there_is_room_for() {
+    // More than wait for the graphics card at once, and more than stay there.
+    let Some((_gpu, mut r)) = album(&[(1152, 1152); 24], false) else { return };
+    let env = r.neutral_environment();
+    let mut target = r.create_target(48, 8).unwrap();
+    let mut list = |r: &mut Renderer, which: std::ops::Range<usize>| {
+        let mut dl = DisplayList::new([48.0, 8.0], 1.0);
+        dl.prims = which.clone().enumerate().map(|(i, n)| image(format!("new:{n}"), Rect::new(i as f32 * 4.0, 0.0, 4.0, 4.0), None)).collect();
+        let stats = r.render(&dl, &mut target, env, GlassView::default()).unwrap();
+        let data = r.read_target(&mut target).unwrap();
+        for i in 0..which.len() {
+            assert!(data[(48 + i * 4) * 4] > 230, "picture {i} of {which:?}");
+        }
+        stats.pictures_uploaded
+    };
+    assert_eq!([list(&mut r, 0..12), list(&mut r, 0..12), list(&mut r, 12..24)], [12, 0, 12]);
+    assert_eq!(list(&mut r, 14..24), 0, "the last ones are still there");
+    assert_eq!(list(&mut r, 0..2), 2, "the first ones had to go");
+}
+
+/// `cargo test --release -p halcyon-ui --all-features --test render -- --ignored --nocapture cost`
+#[test]
+#[ignore = "measures"]
+fn cost_of_previews() {
+    // Each file has a small and a large picture; the preview is this large on the panel.
+    let sizes: Vec<_> = (0..20).flat_map(|_| [(384, 216), (1152, 648)]).collect();
+    let Some((gpu, mut r)) = album(&sizes, true) else { return };
+    let env = r.neutral_environment();
+    println!("{}", gpu.device_name);
+    for side in [672u32, 1008] {
+        let mut target = r.create_target(side, side).unwrap();
+        for of in ["old", "new"] {
+            let (mut ms, mut cleared) = (Vec::new(), 0);
+            for n in 0..sizes.len() {
+                let mut dl = DisplayList::new([side as f32; 2], 1.0);
+                dl.prims = vec![image(format!("{of}:{n}"), Rect::new(0.0, 0.0, side as f32, side as f32), None)];
+                let t = std::time::Instant::now();
+                let stats = r.render(&dl, &mut target, env, GlassView::default()).unwrap();
+                ms.push(t.elapsed().as_secs_f32() * 1e3);
+                cleared += usize::from(stats.atlas_cleared);
+            }
+            for (what, from) in [("small", 0), ("large", 1)] {
+                let mut v: Vec<f32> = ms.iter().skip(from).step_by(2).copied().collect();
+                v.sort_by(f32::total_cmp);
+                println!("{side} px, {of}, {what}: median {:.2} ms, worst {:.2} ms; atlas cleared {cleared} times", v[v.len() / 2], v[v.len() - 1]);
+            }
+        }
+    }
+}

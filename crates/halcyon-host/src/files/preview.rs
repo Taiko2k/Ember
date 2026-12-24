@@ -1,10 +1,12 @@
 //! What a file object shows of its file: name, size, kind and a picture. Pictures come from the
-//! desktop's thumbnail cache or are decoded here (PNG and JPEG), on a thread of their own. They
-//! stay in memory; names and paths are never logged.
+//! desktop's thumbnail cache or are decoded here (PNG and JPEG), on a thread of their own, down to
+//! what the graphics card gets. They stay in memory; names and paths are never logged.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
+
+use halcyon_ui::render::Picture;
 
 use super::look::Kind;
 use crate::media::cover;
@@ -89,7 +91,7 @@ pub enum What {
 }
 
 pub enum Found {
-    Picture { png: Vec<u8>, size: (u32, u32) },
+    Picture { picture: Picture, size: (u32, u32) },
     /// No picture can be made of it.
     Nothing,
     List(Listing),
@@ -157,7 +159,7 @@ impl Loader {
                 };
                 let found = match what {
                     What::List => Found::List(list(&path, MAX_ENTRIES)),
-                    _ => load(&path, what).map_or(Found::Nothing, |(png, size)| Found::Picture { png, size }),
+                    _ => load(&path, what).map_or(Found::Nothing, |(picture, size)| Found::Picture { picture, size }),
                 };
                 if done.send((object, path, what, found)).is_err() {
                     return;
@@ -216,7 +218,7 @@ impl Drop for Loader {
 
 type Pixels = (usize, usize, Vec<u8>);
 
-fn load(path: &Path, what: What) -> Option<(Vec<u8>, (u32, u32))> {
+fn load(path: &Path, what: What) -> Option<(Picture, (u32, u32))> {
     let own = || matches!(extension(path).as_str(), "png" | "jpg" | "jpeg" | "jpe" | "jfif").then(|| decode_file(path)).flatten();
     let (w, h, px) = if what == What::Full { own().or_else(|| thumbnail(path)) } else { thumbnail(path).or_else(own) }?;
     let (w, h, px) = shrink(w, h, px, match what {
@@ -224,13 +226,7 @@ fn load(path: &Path, what: What) -> Option<(Vec<u8>, (u32, u32))> {
         What::Entry(_) => ENTRY,
         _ => SMALL,
     });
-    let mut out = Vec::new();
-    let mut enc = png::Encoder::new(&mut out, w as u32, h as u32);
-    enc.set_color(png::ColorType::Rgba);
-    enc.set_depth(png::BitDepth::Eight);
-    enc.set_compression(png::Compression::Fast);
-    enc.write_header().ok()?.write_image_data(&px).ok()?;
-    Some((out, (w as u32, h as u32)))
+    Some((Picture::new(w, h, px)?, (w as u32, h as u32)))
 }
 
 fn decode_file(path: &Path) -> Option<Pixels> {

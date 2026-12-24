@@ -593,7 +593,7 @@ impl Files {
     pub(super) fn gun_picture(&mut self, id: u32, path: &Path, found: Found) {
         let icons = self.icons.clone();
         let Some(gun) = self.gun(id).filter(|g| g.wanted.iter().any(|p| p == path)) else { return };
-        let new = if let Found::Picture { png, size } = found { Some((icons.add_cover(png), size)) } else { None };
+        let new = if let Found::Picture { picture, size } = found { Some((icons.add_picture(picture), size)) } else { None };
         if let Some(Some(old)) = gun.pictures.insert(path.into(), new) {
             icons.drop_cover(&old.0);
         }

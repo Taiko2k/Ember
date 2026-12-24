@@ -1185,15 +1185,15 @@ impl Files {
                     // The folder may have been read again meanwhile.
                     if let Some(f) = o.folder.as_mut().and_then(|f| f.files.get_mut(i)).filter(|f| f.picture == Picture::None && f.entry.path == path) {
                         f.picture = match found {
-                            Found::Picture { png, size } => Picture::Ready { id: self.icons.add_cover(png), size, shown: false },
+                            Found::Picture { picture, size } => Picture::Ready { id: self.icons.add_picture(picture), size, shown: false },
                             _ => Picture::Failed,
                         };
                     }
                     continue;
                 }
                 (_, Found::Nothing | Found::List(_)) => continue,
-                (what, Found::Picture { png, size }) if o.files.first() == Some(&path) => {
-                    let picture = Some((self.icons.add_cover(png), size));
+                (what, Found::Picture { picture, size }) if o.files.first() == Some(&path) => {
+                    let picture = Some((self.icons.add_picture(picture), size));
                     if what == What::Full { o.full = picture } else { o.small = picture }
                 }
                 _ => continue,

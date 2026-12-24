@@ -564,7 +564,7 @@ impl Browser {
             let What::Entry(i) = what else { continue };
             let Some(r) = self.rows.get_mut(i).filter(|r| r.entry.path == path && r.picture == Picture::None) else { continue };
             r.picture = match found {
-                Found::Picture { png, size } => Picture::Ready { id: icons.add_cover(png), size, shown: false },
+                Found::Picture { picture, size } => Picture::Ready { id: icons.add_picture(picture), size, shown: false },
                 _ => Picture::Failed,
             };
         }
@@ -610,8 +610,8 @@ impl Browser {
             let Some(l) = self.large.as_mut().filter(|l| l.file == path) else { continue };
             l.looked = true;
             self.news[1] = true;
-            let Found::Picture { png, size } = found else { continue };
-            let new = Some((icons.add_cover(png), size));
+            let Found::Picture { picture, size } = found else { continue };
+            let new = Some((icons.add_picture(picture), size));
             let was = if what == What::Full { std::mem::replace(&mut l.full, new) } else { std::mem::replace(&mut l.small, new) };
             self.old.extend(was.map(|w| (now, w.0)));
         }

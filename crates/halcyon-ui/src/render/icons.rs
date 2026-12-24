@@ -174,6 +174,28 @@ pub fn is_monochrome(rgba: &[u8]) -> bool {
     true
 }
 
+/// Straight RGBA8.
+pub fn decode_png(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    let mut dec = png::Decoder::new(std::io::Cursor::new(bytes));
+    dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut rd = dec.read_info().ok()?;
+    let mut buf = vec![0; rd.output_buffer_size()?];
+    let info = rd.next_frame(&mut buf).ok()?;
+    let (w, h) = (info.width, info.height);
+    let n = w as usize * h as usize;
+    let rgba = match info.color_type {
+        png::ColorType::Rgba => {
+            buf.truncate(n * 4);
+            buf
+        }
+        png::ColorType::Rgb => buf.chunks(3).take(n).flat_map(|c| [c[0], c[1], c[2], 255]).collect(),
+        png::ColorType::GrayscaleAlpha => buf.chunks(2).take(n).flat_map(|c| [c[0], c[0], c[0], c[1]]).collect(),
+        png::ColorType::Grayscale => buf.iter().take(n).flat_map(|c| [*c, *c, *c, 255]).collect(),
+        _ => return None,
+    };
+    Some((w, h, rgba))
+}
+
 pub fn rasterize(data: ImageData, px: u32) -> Option<(u32, u32, Vec<u8>)> {
     let px = px.clamp(1, 1024);
     let mut pm = tiny_skia::Pixmap::new(px, px)?;
@@ -191,31 +213,7 @@ pub fn rasterize(data: ImageData, px: u32) -> Option<(u32, u32, Vec<u8>)> {
             );
         }
         ImageData::Png(bytes) => {
-            let mut dec = png::Decoder::new(std::io::Cursor::new(bytes));
-            dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
-            let mut rd = dec.read_info().ok()?;
-            let mut buf = vec![0; rd.output_buffer_size()?];
-            let info = rd.next_frame(&mut buf).ok()?;
-            let (w, h) = (info.width, info.height);
-            let rgba: Vec<u8> = match info.color_type {
-                png::ColorType::Rgba => buf[..(w * h * 4) as usize].to_vec(),
-                png::ColorType::Rgb => buf
-                    .chunks(3)
-                    .take((w * h) as usize)
-                    .flat_map(|c| [c[0], c[1], c[2], 255])
-                    .collect(),
-                png::ColorType::GrayscaleAlpha => buf
-                    .chunks(2)
-                    .take((w * h) as usize)
-                    .flat_map(|c| [c[0], c[0], c[0], c[1]])
-                    .collect(),
-                png::ColorType::Grayscale => buf
-                    .iter()
-                    .take((w * h) as usize)
-                    .flat_map(|c| [*c, *c, *c, 255])
-                    .collect(),
-                _ => return None,
-            };
+            let (w, h, rgba) = decode_png(&bytes)?;
             let mut src = tiny_skia::Pixmap::new(w, h)?;
             for (d, s) in src.pixels_mut().iter_mut().zip(rgba.chunks(4)) {
                 *d = tiny_skia::ColorU8::from_rgba(s[0], s[1], s[2], s[3]).premultiply();
