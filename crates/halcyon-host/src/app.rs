@@ -1354,7 +1354,7 @@ fn run_inner(
                     scene.beams.push((Mat4::from_scale_rotation_translation(Vec3::new(1.0, 1.0, len * 0.5), rot, origin + dir * (len * 0.5)), color.extend(0.35)));
                 }
                 // Let go over the file manager, the object goes in there.
-                if let Some((k, _, xy, p, _)) = page.filter(|_| matches!(front, Some((_, Some(Surface::Page)))) && !files.aims_at_folder(h)) {
+                if let Some((k, _, xy, p, _)) = page.filter(|_| matches!(front, Some((_, Some(Surface::Page)))) && !files.aims_at_object(h)) {
                     files.on_page(h, retained.object_at(k.0, k.1, xy.0, xy.1).map(|o| o.object.id.as_str()), xy, p);
                 }
                 halcyon_hit[h] = true;

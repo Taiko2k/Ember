@@ -797,8 +797,12 @@ impl Files {
     /// would do.
     pub fn frame_page(&mut self) {
         self.drag_from_page();
-        let aimed = [0, 1].into_iter().find_map(|h| Some((h, self.browser.spots[h]?.on, self.page_drop(h)?.1)));
-        let was = std::mem::replace(&mut self.browser.aimed, aimed.map(|a| (a.1, a.2)));
+        let aimed = [0, 1].into_iter().find_map(|h| match self.page_input(h) {
+            Some((.., on, found)) => found.is_ok().then_some((on, Action::Copy)),
+            // On a file it goes into the folder that is shown.
+            None => Some((self.browser.spots[h].map(|s| if self.item_on_page(h) == Some(false) { On::Shown } else { s.on })?, self.page_drop(h)?.1)),
+        });
+        let was = std::mem::replace(&mut self.browser.aimed, aimed);
         if self.browser.aimed != was {
             self.browser.news[0] = true;
         }
@@ -1053,6 +1057,28 @@ impl Files {
             _ => false,
         };
         fits.then_some((id, action, folder))
+    }
+
+    /// The wire of a gizmo's input is on the page: the gizmo and the input, what there glows, and
+    /// what it gets, or why nothing. That is the file or folder under the laser, or else the folder
+    /// that is shown.
+    pub(super) fn page_input(&self, hand: usize) -> Option<(u32, usize, On, Result<PathBuf, String>)> {
+        self.wire_input(hand, self.node.as_ref().filter(|n| n.hand == hand && self.caught[hand].is_none())?)
+    }
+
+    pub(super) fn wire_input(&self, hand: usize, n: &NodeDrag) -> Option<(u32, usize, On, Result<PathBuf, String>)> {
+        let Node::Input(i) = n.node else { return None };
+        let (b, on) = (&self.browser, self.browser.spots[hand]?.on);
+        let design = &self.objects.get(&n.object)?.input(n.node)?.design;
+        let item = if let On::Item(k) = on { b.rows.get(k).map(|r| &r.entry) } else { None };
+        let found = match item.filter(|e| design.accepts(e.kind, &e.path)) {
+            Some(e) => (on, Ok(e.path.clone())),
+            None => match b.folder_at(on).filter(|f| design.accepts(Kind::Folder, f)) {
+                Some(f) => (if item.is_some() { On::Shown } else { on }, Ok(f.to_path_buf())),
+                None => (on, Err(design.wants())),
+            },
+        };
+        Some((n.object, i, found.0, found.1))
     }
 
     /// A held object is let go at the page. False: not to go into it.

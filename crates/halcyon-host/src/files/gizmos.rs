@@ -137,6 +137,16 @@ impl Files {
         log::info!("[files] object {from} is connected to input {i} of object {gizmo}");
     }
 
+    /// An input gets a file or folder that no object stands for. It is only read.
+    pub(super) fn link(&mut self, gizmo: u32, i: usize, path: PathBuf) {
+        self.temp.used(std::slice::from_ref(&path));
+        if let Some(input) = self.gizmo(gizmo).and_then(|g| g.inputs.get_mut(i)) {
+            input.moves = false;
+        }
+        self.set_input(gizmo, i, Value::Files(vec![path]), None);
+        log::info!("[files] input {i} of object {gizmo} is connected to a file or folder on show");
+    }
+
     /// A wire was let go over something that takes it.
     pub(super) fn connect_wire(&mut self, from: u32, wire: Node, to: u32, node: Option<Node>) {
         match wire {
