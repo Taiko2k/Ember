@@ -21,8 +21,9 @@ pub const SIGNAL: &str = "Files";
 pub const PREVIEW_SIGNAL: &str = "Preview";
 
 const MM: f32 = 0.001;
-/// Neither the page nor the preview has a plate: this shadow in the shape of letters and symbols, its
-/// colour and blur in px, keeps them legible over a bright sky or window.
+/// The preview has no plate, and that of the page (`files_plate` in the theme) is very faint: this
+/// shadow in the shape of letters and symbols, its colour and blur in px, keeps them legible over a
+/// bright sky or window. On the page its colour is `files_halo`.
 const HALO: (Rgba, f32) = (Rgba([0, 0, 0, 225]), 3.6);
 /// What is closest to the edge of the page has room for its shadow, px.
 const EDGE: f32 = 10.0;
@@ -391,14 +392,14 @@ impl FilePage {
         let (shown_lit, fade) = (self.lit("shown"), self.fade());
         self.tag = None;
         let ui = &mut self.ui;
-        ui.set_halo(Some(HALO));
+        ui.set_halo(Some((ui.color("files_halo"), HALO.1)));
         ui.clear();
         let root = ui.root();
-        let page = ui.add(root, Div::new().size(w, h));
-        if shown_lit {
-            let area = Div::new().abs(Some(grid.x), Some(grid.y), None, None).size(grid.w, grid.h);
-            ui.add(page, area.radius(ui.dim("radius.lg")).border(2.0, glow));
-        }
+        // One faint sheet behind all of it. Not of glass: that is drawn again whenever the head moves.
+        // It comes first and is as large as the page, so that it stays when the shortcuts fade.
+        let (rim, color) = if shown_lit { (2.0, glow) } else { (1.0, ui.color("files_plate_rim")) };
+        let plate = Div::new().size(w, h).radius(ui.dim("radius.lg")).fill(ui.fill("files_plate")).border(rim, color);
+        let page = ui.add(root, plate);
 
         // Shortcuts.
         let side = ui.add(page, Div::new().abs(Some(EDGE), Some(EDGE), None, None).col().w(PLACE).gap(PLACE_GAP));
@@ -458,7 +459,7 @@ impl FilePage {
         if self.list.total > 0 {
             let sheet = ui.add(port, Div::new().abs(Some(0.0), Some(-scroll), None, None).size(grid.w, grid.height(self.list.total)));
             self.sheet = Some(sheet);
-            // Lighter than on a plate.
+            // Lighter than on a card.
             let quiet = TextStyle { color: ui.color("secondary"), ..ui.text_style("media_time") };
             for i in self.built.clone() {
                 let [x, y] = grid.at(i);
@@ -926,6 +927,28 @@ mod tests {
         assert!(p.ui.hit_test(x, y).is_none(), "between two files");
         p.pointer(Hand::Right, x, y, PointerKind::Scroll { dx: 0.0, dy: 60.0 }, &mut out);
         assert!(p.scroll > 0.0);
+    }
+
+    #[test]
+    fn a_plate_that_needs_no_redraw_is_behind_the_whole_page() {
+        use halcyon_proto::display::{Primitive, Rect};
+        let mut p = page(500);
+        for target in [None, Some("shown")] {
+            let mut l: serde_json::Value = serde_json::from_str(&list(1, 500, 0, 48)).unwrap();
+            l["target"] = json!(target);
+            p.set_list(&l.to_string()).unwrap();
+            p.output(true, &MainFrame::default(), &mut Output::default());
+            let display = p.ui.current().unwrap();
+            // The host draws a page with glass again whenever the head moves.
+            assert!(!display.prims.iter().any(|p| matches!(p, Primitive::Glass { .. })));
+            assert_eq!(display.back_plate(), 1, "the host keeps it while the shortcuts fade");
+            let Primitive::Rect { rect, border: Some(border), .. } = &display.prims[0] else { panic!() };
+            assert_eq!(*rect, Rect::new(0.0, 0.0, p.size_px[0], p.size_px[1]));
+            assert_eq!(border.color == p.ui.color(MOVES), target.is_some(), "a drop is shown at its edge");
+            for (id, [x, y, w, h]) in rects(&p, "files:") {
+                assert!(x >= EDGE && y >= EDGE && x + w <= rect.w - EDGE && y + h <= rect.h - EDGE, "{id} touches the edge");
+            }
+        }
     }
 
     #[test]
