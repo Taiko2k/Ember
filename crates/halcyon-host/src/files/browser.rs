@@ -1341,6 +1341,51 @@ mod tests {
     }
 
     #[test]
+    fn the_menu_goes_when_the_laser_has_left_it() {
+        let mut r = Rig::new("menu-leaves");
+        // For some frames the laser goes through this point, in the plane of the menu.
+        let aim = |r: &mut Rig, to: Vec3, frames: usize| {
+            for _ in 0..frames {
+                let rot = Quat::from_rotation_arc(Vec3::NEG_Z, (to - HAND.0).normalize());
+                r.files.point(1, (HAND.0, rot), 5.0);
+                r.frame();
+            }
+            r.files.menu.is_some()
+        };
+        let open = |r: &mut Rig| {
+            r.press("new.txt");
+            r.release();
+            r.on = None;
+            let (id, m) = r.files.menu.as_ref().unwrap();
+            let o = &r.files.objects[id];
+            let (side, center, _) = o.beside(Some(m))[0].take().unwrap();
+            let at = |x: f32| o.body.place(center + Vec3::X * x, r.files.eye);
+            let half = side.half_m().x;
+            // On the file, on the menu, and further and further beside that.
+            [o.body.pos, at(0.0), at(half + 0.05), at(half + 0.2), at(half + 0.6)]
+        };
+        let [file, menu, near, far, further] = open(&mut r);
+        assert!(aim(&mut r, file, 20) && aim(&mut r, menu, 900), "it stays while the laser is on it, for longer than it does by itself");
+        assert!(aim(&mut r, near, 60), "a little beside it is not away");
+        assert!(aim(&mut r, far, 5) && aim(&mut r, menu, 20), "nor is a slip");
+        assert!(!aim(&mut r, far, 20));
+
+        // From far away towards it, however long that takes.
+        let [_, menu, _, far, further_] = open(&mut r);
+        assert_eq!(further, further_);
+        for i in 0..=90 {
+            assert!(aim(&mut r, further.lerp(menu, i as f32 / 90.0), 1), "on the way to it");
+        }
+        // Without a laser it isn't away; nor when a name is typed.
+        r.until(|_| true);
+        assert!(r.files.menu.is_some());
+        r.files.menu.as_mut().unwrap().1.text = Some(super::super::name::TextBox::new("new.txt", false));
+        assert!(aim(&mut r, far, 60));
+        r.files.menu.as_mut().unwrap().1.text = None;
+        assert!(!aim(&mut r, far, 20));
+    }
+
+    #[test]
     fn changes_on_the_disk_show_up_and_a_vanished_folder_says_so() {
         let mut r = Rig::new("disk");
         write(&r.home("later.txt"), 0);
