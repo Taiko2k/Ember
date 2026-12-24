@@ -53,7 +53,11 @@ pub struct Show {
 impl Show {
     /// It plays as soon as it can.
     pub fn open(path: &Path, kind: Kind, sound: Player, stores: &Stores) -> Self {
-        let film = (kind == Kind::Video).then(|| Film::open(path, stores.clone(), LARGEST));
+        Self::with(path, (kind == Kind::Video).then(|| Film::open(path, stores.clone(), LARGEST)), sound)
+    }
+
+    /// With the picture of this file, for a video.
+    pub fn with(path: &Path, film: Option<Film>, sound: Player) -> Self {
         let mut s = Self {
             path: path.into(),
             sound,
@@ -97,6 +101,41 @@ impl Show {
 
     pub fn wanted(&self) -> bool {
         self.wanted
+    }
+
+    /// Something can be heard, or soon.
+    pub fn sounds(&self) -> bool {
+        self.wanted && self.sounds && self.trouble.is_none() && !matches!(self.phase, Phase::Failed(_))
+    }
+
+    /// Slowly to this volume, 0 to 1.
+    pub fn fade_to(&mut self, level: f32) {
+        self.sound.fade_to(level);
+    }
+
+    #[cfg(test)]
+    pub fn film(&self) -> Option<&Film> {
+        self.film.as_ref()
+    }
+
+    /// The volume it goes to, if it can be heard at all.
+    #[cfg(test)]
+    pub fn loud(&self) -> Option<f32> {
+        (self.phase == Phase::Playing).then(|| self.sound.level())
+    }
+
+    /// It can't be played, or there is no moving picture in it.
+    pub fn failed(&self) -> bool {
+        self.trouble.is_some() || self.film.is_none()
+    }
+
+    pub fn length(&self) -> Option<f64> {
+        self.length
+    }
+
+    /// How much of it has been played, 0 to 1.
+    pub fn part(&self) -> f64 {
+        self.length.map_or(0.0, |l| (self.clock.at() / l).clamp(0.0, 1.0))
     }
 
     pub fn pause(&mut self) {

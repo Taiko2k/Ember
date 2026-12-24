@@ -11,7 +11,7 @@ use crate::media::cover;
 
 /// Longest side of the picture on an object, and of the full picture, px.
 const SMALL: usize = 384;
-const FULL: usize = 960;
+const FULL: usize = 1152;
 const ENTRY: usize = 192;
 /// So many files of a folder are listed.
 const MAX_ENTRIES: usize = 5000;

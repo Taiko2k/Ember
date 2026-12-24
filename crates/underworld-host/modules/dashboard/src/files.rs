@@ -64,11 +64,16 @@ const PAUSE_NS: u64 = 120_000_000;
 /// The preview floats: there is no plate behind it. Its panel never changes its size, px. The picture
 /// stands on a line that is always at the same height, with the name and the facts below, so these
 /// stay where they are whatever the file is.
-const LARGE: [f32; 2] = [610.0, 710.0];
-const LARGE_PICTURE: [f32; 2] = [560.0, 460.0];
+const LARGE: [f32; 2] = [LARGE_PICTURE[0] + 50.0, LARGE_PICTURE[1] + 250.0];
+/// The one size to change. The host decodes for it (`FULL` in files/preview.rs, `LARGEST` in
+/// film/hover.rs).
+const LARGE_SIZE: f32 = 1.2;
+const LARGE_PICTURE: [f32; 2] = [560.0 * LARGE_SIZE, 460.0 * LARGE_SIZE];
+/// It grows upwards as much as downwards, px.
+const LARGE_RISE: f32 = 460.0 * (LARGE_SIZE - 1.0) * 0.5;
 /// From the panel's right edge and its top.
 const LARGE_PAD: [f32; 2] = [25.0, 18.0];
-const LARGE_ICON: f32 = 150.0;
+const LARGE_ICON: f32 = 150.0 * LARGE_SIZE;
 /// Between picture, line and name: once above the line, once below.
 const LARGE_STEP: f32 = 12.0;
 /// Of the corners, for each px of the picture's longer side: the host cuts those of a film too.
@@ -754,7 +759,7 @@ impl Preview {
         let [w, h] = LARGE.map(|v| v * MM);
         let edge = anchor.pos[0] - LARGE_GAP;
         // Towards the eyes. Across, the dashboard's curve does that by itself.
-        let y = EYES + (anchor.pos[1] - h * 0.5 - EYES) * LARGE_SMALLER;
+        let y = EYES + (anchor.pos[1] + LARGE_RISE * MM - h * 0.5 - EYES) * LARGE_SMALLER;
         let pos = [edge - w * 0.5 * LARGE_YAW.cos(), y, anchor.pos[2] + w * 0.5 * LARGE_YAW.sin() + LARGE_NEAR];
         Pose { pos, rot: glam::Quat::from_rotation_y(LARGE_YAW).to_array() }
     }
@@ -958,7 +963,7 @@ mod tests {
             desc.display.prims.iter().find_map(|p| if let Primitive::Image(i) = p { (i.id == "cover:1").then_some(i.rect) } else { None }).unwrap()
         };
         let still = place("}");
-        assert_eq!(still.w, 560.0);
+        assert_eq!(still.w, LARGE_PICTURE[0]);
         assert_eq!(place(r#"},"part":0.4,"length":"0:30""#), still);
         assert_eq!(place(r#","hidden":true},"part":0.4,"length":"1:02:30""#), still);
     }

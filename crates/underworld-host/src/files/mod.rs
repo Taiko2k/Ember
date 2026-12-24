@@ -55,7 +55,7 @@ mod make;
 mod menu;
 pub mod name;
 pub mod object;
-mod player;
+pub mod player;
 mod playing;
 mod preview;
 mod shown;

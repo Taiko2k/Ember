@@ -23,7 +23,7 @@ use underworld_proto::PanelId;
 use glam::Vec3;
 use serde_json::{Value as Json, json};
 
-use crate::film::{Shown, Silent, Stores};
+use crate::film::{Hover, Shown, Stores};
 use super::drag::{Carry, NodeDrag};
 use super::folder::Picture;
 use super::gizmo::Goal;
@@ -345,7 +345,11 @@ pub(super) struct Browser {
     /// Nobody has wanted a preview since then.
     unwanted: f64,
     large: Option<Large>,
-    film: Silent,
+    film: Hover,
+    /// The dashboard can be seen. Without it there is no preview, whoever wants one.
+    seen: bool,
+    /// An object in the space can be heard.
+    quiet: bool,
     /// The page, and the preview, are to be told.
     news: [bool; 2],
     old: Vec<(f64, String)>,
@@ -389,7 +393,9 @@ impl Browser {
             wanted: [None, None],
             unwanted: 0.0,
             large: None,
-            film: Silent::default(),
+            film: Hover::default(),
+            seen: true,
+            quiet: false,
             news: [true, true],
             old: Vec::new(),
         }
@@ -579,9 +585,9 @@ impl Browser {
         let hovered = self.dragged.clone().or_else(|| self.spots.iter().find_map(on));
         self.wanted[PreviewOwner::Browser as usize] = hovered;
         // Nobody's preview is in front of a drawer that is being used.
-        let free = !self.on_drawer || self.dragged.is_some();
+        let free = self.seen && (!self.on_drawer || self.dragged.is_some());
         let want = self.wanted.iter().flatten().next().filter(|_| free).cloned();
-        self.film.step(want.as_deref().filter(|f| preview::at_first(&[f.to_path_buf()], None).kind == Kind::Video), now, stores);
+        self.film.step(want.as_deref().filter(|f| preview::at_first(&[f.to_path_buf()], None).kind == Kind::Video), now, self.quiet, stores);
         match want {
             Some(file) => {
                 self.unwanted = now;
@@ -761,6 +767,11 @@ impl Files {
         self.browser.on_drawer = false;
     }
 
+    /// Whether the dashboard can be seen, and the headset is worn.
+    pub fn show_large(&mut self, seen: bool) {
+        self.browser.seen = seen;
+    }
+
     /// A laser is on the drawer of gizmos, which the large preview would cover.
     pub fn on_drawer(&mut self) {
         self.browser.on_drawer = true;
@@ -792,6 +803,7 @@ impl Files {
         }
         let dragged = self.node.as_ref().filter(|n| n.object == PAGE).and_then(|n| self.objects.get(&n.out?));
         self.browser.dragged = dragged.filter(|o| o.about.kind != Kind::Folder).and_then(|o| o.files.first().cloned());
+        self.browser.quiet = self.objects.values().filter_map(|o| o.show.as_ref()).any(|s| s.sounds());
         let (now, b) = (self.now, &mut self.browser);
         b.frame(&self.icons, &self.stage.stores, now);
     }
@@ -897,7 +909,7 @@ impl Files {
     }
 
     /// The preview is out of sight.
-    pub(super) fn stop_preview_film(&mut self) {
+    pub fn stop_preview_film(&mut self) {
         self.browser.film.stop();
     }
 
@@ -1447,6 +1459,29 @@ mod tests {
     }
 
     #[test]
+    fn a_player_in_the_space_silences_the_preview_until_it_pauses() {
+        let mut r = Rig::new("preview-quiet");
+        let song = r.home("song.wav");
+        std::fs::write(&song, [7; 4000]).unwrap();
+        r.files.add(vec![song], Vec3::new(0.6, 1.2, -1.0), None, State::Resting, r.now, None);
+        let id = *r.files.objects.keys().next().unwrap();
+        r.frame();
+        assert!(!r.files.browser.quiet, "it is closed");
+        r.files.toggle_player(1, id);
+        r.files.frame_page();
+        assert!(r.files.browser.quiet);
+        r.files.objects.get_mut(&id).unwrap().show.as_mut().unwrap().pause();
+        r.files.frame_page();
+        assert!(!r.files.browser.quiet);
+        // A dashboard that can't be seen has no preview, even for a gun.
+        r.files.show_preview(PreviewOwner::Gun, Some(r.home("old.txt")));
+        r.files.show_large(false);
+        let (now, icons, stores) = (r.now, r.files.icons.clone(), r.files.stage.stores.clone());
+        r.files.browser.frame_large(&icons, &stores, now);
+        assert!(r.files.browser.large.is_none());
+    }
+
+    #[test]
     fn a_video_plays_in_the_preview_for_both_owners() {
         let mut r = Rig::new("preview-film");
         let made = crate::film::tests::Folder::new("preview-film");
@@ -1479,7 +1514,7 @@ mod tests {
             assert!(r.now - started > 0.4);
             let j = r.files.browser.large_json();
             assert_eq!((j["length"].as_str(), j["image"]["id"].as_str(), j["image"]["hidden"].as_bool()), (Some("0:02"), Some("file:video"), Some(true)));
-            assert_eq!(r.files.preview_film().unwrap().1.size, (640, 360));
+            assert_eq!(r.files.preview_film().unwrap().1.size, (768, 432));
             (0..600).for_each(|_| frame(&mut r, &bad));
             assert!(r.files.preview_film().is_none());
             assert!(r.files.browser.large_json()["image"].is_null(), "the icon, and not a word");

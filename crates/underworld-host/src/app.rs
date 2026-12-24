@@ -855,6 +855,7 @@ fn run_inner(
             x.periodic(running);
         }
         if !running {
+            files.stop_preview_film();
             if let Some((_, reply)) = capture_req.take() {
                 reply.send(Err("the XR session is not running".into()));
             }
@@ -1276,6 +1277,7 @@ fn run_inner(
         let mut wire_ends = [None; 2];
         let mut keyboard_rays = [None; 2];
         let files_page = dashboard_module.map(|m| (m, crate::files::browser::PANEL));
+        files.show_large(visible && focused);
         files.show_page(visible && focused && files_page.is_some_and(|k| retained.panels.contains_key(&k)));
         for h in 0..2 {
             let Some(aim) = hands[h].aim else { continue };

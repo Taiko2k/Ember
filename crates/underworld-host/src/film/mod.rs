@@ -12,7 +12,7 @@
 
 mod clock;
 mod cover;
-mod silent;
+mod hover;
 mod soft;
 
 use std::collections::VecDeque;
@@ -25,7 +25,7 @@ use std::time::Instant;
 
 pub use clock::{Clock, Scrub};
 pub use cover::cover;
-pub use silent::Silent;
+pub use hover::Hover;
 use soft::Soft;
 
 use crate::sound::player::ffmpeg::{self, CONTAINERS, INPUT, Running, TURN, WAIT};

@@ -18,6 +18,8 @@ pub type Frame = [f32; 2];
 const CAPACITY: usize = 1 << 17;
 /// From silence to full in 5 ms.
 const STEP: f32 = 1.0 / 240.0;
+/// The slow fade of [`Ring::level`]: from silence to full in 0.2 s.
+const SLOW: f32 = 1.0 / 9600.0;
 /// Out of silence it goes on only with this much in store (50 ms), or with the rest of the file.
 const ENOUGH: u64 = 2400;
 
@@ -41,10 +43,13 @@ pub struct Ring {
     pub asleep: AtomicBool,
     /// Frames from the last one that was given out to the one that is heard at that moment.
     pub delay: AtomicU64,
+    /// How loud it is to become, 0 to 1, as the bits of an f32.
+    level: AtomicU32,
 }
 
 impl Ring {
-    pub fn new() -> Arc<Self> {
+    /// `level`: as loud as this from the start.
+    pub fn new(level: f32) -> Arc<Self> {
         Arc::new(Self {
             frames: (0..CAPACITY).map(|_| AtomicU64::new(0)).collect(),
             written: AtomicU64::new(0),
@@ -57,7 +62,17 @@ impl Ring {
             quiet: AtomicU32::new(0),
             asleep: AtomicBool::new(true),
             delay: AtomicU64::new(0),
+            level: AtomicU32::new(level.to_bits()),
         })
+    }
+
+    /// It becomes so loud, slowly. Upwards only while something plays, so that what begins fades in.
+    pub fn fade_to(&self, level: f32) {
+        self.level.store(level.to_bits(), SeqCst);
+    }
+
+    fn level(&self) -> f32 {
+        f32::from_bits(self.level.load(SeqCst))
     }
 
     /// Frames played so far.
@@ -121,11 +136,13 @@ impl Ring {
 pub struct Feed {
     ring: Arc<Ring>,
     volume: f32,
+    level: f32,
 }
 
 impl Feed {
     pub fn new(ring: Arc<Ring>) -> Self {
-        Self { ring, volume: 0.0 }
+        let level = ring.level();
+        Self { ring, volume: 0.0, level }
     }
 
     /// The last frame that is given out next is heard so many frames later.
@@ -143,6 +160,7 @@ impl Feed {
         let ended = r.ended.load(SeqCst);
         let stored = r.written.load(SeqCst).saturating_sub(read);
         let mut used = 0;
+        let loud = r.level();
         if self.volume > 0.0 || (on && (ended || stored >= ENOUGH)) {
             for o in out.iter_mut() {
                 let step = if on { STEP } else { -STEP };
@@ -151,13 +169,15 @@ impl Feed {
                     break;
                 }
                 let both = r.frames[(read + used) as usize % CAPACITY].load(std::sync::atomic::Ordering::Relaxed);
-                *o = [(both >> 32) as u32, both as u32].map(|b| f32::from_bits(b) * self.volume);
+                self.level += (loud - self.level).clamp(-SLOW, SLOW);
+                *o = [(both >> 32) as u32, both as u32].map(|b| f32::from_bits(b) * self.volume * self.level);
                 used += 1;
             }
             // Fails if the decoder gave up waiting for us and has cleared it.
             let _ = r.read.compare_exchange(read, read + used, SeqCst, SeqCst);
         }
         out[used as usize..].fill([0.0; 2]);
+        self.level = self.level.min((self.level - (out.len() as u64 - used) as f32 * SLOW).max(loud));
         if self.volume <= 0.0 && hush & 1 == 1 {
             r.quiet.store(hush, SeqCst);
         }
@@ -183,7 +203,7 @@ mod tests {
 
     #[test]
     fn everything_fades() {
-        let ring = Ring::new();
+        let ring = Ring::new(1.0);
         ring.asleep.store(false, SeqCst);
         let mut f = Feed::new(ring.clone());
         assert_eq!(ring.push(&vec![[1.0, -1.0]; CAPACITY + 5]), CAPACITY);
@@ -220,8 +240,25 @@ mod tests {
     }
 
     #[test]
+    fn it_fades_in_slowly_from_where_the_sound_begins() {
+        let ring = Ring::new(0.0);
+        let mut f = Feed::new(ring.clone());
+        ring.fade_to(1.0);
+        ring.playing.store(true, SeqCst);
+        // Nothing is there yet.
+        take(&mut f, 20_000);
+        ring.push(&[[1.0, 1.0]; 60_000]);
+        let mut all = take(&mut f, 12_000);
+        assert!((0.45..0.55).contains(&all[4800][0]) && all[11_000][0] > 0.99);
+        ring.fade_to(0.0);
+        all.extend(take(&mut f, 12_000));
+        assert!((0.45..0.55).contains(&all[16_800][0]) && all[23_000][0] < 0.001);
+        smooth(&all);
+    }
+
+    #[test]
     fn hushed_from_another_thread() {
-        let ring = Ring::new();
+        let ring = Ring::new(1.0);
         ring.asleep.store(false, SeqCst);
         ring.playing.store(true, SeqCst);
         ring.push(&[[1.0, 1.0]; 50_000]);

@@ -92,8 +92,8 @@ struct Engine {
 }
 
 impl Engine {
-    fn start(output: &Start) -> Self {
-        let (ring, status) = (Ring::new(), Arc::<Mutex<Status>>::default());
+    fn start(output: &Start, level: f32) -> Self {
+        let (ring, status) = (Ring::new(level), Arc::<Mutex<Status>>::default());
         let (orders, rx) = mpsc::channel();
         let output = output(ring.clone());
         let worker = Worker { ring: ring.clone(), status: status.clone(), _output: output.clone(), track: None };
@@ -113,6 +113,7 @@ pub struct Player {
     seeks: u64,
     /// Not done yet.
     seek: Option<f64>,
+    level: f32,
 }
 
 impl Default for Player {
@@ -128,7 +129,21 @@ impl Player {
     }
 
     fn with(start: Start) -> Self {
-        Self { start, engine: None, file: 0, files: 0, seeks: 0, seek: None }
+        Self { start, engine: None, file: 0, files: 0, seeks: 0, seek: None, level: 1.0 }
+    }
+
+    /// So loud, 0 to 1. Before the first file: from its start. Later it takes 0.2 s from one end to
+    /// the other.
+    pub fn fade_to(&mut self, level: f32) {
+        self.level = level;
+        if let Some(e) = &self.engine {
+            e.ring.fade_to(level);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn level(&self) -> f32 {
+        self.level
     }
 
     /// Puts this file in, at its start and paused. Another one stops.
@@ -145,7 +160,7 @@ impl Player {
         // PipeWire may be back by now.
         let e = match self.engine.take().filter(|e| !e.output.dead()) {
             Some(e) => self.engine.insert(e),
-            None => self.engine.insert(Engine::start(&self.start)),
+            None => self.engine.insert(Engine::start(&self.start, self.level)),
         };
         self.files += 1;
         (self.file, self.seek) = (self.files, None);
