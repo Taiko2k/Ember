@@ -49,7 +49,7 @@ pub(super) fn button_at(at: Vec2) -> Option<usize> {
     (at.x >= RUN.x && at.x < RUN.right() && at.y >= RUN.y && at.y < RUN.bottom()).then_some(0)
 }
 
-fn rounded(rect: Rect, r: f32, fill: Rgba, border: Option<(f32, Rgba)>) -> Primitive {
+pub(super) fn rounded(rect: Rect, r: f32, fill: Rgba, border: Option<(f32, Rgba)>) -> Primitive {
     Primitive::Rect { rect, radii: Radii::all(r), fill: Fill::Solid(fill), border: border.map(|(width, color)| Border { width, color }), shadow: None }
 }
 
@@ -103,7 +103,7 @@ impl Stack {
 impl Look {
     /// A line whose letters stand on `y`; its width.
     #[allow(clippy::too_many_arguments)]
-    fn on_line(&mut self, text: &str, size: f32, weight: u16, color: Rgba, x: f32, y: f32, room: f32, out: &mut Vec<Primitive>) -> f32 {
+    pub(super) fn on_line(&mut self, text: &str, size: f32, weight: u16, color: Rgba, x: f32, y: f32, room: f32, out: &mut Vec<Primitive>) -> f32 {
         // Where that is in a line of the font.
         self.text(text, size, weight, color, x, y - 1.014 * size, room, out)
     }

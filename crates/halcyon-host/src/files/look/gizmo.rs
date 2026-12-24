@@ -48,7 +48,7 @@ pub struct Face {
     /// Something is missing, and what.
     pub question: Option<String>,
     pub busy: Option<(Option<u8>, String)>,
-    /// The crop gizmo, once it has a picture.
+    /// The crop gizmo.
     pub crop: Option<CropFace>,
     /// It is the control legend, and shows only this.
     pub legend: Option<Arc<crate::legend::Sheet>>,
@@ -64,16 +64,17 @@ impl Face {
             let input = &g.inputs[i];
             Row { input: i, label: input.design.label.clone(), value: input.short(), set: input.set(), glow: glow(Node::Input(i)), flash: now < input.flash, chooses: input.design.takes == Takes::Choice }
         };
-        let crop = g.crop.as_ref().map(CropFace::new);
+        let crop = CropFace::new(g);
         let buttons: Vec<String> = match &g.needs {
             Some(n) => n.actions.iter().map(|a| a.label.clone()).collect(),
-            None => crop.as_ref().map_or_else(|| g.run().into_iter().collect(), |c| c.labels().collect()),
+            None if crop.is_some() => CropFace::labels(g),
+            None => g.run().into_iter().collect(),
         };
         Self {
             label: g.design.label.clone(),
             icon: g.design.icon.clone(),
             rows: g.shown().into_iter().map(row).collect(),
-            output: (g.design.output && g.needs.is_none()).then(|| (glow(Node::Output), g.goal != Goal::Middle)),
+            output: (g.design.output && (g.needs.is_none() || crop.is_some())).then(|| (glow(Node::Output), g.goal != Goal::Middle)),
             buttons: buttons.into_iter().enumerate().map(|(i, b)| (b, lit == Some(i))).collect(),
             question: g.needs.as_ref().map(|n| n.text.clone()),
             busy: g.busy.clone(),
@@ -106,21 +107,15 @@ impl Face {
     }
 
     fn row(&self, i: usize) -> Rect {
-        if let Some(c) = &self.crop {
-            return c.row();
-        }
         Rect::new(0.0, HEAD + self.text() + i as f32 * ROW, WIDTH, ROW)
     }
 
     /// The height of an input's node, px.
     fn port(&self, k: usize) -> f32 {
-        if self.board.is_some() { board::port(k, self.rows.len()) } else { self.row(k).y + ROW * 0.5 }
+        if self.board.is_some() { board::port(k, self.rows.len()) } else if self.crop.is_some() { self.size().y * 0.5 } else { self.row(k).y + ROW * 0.5 }
     }
 
     fn button(&self, i: usize) -> Rect {
-        if let Some(c) = &self.crop {
-            return c.button(i);
-        }
         let y = self.row(self.rows.len()).y + 6.0 + i as f32 * (BUTTON + 6.0);
         Rect::new(PAD, y, WIDTH - PAD - DOTS, BUTTON)
     }
@@ -138,12 +133,42 @@ impl Face {
         rows.chain(out).collect()
     }
 
+    /// The three dots: beyond the right edge and above the lower one, em.
+    pub fn dots(&self) -> Option<Vec2> {
+        self.crop.as_ref().map(|_| super::crop::DOTS)
+    }
+
     /// Where its settings button is, like in [`super::super::object::Body::settings`].
     pub fn settings_up(&self) -> Option<f32> {
+        if let Some(c) = &self.crop {
+            return c.loaded().then_some(super::crop::SETTINGS_UP);
+        }
         self.board.as_ref().filter(|(b, _)| !b.settings.is_empty()).map(|_| board::SETTINGS_UP)
     }
 
+    /// The panels that float beside it: they are at the depth of its front sheet, on which they are
+    /// drawn, and move and turn with it, so that they need no panels of their own. Each with the
+    /// button that it is. The first one that has a point is meant. `all`: also what is hidden now.
+    fn asides(&self, all: bool) -> Vec<(Rect, Option<usize>)> {
+        self.crop.as_ref().map_or_else(Vec::new, |c| c.asides(all))
+    }
+
+    /// The lower left and the upper right corner of all of them, from its centre, m.
+    pub fn around(&self) -> Option<(Vec2, Vec2)> {
+        let corners = self.asides(true).into_iter().map(|(r, _)| (self.at(r.x, r.bottom()), self.at(r.right(), r.y)));
+        corners.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
+    }
+
+    /// Which of them a point is on, and its button.
+    pub fn aside_at(&self, at: Vec2) -> Option<Option<usize>> {
+        let p = Vec2::new(at.x, -at.y) / EM * PX + self.size() * 0.5;
+        self.asides(false).into_iter().find(|(r, _)| p.x >= r.x && p.x < r.right() && p.y >= r.y && p.y < r.bottom()).map(|a| a.1)
+    }
+
     pub fn button_at(&self, at: Vec2) -> Option<usize> {
+        if self.crop.is_some() {
+            return None;
+        }
         let p = Vec2::new(at.x, -at.y) / EM * PX + self.size() * 0.5;
         if self.board.is_some() {
             return board::button_at(p);
@@ -158,6 +183,9 @@ impl Face {
         if self.board.is_some() {
             return board::button(i).map(|r| self.at(r.x + r.w * 0.5, r.y + r.h * 0.5));
         }
+        if self.crop.is_some() {
+            return self.asides(true).into_iter().find(|a| a.1 == Some(i)).map(|(r, _)| self.at(r.x + r.w * 0.5, r.y + r.h * 0.5));
+        }
         let r = self.button(i);
         (i < self.buttons.len()).then(|| self.at(r.x + r.w * 0.5, r.y + r.h * 0.5))
     }
@@ -165,20 +193,13 @@ impl Face {
 
 impl Look {
     pub(super) fn face(&mut self, f: &Face, origin: Vec2, out: &mut Vec<Primitive>) {
-        if let Some(c) = &f.crop {
-            self.crop_face(f, c, origin, out);
-            return self.inputs(f, origin, out);
-        }
         if let Some(sheet) = &f.legend {
             return self.legend(sheet, origin, out);
         }
         let size = f.size();
         if let Some((b, picture)) = &f.board {
             self.board(b, picture.as_ref(), f.buttons.first().map_or("", |b| &b.0), f.lit == Some(0), origin, out);
-            for (k, r) in f.rows.iter().enumerate() {
-                port(origin.x, origin.y + f.port(k), r.glow, r.set, r.flash, true, out);
-            }
-            return self.output(f, size, origin, out);
+            return self.ports(f, origin, out);
         }
         let sheet = Rect::new(origin.x, origin.y, size.x, size.y);
         out.push(plate(sheet, vertical(&[(0.0, Rgba::new(30, 36, 46, 245)), (1.0, Rgba::new(14, 17, 24, 250))]), 1.0, CYAN.with_alpha(0.45)));
@@ -237,6 +258,14 @@ impl Look {
                 out.push(Primitive::Image(Image { id: "file:more".into(), rect: Rect::new(origin.x + at.w - PAD - 14.0, ry + 11.0, 14.0, 14.0), tint: Some(PALE.with_alpha(dim)) }));
             }
             port(origin.x, ry + ROW * 0.5, r.glow, r.set, r.flash, true, out);
+        }
+        self.output(f, f.size(), origin, out);
+    }
+
+    /// Only the nodes.
+    pub(super) fn ports(&mut self, f: &Face, origin: Vec2, out: &mut Vec<Primitive>) {
+        for (k, r) in f.rows.iter().enumerate() {
+            port(origin.x, origin.y + f.port(k), r.glow, r.set, r.flash, true, out);
         }
         self.output(f, f.size(), origin, out);
     }

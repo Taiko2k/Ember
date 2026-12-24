@@ -279,16 +279,10 @@ impl Files {
             Part::Item(_) | Part::Answer(_) => out.press("Choose"),
             Part::Button(i) => match &o.stuff {
                 Stuff::Gizmo(g) if i > 0 && g.needs.is_none() && let Some(c) = &g.crop => {
-                    let control = CONTROLS[i];
-                    if c.offers(control) == Some(Ok(())) {
-                        out.press(match control {
-                            Control::Switch => if c.on { "Crop off" } else { "Crop on" },
-                            Control::Shape(_) => "Set shape",
-                            Control::Format(_) => "Set format",
-                            Control::Turn(_) => "Turn picture",
-                            Control::Run => "",
-                        });
-                    }
+                    out.press(match CONTROLS[i] {
+                        Control::Switch => if c.on { "Crop off" } else { "Crop on" },
+                        _ => "Turn picture",
+                    });
                 }
                 Stuff::Gizmo(_) => {
                     let label = o.face(self.now, &|_| Glow::Idle, None).and_then(|f| f.buttons.into_iter().nth(i));

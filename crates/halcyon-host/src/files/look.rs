@@ -12,7 +12,6 @@ mod gizmo;
 mod gun;
 mod legend;
 mod menu;
-mod pills;
 pub mod player;
 
 use std::collections::HashMap;
@@ -148,7 +147,7 @@ pub fn icon_svg(id: &str) -> Option<String> {
         "audio" => "M9 17.5V6l10-2v11.5M9 17.5a2.5 2.5 0 11-5 0 2.5 2.5 0 015 0zM19 15.500a2.5 2.5 0 11-5 0 2.5 2.5 0 015 0z",
         "archive" => "M4 4h16v5H4zM5.500 9v11h13V9M10 13h4",
         "code" => "M8.500 7L3.500 12l5 5M15.500 7l5 5-5 5M13.500 5l-3 14",
-        "crop" => "M7 2.500V17h14.500M2.500 7H17v14.500",
+        "crop" | "crop-tool" | "crop-large" => "M7 2.500V17h14.500M2.500 7H17v14.500",
         "turn-left" => "M9 4.500L4.500 9 9 13.500M4.500 9H14a5.500 5.500 0 010 11h-4",
         "turn-right" => "M15 4.500L19.500 9 15 13.500M19.500 9H10a5.500 5.500 0 000 11h4",
         "flip" => "M12 3v18M9 7v11H3zM15 7v11h6z",
@@ -185,7 +184,7 @@ pub fn icon_svg(id: &str) -> Option<String> {
         return Some(format!("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='{path}' fill='#fff' stroke='#fff' stroke-width='2' stroke-linejoin='round'/></svg>"));
     }
     // Those of the nodes and the menu are shown small.
-    let width = if id == "file:dots" { 3.4 } else if id == "file:check" { 2.6 } else if id == "file:sliders" { 2.1 } else if id == "file:video-large" { 1.2 } else if matches!(id, "file:copy" | "file:move" | "file:folder-small" | "file:open" | "file:away" | "file:trash" | "file:more" | "file:rename" | "file:no" | "file:into" | "file:gizmos" | "file:manager" | "file:legend" | "file:out" | "file:clock" | "file:again") { 2.0 } else { 1.3 };
+    let width = if matches!(id, "file:crop-tool" | "file:turn-left" | "file:turn-right" | "file:flip" | "file:flop") { 1.8 } else if id == "file:dots" { 3.4 } else if id == "file:check" { 2.6 } else if id == "file:sliders" { 2.1 } else if matches!(id, "file:video-large" | "file:crop-large") { 1.2 } else if matches!(id, "file:copy" | "file:move" | "file:folder-small" | "file:open" | "file:away" | "file:trash" | "file:more" | "file:rename" | "file:no" | "file:into" | "file:gizmos" | "file:manager" | "file:legend" | "file:out" | "file:clock" | "file:again") { 2.0 } else { 1.3 };
     Some(format!(
         "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='{path}' fill='none' stroke='#fff' stroke-width='{width}' stroke-linecap='round' stroke-linejoin='round'/></svg>"
     ))
@@ -357,6 +356,9 @@ impl Look {
 
     /// Back, middle and front sheet, each centred on the object's axis.
     pub fn sheets(&mut self, v: &View) -> [DisplayList; 3] {
+        if let Some(f) = &v.face && let Some(c) = &f.crop {
+            return self.crop_sheets(v, f, c);
+        }
         let size = v.sheet() * PX;
         let sheet = Rect::new(0.0, 0.0, size.x, size.y);
         let tone = v.color();
@@ -401,7 +403,7 @@ impl Look {
             // The border and image share a surface so the edges stay aligned up close.
             middle.prims.push(plate(inner, Fill::None, edge_width, edge));
         } else if v.page.is_none() {
-            let glass = v.expanded || v.face.as_ref().is_some_and(|f| f.crop.is_some() || f.board.is_some());
+            let glass = v.expanded || v.face.as_ref().is_some_and(|f| f.board.is_some());
             front.prims.push(plate(clear, if glass { Fill::None } else { vertical(&[(0.0, WHITE.with_alpha(0.1)), (0.3, WHITE.with_alpha(0.01)), (1.0, DARK.with_alpha(0.2))]) }, edge_width, edge));
         }
         if !v.expanded && v.face.is_none() {
@@ -673,7 +675,7 @@ mod tests {
         for k in [Kind::Document, Kind::Image, Kind::Video, Kind::Audio, Kind::Archive, Kind::Code, Kind::Folder] {
             assert!(icon_svg(k.icon()).is_some(), "{k:?}");
         }
-        for id in ["copy", "crop", "turn-left", "turn-right", "flip", "flop", "move", "open", "folder-small", "away", "trash", "more", "rename", "no", "dots", "sliders", "check", "video-large", "play", "pause", "again"] {
+        for id in ["copy", "crop", "crop-tool", "crop-large", "turn-left", "turn-right", "flip", "flop", "move", "open", "folder-small", "away", "trash", "more", "rename", "no", "dots", "sliders", "check", "video-large", "play", "pause", "again"] {
             assert!(icon_svg(&format!("file:{id}")).is_some(), "{id}");
         }
     }

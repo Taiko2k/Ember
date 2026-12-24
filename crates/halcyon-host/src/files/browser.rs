@@ -67,6 +67,8 @@ const BETWEEN_S: f64 = 0.15;
 const LARGE_S: f64 = 0.12;
 /// Pictures are dropped once the page no longer shows them, s.
 const LINGER_S: f64 = 1.0;
+/// The same for a result that a newer one has taken the place of: many of them come while one pulls.
+const MADE_S: f64 = 0.2;
 /// Folders that can be gone back to.
 const HISTORY: usize = 60;
 
@@ -77,6 +79,17 @@ pub enum PreviewOwner {
     Gun,
     /// The one under a laser on the page.
     Browser,
+}
+
+/// Something for the large preview that is no file yet: what the crop gizmo in use would write. Files
+/// go before it.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Made {
+    pub name: String,
+    pub pixels: String,
+    pub format: &'static str,
+    /// Image id and size, px; none: it is on its way.
+    pub image: Option<Shot>,
 }
 
 /// What a laser is on, on the page.
@@ -344,6 +357,9 @@ pub(super) struct Browser {
     /// Hands with a file, whose lasers look at nothing.
     carrying: [bool; 2],
     wanted: [Option<PathBuf>; 2],
+    /// Wanted, and in the preview.
+    result: Option<Made>,
+    made: Option<Made>,
     /// Nobody has wanted a preview since then.
     unwanted: f64,
     large: Option<Large>,
@@ -398,6 +414,8 @@ impl Browser {
             dragged: None,
             carrying: [false; 2],
             wanted: [None, None],
+            result: None,
+            made: None,
             unwanted: 0.0,
             large: None,
             film: Hover::default(),
@@ -595,6 +613,7 @@ impl Browser {
         let free = self.seen && (!self.on_drawer || self.dragged.is_some());
         let want = self.wanted.iter().flatten().next().filter(|_| free).cloned();
         self.film.step(want.as_deref().filter(|f| preview::at_first(&[f.to_path_buf()], None).kind == Kind::Video), now, self.quiet, stores);
+        let files = want.is_some();
         match want {
             Some(file) => {
                 self.unwanted = now;
@@ -605,6 +624,10 @@ impl Browser {
             }
             None if self.large.is_some() && now - self.unwanted > BETWEEN_S => self.end_large(now),
             None => {}
+        }
+        let made = self.result.as_ref().filter(|_| free && !files && self.large.is_none());
+        if self.made.as_ref() != made {
+            (self.made, self.news[1]) = (made.cloned(), true);
         }
         for (_, path, what, found) in self.large_loader.ready().collect::<Vec<_>>() {
             let Some(l) = self.large.as_mut().filter(|l| l.file == path) else { continue };
@@ -664,6 +687,20 @@ impl Browser {
         }
     }
 
+    pub(super) fn show_made(&mut self, made: Option<Made>) {
+        self.result = made;
+    }
+
+    /// It is what the preview shows.
+    pub(super) fn shows_made(&self) -> bool {
+        self.made.is_some()
+    }
+
+    /// An image that the preview showed until now.
+    pub(super) fn retire(&mut self, id: String, now: f64) {
+        self.old.push((now - LINGER_S + MADE_S, id));
+    }
+
     fn message(&self, now: f64) -> &'static str {
         match self.problem {
             Some(why) => why,
@@ -711,6 +748,12 @@ impl Browser {
     }
 
     fn large_json(&self) -> Json {
+        if let Some(m) = &self.made {
+            return json!({
+                "name": m.name, "label": m.pixels, "size": m.format, "icon": Kind::Image.icon(), "tint": hex(Kind::Image),
+                "image": m.image.as_ref().map(|(id, (w, h))| json!({ "id": id, "w": w, "h": h })), "pending": m.image.is_none(),
+            });
+        }
         let Some(l) = &self.large else { return json!({}) };
         // Nothing may look out from behind the film.
         let hidden = l.film.as_ref().is_some_and(|f| self.still().is_none_or(|(_, s)| {

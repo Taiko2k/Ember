@@ -113,6 +113,11 @@ impl Wish {
         }
     }
 
+    /// The hint is a warning.
+    pub fn loses(&self, facts: &Facts) -> bool {
+        !matches!(self.way(facts.own), Way::Copy | Way::Pack) && !self.hint(facts).is_empty()
+    }
+
     /// What the user should know before it is done.
     pub fn hint(&self, facts: &Facts) -> &'static str {
         match self.way(facts.own) {

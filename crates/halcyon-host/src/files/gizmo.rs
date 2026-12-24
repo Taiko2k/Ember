@@ -162,6 +162,8 @@ pub enum Ask {
     Menu { job: u64, object: u32, item: String },
     /// What is to be done with this picture now.
     Crop { object: u32, number: u64, wish: crop::Wish },
+    /// What would come of it, only to be looked at. `fine`: with all that can be seen.
+    Live { object: u32, number: u64, wish: crop::Wish, fine: bool },
 }
 
 /// The maker says. Every job ends with one of `Result`, `Failed`, `Open` and `Make`.
@@ -190,6 +192,8 @@ pub enum Say {
     Make { job: u64, gizmo: String, tag: String },
     /// A picture to choose a part of, or none any more.
     Crop { object: u32, picture: Option<crop::Picture> },
+    /// The answer to [`Ask::Live`].
+    Live { object: u32, number: u64, pixels: Option<crop::Pixels> },
 }
 
 /// Who makes gizmos work. No call may wait: they come from the frame loop.
@@ -281,6 +285,8 @@ pub struct Gizmo {
     pub last: Vec<u32>,
     /// The picture and the frame of the crop gizmo.
     pub crop: Option<crop::Crop>,
+    /// The crop gizmo's glass, with a picture or without.
+    pub pane: Option<crop::Pane>,
     /// It is the sort gun.
     pub gun: Option<Box<super::gun::Gun>>,
     /// What the control legend shows.
@@ -294,7 +300,8 @@ pub struct Gizmo {
 impl Gizmo {
     pub fn new(maker: usize, design: Design) -> Self {
         let inputs = design.inputs.iter().map(|d| Input { design: d.clone(), value: Value::None, choices: Vec::new(), chosen: None, from: None, moves: false, flash: 0.0 }).collect();
-        Self { maker, design, inputs, goal: Goal::Middle, needs: None, busy: None, jobs: Vec::new(), results: 0, last: Vec::new(), crop: None, gun: None, legend: Default::default(), board: None, picture: None, bars: Vec::new() }
+        let pane = (design.id == crop::CROP).then(crop::Pane::default);
+        Self { maker, design, inputs, pane, goal: Goal::Middle, needs: None, busy: None, jobs: Vec::new(), results: 0, last: Vec::new(), crop: None, gun: None, legend: Default::default(), board: None, picture: None, bars: Vec::new() }
     }
 
     /// What its design says about the buttons.
@@ -324,6 +331,9 @@ impl Gizmo {
     /// What can be set on it now, in the list that its settings button opens. Without any it has no
     /// such button.
     pub fn settings(&self) -> &[Setting] {
+        if let Some(c) = &self.crop {
+            return c.settings();
+        }
         self.board.as_ref().filter(|_| self.needs.is_none()).map_or(&[], |b| &b.settings)
     }
 

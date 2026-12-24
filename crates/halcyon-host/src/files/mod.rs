@@ -422,7 +422,9 @@ impl Object {
         self.body.ports = view.face.as_ref().map(Face::ports);
         self.body.settings = view.face.as_ref().and_then(Face::settings_up);
         self.body.half = view.half_m();
-        self.body.gap = EM * if view.page.is_some() { FOLDER_GAP_EM } else if view.expanded || view.face.as_ref().is_some_and(|f| f.crop.is_some()) { THIN_GAP_EM } else { GAP_EM };
+        self.body.dots = view.face.as_ref().and_then(Face::dots).unwrap_or(Vec2::new(0.0, object::DOTS_UP_EM));
+        self.body.around = view.face.as_ref().and_then(Face::around);
+        self.body.gap = EM * if view.page.is_some() { FOLDER_GAP_EM } else if view.face.as_ref().is_some_and(|f| f.crop.is_some()) { crop::GAP_EM } else if view.expanded { THIN_GAP_EM } else { GAP_EM };
         if self.gun().is_some() {
             gun::shape_body(&mut self.body);
         }
@@ -447,7 +449,7 @@ impl Object {
     fn beside(&self, menu: Option<&Menu>) -> [Option<(Side, Vec3, f64)>; 2] {
         let (half, kind) = (self.body.half, self.about.kind);
         let dots = self.body.dots_at();
-        let x = half.x + DOTS_RADIUS_EM * EM;
+        let x = dots.x + DOTS_RADIUS_EM * EM;
         let Some(m) = menu else {
             let note = self.note.as_ref().map(|n| {
                 let mut side = Side::note(&n.text, n.bad, kind);
@@ -1265,6 +1267,7 @@ impl Files {
         if self.writing.is_some_and(|id| !self.objects.get(&id).is_some_and(|o| o.body.real())) {
             self.writing = None;
         }
+        self.tend_crops(dt);
         self.space_out(dt, floor);
         self.before = (self.on_part, self.over);
         self.caught_before = std::mem::take(&mut self.caught);
@@ -1320,11 +1323,19 @@ impl Files {
                     round = round.filter(|r| r.2);
                 }
                 found.extend(button.map(|b| ((*id, Part::Button(b)), d)));
-                if let Some((handle, _)) = o.face(self.now, &|_| Glow::Idle, None).and_then(|f| f.crop?.handle_at(on, d)) {
-                    found.push(((*id, Part::Crop(handle)), d));
-                }
                 if o.page(None, &[]).is_some_and(|p| p.on_up(on)) {
                     found.push(((*id, Part::FolderUp), d));
+                }
+            }
+            // What stands at the depth of the front sheet: the panels beside it, then the frame.
+            if let Some(f) = o.face(self.now, &|_| Glow::Idle, None).filter(|_| !o.menu_proxy)
+                && let Some((d, on)) = o.body.beside(at, Vec3::Z * o.body.gap, Vec2::INFINITY, self.eye).filter(|h| h.0 <= limit)
+            {
+                if let Some(button) = f.aside_at(on) {
+                    round = round.filter(|r| r.2);
+                    found.push(((*id, button.map_or(Part::Blank, Part::Button)), d));
+                } else if (on.abs() - o.body.half).max_element() <= 0.0 && let Some((handle, _)) = f.crop.and_then(|c| c.handle_at(on, d)) {
+                    found.push(((*id, Part::Crop(handle)), d));
                 }
             }
             found.extend(round.map(|r| (r.0, r.1)));
@@ -1365,6 +1376,8 @@ impl Files {
         let bodies = Self::bodies(&self.objects);
         // Without a desktop to drag to, a node is only for show.
         let node = if self.enabled() { object::node_target(bodies.clone(), hand, at, limit, self.eye) } else { None };
+        // Close to a node there may be a mark of the frame: then only the node itself is meant.
+        let node = node.filter(|((id, node), _)| !part.is_some_and(|((of, p), _)| of == *id && matches!(p, Part::Crop(_)) && !self.on_node_itself(*id, *node, at)));
         self.on_node[hand] = node.map(|n| n.0);
         self.grip[hand] = object::grip_target(bodies.clone(), hand, at, limit);
         let met = node.map(|((id, _), d)| (id, d)).or_else(|| object::laser_target(bodies.filter(|b| b.1.holder() != Some(hand)), at, limit));
@@ -2240,7 +2253,8 @@ impl Files {
         if let Some(at) = o.aim_strip(i) {
             return Some(o.body.place(at, self.eye));
         }
-        Some(o.body.place(o.face(self.now, &|_| Glow::Idle, None)?.button_center(i)?.extend(0.0), self.eye))
+        let f = o.face(self.now, &|_| Glow::Idle, None)?;
+        Some(o.body.place(f.button_center(i)?.extend(if f.crop.is_some() { o.body.gap } else { 0.0 }), self.eye))
     }
 
     /// The button of a bar above the `n`th object, a gizmo (`halcyonctl aim`).

@@ -1,12 +1,14 @@
-//! The crop gizmo: a picture in a frame whose edges are pulled into place, by hand or with a laser.
+//! The crop gizmo: a picture on a pane of glass, in a frame whose edges are pulled into place, by hand
+//! or with a laser. What would come of it now is in the large preview of the dashboard.
 //! It can also turn it, and write it in another format, with cropping or without. Activated, it puts
 //! out the result as a temporary file, like any other gizmo; the original is never changed. [`area`]
-//! is the geometry, [`wish`] what is set and what follows from it, [`cut`] reads and writes the
-//! files, on a thread for each gizmo, and [`super::look`] draws it.
+//! is the geometry, [`pane`] the glass, [`wish`] what is set and what follows from it, [`cut`] reads
+//! and writes the files, on a thread for each gizmo, and [`super::look`] draws it.
 
 mod area;
 mod cut;
 mod jxl;
+pub mod pane;
 mod wish;
 
 use std::collections::HashMap;
@@ -15,34 +17,44 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
 use crate::input::hints::Button as HintButton;
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 
 pub use area::{Area, Handle, Turn};
-pub use cut::EXTENSIONS;
-use cut::Stamp;
+pub use cut::{EXTENSIONS, Pixels};
+use cut::{Source, Stamp};
 use jxl::Tools;
+pub use pane::Pane;
 pub use wish::{Facts, Format, Wish};
 
+use super::browser::Made;
 use super::gizmo::{Ask, Design, Gizmo, InputDesign, Maker, Say, Takes, Value};
 use super::look::{CropFace, Glow, Kind};
+use super::menu::{Choice, Picks, Setting};
 use super::object::{self, EM, GRIP_REACH, REACH, TOUCH};
 use super::temp::Temp;
-use super::{Feel, Files, PROBLEM_S, Part, Pointed, Pose, State, Stuff};
+use super::{Feel, Files, Node, Part, Pointed, Pose, State, Stuff};
 
 pub const CROP: &str = "halcyon.crop";
 const IMAGE: &str = "image";
 const FORMAT: &str = "format";
 /// In [`super::super`]'s settings folder: the last format.
 const REMEMBERED: &str = "crop-format.json";
-/// Half of the widest sheet, and the gap to what it stands beside, m.
-const HALF: f32 = 31.3 * EM;
+const SHAPE: &str = "shape";
+/// Between its sheets, em: the frame stands before the picture.
+pub const GAP_EM: f32 = 1.0;
+/// Half of the widest pane with its buttons, and the gap to what it stands beside, m.
+const HALF: f32 = pane::LARGEST.x * 0.5 + 4.3 * EM;
 const GAP: f32 = 0.04;
+/// The result stays in the large preview so long after the last hand, s.
+const PREVIEW_S: f64 = 1.0;
+/// It is made anew at most this often, s: each one costs a frame a little.
+const LIVE_S: f64 = 1.0 / 30.0;
 
 /// What the frame can be held to, as width to height. The second one is the picture's own.
 pub const SHAPES: [(&str, Option<[u32; 2]>); 5] = [("Free", None), ("Original", None), ("1:1", Some([1, 1])), ("4:3", Some([4, 3])), ("16:9", Some([16, 9]))];
 const ORIGINAL: usize = 1;
 
-/// What can be pressed on the gizmo, by its place among the buttons.
+/// What can be done with the gizmo.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Control {
     Run,
@@ -55,32 +67,16 @@ pub enum Control {
     Format(Option<Format>),
 }
 
-pub const CONTROLS: [Control; 16] = [
-    Control::Run,
-    Control::Switch,
-    Control::Shape(0),
-    Control::Shape(1),
-    Control::Shape(2),
-    Control::Shape(3),
-    Control::Shape(4),
-    Control::Turn(Turn::LEFT),
-    Control::Turn(Turn::RIGHT),
-    Control::Turn(Turn::FLIP),
-    Control::Turn(Turn::FLOP),
-    Control::Format(None),
-    Control::Format(Some(Format::Png)),
-    Control::Format(Some(Format::Jpeg)),
-    Control::Format(Some(Format::WebP)),
-    Control::Format(Some(Format::Jxl)),
-];
+/// What floats beside the pane; the others are in the list of settings.
+pub const CONTROLS: [Control; 6] = [Control::Run, Control::Turn(Turn::LEFT), Control::Turn(Turn::RIGHT), Control::Turn(Turn::FLIP), Control::Turn(Turn::FLOP), Control::Switch];
 
 /// A picture for a crop gizmo.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Picture {
     /// Which one: each has its own.
     pub number: u64,
-    /// As PNG with its size, turned in each way of [`Turn::ALL`].
-    pub shown: Vec<(Vec<u8>, (u32, u32))>,
+    /// Turned in each way of [`Turn::ALL`].
+    pub shown: Vec<Pixels>,
     /// As it is seen, in real pixels.
     pub size: [u32; 2],
     pub facts: Facts,
@@ -109,13 +105,60 @@ pub struct Crop {
     pub jxl: bool,
     /// None: the picture's own.
     pub format: Option<Format>,
+    /// Shape and format, as the list shows them.
+    settings: Vec<Setting>,
+    live: Live,
+}
+
+/// The result as the large preview shows it. The gizmo's thread makes it, one at a time, and always
+/// what is wished for by then.
+#[derive(Clone, Debug, PartialEq)]
+struct Live {
+    /// Image id and size, px.
+    shown: Option<(String, (u32, u32))>,
+    /// What it was made for, and whether with all that can be seen.
+    of: Option<(Wish, bool)>,
+    /// What the thread is at.
+    asked: Option<(Wish, bool)>,
+    since: f64,
+}
+
+impl Live {
+    /// What the thread is to make now, if anything.
+    fn next(&mut self, wish: Wish, fine: bool, now: f64) -> Option<(Wish, bool)> {
+        let there = self.of.is_some_and(|o| o.0 == wish && (o.1 || !fine));
+        if there || self.asked.is_some() || now - self.since < LIVE_S {
+            return None;
+        }
+        (self.asked, self.since) = (Some((wish, fine)), now);
+        self.asked
+    }
+
+    /// The image that it takes the place of. Without a new one the old one stays.
+    fn came(&mut self, new: Option<(String, (u32, u32))>) -> Option<String> {
+        self.of = self.asked.take();
+        let new = new?;
+        self.shown.replace(new).map(|s| s.0)
+    }
+}
+
+/// Width to height in small numbers, if there are such.
+fn aspect([w, h]: [u32; 2]) -> String {
+    let (mut a, mut b) = (w.max(1), h.max(1));
+    while b > 0 {
+        (a, b) = (b, a % b);
+    }
+    let (x, y) = (w / a, h / a);
+    if x.max(y) <= 21 { format!("{x}:{y}") } else { format!("{:.2}:1", f64::from(w) / f64::from(h.max(1))) }
 }
 
 impl Crop {
     fn new(p: Picture, images: Vec<(String, (u32, u32))>) -> Self {
         // One that can't be had now shows as not chosen, and stays remembered.
         let format = p.format.filter(|f| *f != Format::Jxl || p.jxl).or(if p.facts.own.is_none() { Some(Format::Png) } else { None });
-        Self { number: p.number, images, size: p.size, turn: Turn::NONE, on: true, area: Area::all(p.size), shape: 0, ratio: None, facts: p.facts, jxl: p.jxl, format }
+        let mut new = Self { number: p.number, images, size: p.size, turn: Turn::NONE, on: true, area: Area::all(p.size), shape: 0, ratio: None, facts: p.facts, jxl: p.jxl, format, settings: Vec::new(), live: Live { shown: None, of: None, asked: None, since: f64::NEG_INFINITY } };
+        new.list();
+        new
     }
 
     #[cfg(test)]
@@ -130,7 +173,30 @@ impl Crop {
     }
 
     pub fn images(&self) -> impl Iterator<Item = &String> {
-        self.images.iter().map(|i| &i.0)
+        self.images.iter().chain(&self.live.shown).map(|i| &i.0)
+    }
+
+    pub fn settings(&self) -> &[Setting] {
+        &self.settings
+    }
+
+    fn list(&mut self) {
+        let choice = |id: &str, label: &str| Choice { id: id.into(), label: label.into() };
+        let shapes = SHAPES.iter().map(|s| choice(s.0, s.0)).collect();
+        let shape = Picks { chosen: Some(SHAPES[self.shape].0.into()), hints: vec![(SHAPES[ORIGINAL].0.into(), aspect(self.size))], ..Picks::default() };
+        // Its own one is only there if it can be written.
+        let own = self.facts.own.map(|_| choice("Original", "Original"));
+        let formats = own.into_iter().chain(Format::ALL.map(|f| choice(f.label(), f.label()))).collect();
+        let mut format = Picks { chosen: Some(self.format.map_or("Original", Format::label).into()), ..Picks::default() };
+        format.hints.extend(self.facts.own.map(|f| ("Original".into(), f.label().into())));
+        if !self.jxl {
+            format.dim.push(Format::Jxl.label().into());
+            format.hints.push((Format::Jxl.label().into(), "needs cjxl".into()));
+        }
+        self.settings = vec![
+            Setting { id: SHAPE.into(), label: "Shape".into(), choices: shapes, picks: shape, fixed: (!self.on).then(|| "Off".into()), ..Setting::default() },
+            Setting { id: FORMAT.into(), label: "Format".into(), choices: formats, picks: format, ..Setting::default() },
+        ];
     }
 
     pub fn wish(&self) -> Wish {
@@ -140,6 +206,12 @@ impl Crop {
     /// What its button says.
     pub fn verb(&self) -> &'static str {
         self.wish().verb(self.facts.own)
+    }
+
+    /// The same as far as it can be seen: of the formats, only JPEG looks different, on white.
+    fn seen(&self) -> Wish {
+        let wish = self.wish();
+        Wish { format: if self.facts.clear && wish.format == Format::Jpeg { Format::Jpeg } else { Format::Png }, ..wish }
     }
 
     /// Of the result, px.
@@ -162,22 +234,13 @@ impl Crop {
         }
     }
 
-    /// Whether it is there at all, and what it needs to be used.
-    pub fn offers(&self, control: Control) -> Option<Result<(), &'static str>> {
+    /// Whether it can be chosen now.
+    fn offers(&self, control: Control) -> bool {
         match control {
-            Control::Shape(_) if !self.on => None,
-            Control::Format(None) if self.facts.own.is_none() => None,
-            Control::Format(Some(Format::Jxl)) if !self.jxl => Some(Err("needs cjxl")),
-            _ => Some(Ok(())),
-        }
-    }
-
-    pub fn chosen(&self, control: Control) -> bool {
-        match control {
-            Control::Switch => self.on,
-            Control::Shape(i) => self.shape == i,
-            Control::Format(f) => self.format == f,
-            Control::Run | Control::Turn(_) => false,
+            Control::Shape(_) => self.on,
+            Control::Format(None) => self.facts.own.is_some(),
+            Control::Format(Some(Format::Jxl)) => self.jxl,
+            _ => true,
         }
     }
 }
@@ -197,6 +260,10 @@ struct Pull {
 pub(super) struct Hands {
     aims: [Option<Pose>; 2],
     pulls: [Option<Pull>; 2],
+    /// Where the lasers have been since the last frame.
+    gaze: [Option<Pose>; 2],
+    /// The one that was used last, and when.
+    last: Option<(u32, f64)>,
 }
 
 // ---- the work
@@ -205,6 +272,7 @@ enum Work {
     Open { epoch: u64, path: PathBuf },
     Close,
     Cut { job: u64, number: u64, wish: Wish },
+    Live { number: u64, wish: Wish, fine: bool },
     /// The format was chosen: the next gizmo starts with it.
     Remember(Option<Format>),
 }
@@ -262,6 +330,17 @@ fn remember(config: Option<&PathBuf>, format: Option<Format>) {
     }
 }
 
+/// The picture that a thread has.
+struct Open {
+    number: u64,
+    path: PathBuf,
+    /// Tells that it is still the same.
+    stamp: Stamp,
+    /// Its format.
+    own: Option<Format>,
+    source: Source,
+}
+
 /// The thread of one gizmo, until that is gone. A drive that doesn't answer holds up only this one.
 struct Thread<T: Fn(Option<u64>, Say)> {
     object: u32,
@@ -269,8 +348,7 @@ struct Thread<T: Fn(Option<u64>, Say)> {
     config: Option<PathBuf>,
     gone: Arc<AtomicBool>,
     tell: T,
-    /// The picture's number, where it is, that it is still the same, and its format.
-    open: Option<(u64, PathBuf, Stamp, Option<Format>)>,
+    open: Option<Open>,
     count: u64,
 }
 
@@ -283,6 +361,10 @@ impl<T: Fn(Option<u64>, Say)> Thread<T> {
                 Work::Open { epoch, path } => self.open(Some(epoch), path),
                 Work::Close => self.open = None,
                 Work::Cut { job, number, wish } => self.cut(job, number, &wish),
+                Work::Live { number, wish, fine } => {
+                    let source = self.open.as_ref().filter(|o| o.number == number).map(|o| &o.source);
+                    (self.tell)(None, Say::Live { object: self.object, number, pixels: source.and_then(|s| s.live(&wish, fine)) });
+                }
             }
         }
     }
@@ -292,9 +374,9 @@ impl<T: Fn(Option<u64>, Say)> Thread<T> {
     }
 
     fn open(&mut self, epoch: Option<u64>, path: PathBuf) {
-        if let Some(o) = self.open.as_mut().filter(|o| Stamp::of(&path) == Some(o.2)) {
+        if let Some(o) = self.open.as_mut().filter(|o| Stamp::of(&path) == Some(o.stamp)) {
             // The same one, perhaps by another name.
-            o.1 = path;
+            o.path = path;
             return;
         }
         self.progress(epoch, "Opening the picture");
@@ -302,14 +384,14 @@ impl<T: Fn(Option<u64>, Say)> Thread<T> {
         match cut::open(&path, &cut::Desk { temp: &self.temp, tools: &tools, gone: &self.gone }) {
             Ok(p) => {
                 self.count += 1;
-                self.open = Some((self.count, path, p.stamp, p.facts.own));
+                self.open = Some(Open { number: self.count, path, stamp: p.stamp, own: p.facts.own, source: p.source });
                 let picture = Picture { number: self.count, shown: p.shown, size: p.size, facts: p.facts, jxl: tools.can_write(), format: remembered(self.config.as_ref()) };
                 (self.tell)(epoch, Say::Needs { object, input: None, text: String::new(), actions: Vec::new() });
                 (self.tell)(epoch, Say::Crop { object, picture: Some(picture) });
             }
             Err(text) => {
                 // What was there stays.
-                let value = self.open.as_ref().map_or(Value::None, |o| Value::Files(vec![o.1.clone()]));
+                let value = self.open.as_ref().map_or(Value::None, |o| Value::Files(vec![o.path.clone()]));
                 (self.tell)(epoch, Say::Set { object, input: IMAGE.into(), value });
                 (self.tell)(epoch, Say::Failed { job: None, object, text, inputs: vec![IMAGE.into()] });
             }
@@ -320,7 +402,7 @@ impl<T: Fn(Option<u64>, Say)> Thread<T> {
     fn cut(&mut self, job: u64, number: u64, wish: &Wish) {
         let object = self.object;
         let failed = |text: String| Say::Failed { job: Some(job), object, text, inputs: Vec::new() };
-        let Some((_, path, stamp, own)) = self.open.clone().filter(|o| o.0 == number) else {
+        let Some((path, stamp, own)) = self.open.as_ref().filter(|o| o.number == number).map(|o| (o.path.clone(), o.stamp, o.own)) else {
             return (self.tell)(None, failed("The picture has just changed. Look at it again".into()));
         };
         self.progress(None, wish.doing(own));
@@ -373,6 +455,11 @@ impl Maker for Cropper {
                     w.shown = Some((number, wish));
                 }
             }
+            Ask::Live { object, number, wish, fine } => {
+                if let Some(w) = self.objects.get(&object) {
+                    let _ = w.work.send(Work::Live { number, wish, fine });
+                }
+            }
             Ask::Run { job, object } => {
                 let sent = self.objects.get(&object).and_then(|w| w.shown.map(|(number, wish)| w.work.send(Work::Cut { job, number, wish }).is_ok())) == Some(true);
                 if !sent {
@@ -412,10 +499,13 @@ impl Files {
         }
         let new = picture.map(|mut p| {
             let shown = std::mem::take(&mut p.shown);
-            Crop::new(p, shown.into_iter().map(|(png, size)| (self.icons.add_cover(png), size)).collect())
+            Crop::new(p, shown.into_iter().map(|one| (self.icons.add_picture(one.0.clone()), one.size())).collect())
         });
         let Some(g) = self.gizmo(id) else { return };
         let old = std::mem::replace(&mut g.crop, new);
+        if let Some(p) = &mut g.pane {
+            p.set(g.crop.as_ref().map(|c| c.size));
+        }
         // From now on it has the picture by itself: pulled apart again, it keeps it.
         let from = g.inputs.iter_mut().find_map(|i| i.from.as_mut()).filter(|f| f.1).map(|f| {
             f.1 = false;
@@ -437,17 +527,117 @@ impl Files {
         if o.body.holder().is_some() || !o.body.real() {
             return;
         }
-        let to = b.place(Vec3::new(-b.half.x - o.body.half.x - GAP, 0.0, 0.0), self.eye);
+        // It is still growing.
+        let half = self.pane(id).map_or(b.half.x, |p| p.goal().x * 0.05 * EM);
+        let to = b.place(Vec3::new(-half - o.body.half.x - GAP, 0.0, 0.0), self.eye);
         self.objects.get_mut(&item).unwrap().body.state = State::Arriving { to };
     }
 
     fn crop_changed(&mut self, id: u32) {
         let Some(g) = self.gizmo(id) else { return };
         let maker = g.maker;
-        if let Some(c) = &g.crop {
+        if let Some(c) = &mut g.crop {
+            c.list();
             let ask = Ask::Crop { object: id, number: c.number, wish: c.wish() };
             self.makers[maker].ask(ask);
         }
+        self.renew_settings(id);
+    }
+
+    fn pane(&self, id: u32) -> Option<&Pane> {
+        if let Stuff::Gizmo(g) = &self.objects.get(&id)?.stuff { g.pane.as_ref() } else { None }
+    }
+
+    /// Something was chosen in its list. False: it is another gizmo.
+    pub(super) fn set_crop(&mut self, id: u32, option: &str, choice: &str) -> bool {
+        let Some(c) = self.crop(id) else { return false };
+        let control = match option {
+            SHAPE => SHAPES.iter().position(|s| s.0 == choice).map(Control::Shape),
+            _ => Some(Control::Format(Format::named(choice))),
+        };
+        if let Some(control) = control.filter(|control| c.offers(*control)) {
+            self.control(id, control);
+        }
+        true
+    }
+
+    /// Once per frame, before the lasers' last finds are forgotten: the pane grows, what is beside it
+    /// comes and goes, and the one in use shows its result left of the system icons.
+    pub(super) fn tend_crops(&mut self, dt: f32) {
+        let (now, eye) = (self.now, self.eye);
+        let gaze = std::mem::take(&mut self.crops.gaze);
+        let mut used = Vec::new();
+        for (&id, o) in &mut self.objects {
+            let around = o.body.around;
+            let held = o.body.holder().is_some();
+            let Stuff::Gizmo(g) = &mut o.stuff else { continue };
+            let Some(p) = &mut g.pane else { continue };
+            p.pulling = self.crops.pulls.iter().flatten().any(|p| p.object == id);
+            // Between its parts, while they show.
+            let within = p.shown() > 0 && around.is_some_and(|(a, b)| {
+                let (middle, half) = ((a + b) * 0.5, (b - a) * 0.5);
+                gaze.iter().flatten().any(|at| o.body.beside(*at, middle.extend(o.body.gap), half, eye).is_some())
+            });
+            let busy = held || p.pulling || self.over.contains(&Some(id)) || self.menu.as_ref().is_some_and(|m| m.0 == id);
+            // The tools stay under the laser that works with them.
+            if !self.on_part.iter().flatten().any(|(on, part)| *on == id && matches!(part, Part::Button(1..))) {
+                p.strip = None;
+            }
+            let works = g.crop.is_some() && g.busy.is_some();
+            if p.step(busy || within || works, now, dt) {
+                o.reshape();
+            }
+            if busy && o.body.real() && matches!(&o.stuff, Stuff::Gizmo(g) if g.crop.is_some()) {
+                used.push(id);
+            }
+        }
+        match self.crops.last {
+            // The one before, as long as a hand is on that too.
+            Some((id, _)) if used.contains(&id) => self.crops.last = Some((id, now)),
+            _ => self.crops.last = used.first().map(|id| (*id, now)).or(self.crops.last),
+        }
+        let shown = self.crops.last.filter(|l| now - l.1 <= PREVIEW_S).map(|l| l.0);
+        // Not for a preview that nobody sees.
+        if let Some(id) = shown.filter(|_| self.browser.shows_made()) {
+            self.ask_live(id);
+        }
+        let made = shown.and_then(|id| self.crop_result(id));
+        self.browser.show_made(made);
+    }
+
+    fn ask_live(&mut self, id: u32) {
+        let now = self.now;
+        let Some(g) = self.gizmo(id) else { return };
+        let (maker, fine) = (g.maker, !g.pane.as_ref().is_some_and(|p| p.pulling));
+        let Some(c) = &mut g.crop else { return };
+        let (number, wish) = (c.number, c.seen());
+        if let Some((wish, fine)) = c.live.next(wish, fine, now) {
+            self.makers[maker].ask(Ask::Live { object: id, number, wish, fine });
+        }
+    }
+
+    pub(super) fn live_came(&mut self, id: u32, number: u64, pixels: Option<Pixels>) {
+        let icons = self.icons.clone();
+        // It may have another picture by now.
+        let Some(c) = self.crop(id).filter(|c| c.number == number) else { return };
+        let new = pixels.map(|p| (icons.add_picture(p.0.clone()), p.size()));
+        if let Some(old) = c.live.came(new) {
+            self.browser.retire(old, self.now);
+        }
+    }
+
+    /// What it would write now. Nothing is written for it.
+    fn crop_result(&self, id: u32) -> Option<Made> {
+        let Stuff::Gizmo(g) = &self.objects.get(&id).filter(|o| o.body.real())?.stuff else { return None };
+        let c = g.crop.as_ref()?;
+        let path = g.inputs.iter().find_map(|i| if let Value::Files(f) = &i.value { f.first() } else { None });
+        let (wish, size) = (c.wish(), c.result());
+        Some(Made {
+            name: path.map_or_else(|| wish.format.label().to_owned(), |p| cut::result_name(p, &wish)),
+            pixels: format!("{} × {} px", size[0], size[1]),
+            format: wish.format.label(),
+            image: c.live.shown.clone(),
+        })
     }
 
     /// "Crop" in the menu of a picture: the gizmo comes out beside it and has that already.
@@ -466,18 +656,20 @@ impl Files {
         log::info!("[files] object {new} is there: {CROP}, for object {id}");
     }
 
-    /// One of its settings.
+    /// One of the tools above the pane.
     pub(super) fn press_control(&mut self, hand: usize, id: u32, control: Control) {
-        let now = self.now;
-        let Some(c) = self.crop(id) else { return };
-        match c.offers(control) {
-            None => return,
-            Some(Err(_)) => {
-                self.objects.get_mut(&id).unwrap().tell("JXL needs cjxl, which is not installed", true, now, PROBLEM_S);
-                return self.feel.push(Feel::Refuse(hand));
-            }
-            Some(Ok(())) => {}
+        if self.crop(id).is_none() {
+            return;
         }
+        if let Some(face) = self.crop_face(id) && let Some(p) = self.gizmo(id).and_then(|g| g.pane.as_mut()) {
+            p.strip.get_or_insert(face.strip_up());
+        }
+        self.control(id, control);
+        self.feel.push(Feel::Click(hand));
+    }
+
+    fn control(&mut self, id: u32, control: Control) {
+        let Some(c) = self.crop(id) else { return };
         match control {
             Control::Run => {}
             Control::Switch => c.on = !c.on,
@@ -496,8 +688,18 @@ impl Files {
                 p.take_if(|p| p.object == id);
             }
         }
+        if let Some(g) = self.gizmo(id) && let Some(p) = &mut g.pane {
+            p.set(g.crop.as_ref().map(|c| c.size));
+        }
         self.crop_changed(id);
-        self.feel.push(Feel::Click(hand));
+    }
+
+    /// A hand or its laser is on the node itself, not only close to it.
+    pub(super) fn on_node_itself(&self, id: u32, node: Node, at: Pose) -> bool {
+        let body = &self.objects[&id].body;
+        let spot = body.beside(at, Vec3::ZERO, Vec2::INFINITY, self.eye);
+        let port = body.ports().into_iter().find(|p| p.0 == node);
+        spot.zip(port).is_some_and(|((_, on), (_, port))| on.distance(port) <= object::NODE_RADIUS_EM * 1.6 * EM)
     }
 
     fn crop_face(&self, id: u32) -> Option<CropFace> {
@@ -510,6 +712,7 @@ impl Files {
         let body = &self.objects.get(&pull.object).filter(|o| o.body.real())?.body;
         let inv = body.shown_rot(self.eye).inverse();
         let (o, d) = (inv * (at.0 - body.pos), inv * at.1 * Vec3::NEG_Z);
+        let o = o - Vec3::Z * body.gap;
         // Almost along the sheet it would be anywhere.
         let t = if pull.touch { 0.0 } else { Some(-o.z / d.z).filter(|t| t.is_finite() && *t > 0.0 && d.z.abs() > 0.05)? };
         Some((t, self.crop_face(pull.object)?.to_picture((o + d * t).truncate())))
@@ -517,7 +720,7 @@ impl Files {
 
     /// Before anything else that a hand could point at: a handle that it pulls.
     pub(super) fn pull_crop(&mut self, hand: usize, at: Pose) -> Option<Pointed> {
-        self.crops.aims[hand] = Some(at);
+        (self.crops.aims[hand], self.crops.gaze[hand]) = (Some(at), Some(at));
         let pull = self.crops.pulls[hand].as_ref()?;
         let (id, handle, off) = (pull.object, pull.handle, pull.off);
         if self.crop_face(id).is_none() || !self.objects[&id].body.real() {
@@ -541,7 +744,7 @@ impl Files {
     pub(super) fn take_handle(&mut self, hand: usize, id: u32, handle: Handle) {
         let Some(at) = self.crops.aims[hand] else { return };
         let Some(o) = self.objects.get(&id) else { return };
-        let z = (o.body.shown_rot(self.eye).inverse() * (at.0 - o.body.pos)).z;
+        let z = (o.body.shown_rot(self.eye).inverse() * (at.0 - o.body.pos)).z - o.body.gap;
         let mut pull = Pull { object: id, handle, off: [0.0; 2], touch: z.abs() <= TOUCH };
         let Some((_, on)) = self.pulled_to(&pull, at) else { return };
         let Some(c) = self.crop(id) else { return };
@@ -555,7 +758,7 @@ impl Files {
     pub(super) fn on_mark(&self, hand: usize) -> Option<(u32, Handle)> {
         let (Some((id, Part::Crop(handle))), Some(at)) = (self.on_part[hand], self.crops.aims[hand]) else { return None };
         let body = &self.objects[&id].body;
-        let (away, on) = body.beside(at, Vec3::ZERO, body.half, self.eye)?;
+        let (away, on) = body.beside(at, Vec3::Z * body.gap, body.half, self.eye)?;
         let reaches = away > 0.0 && body.distance(at.0) <= GRIP_REACH;
         (!reaches && self.crop_face(id)?.handle_at(on, away) == Some((handle, true))).then_some((id, handle))
     }
@@ -593,7 +796,24 @@ impl Files {
         let face = self.crop_face(*id)?;
         let Stuff::Gizmo(g) = &o.stuff else { return None };
         let size = g.crop.as_ref()?.size;
-        Some(o.body.place(face.to_sheet([f64::from(x) * f64::from(size[0]), f64::from(y) * f64::from(size[1])]).extend(0.0), self.eye))
+        Some(o.body.place(face.to_sheet([f64::from(x) * f64::from(size[0]), f64::from(y) * f64::from(size[1])]).extend(o.body.gap), self.eye))
+    }
+}
+
+/// For the pictures of it.
+#[cfg(test)]
+impl Files {
+    pub(super) fn has_crop(&self, id: u32) -> bool {
+        self.pane(id).is_some_and(|p| p.size == p.goal()) && self.crop_face(id).is_some_and(|f| f.loaded())
+    }
+
+    /// Hand 1 has the upper left corner, and has pulled it so far, in parts of the picture.
+    pub(super) fn pull_corner(&mut self, id: u32, by: [f32; 2]) {
+        let c = self.crop(id).unwrap();
+        let to = [0, 1].map(|i| f64::from(by[i]) * f64::from(c.size[i]));
+        c.area = c.area.pull(Handle::ALL[0], to, c.size, c.ratio);
+        self.crops.pulls[1] = Some(Pull { object: id, handle: Handle::ALL[0], off: [0.0; 2], touch: true });
+        self.crop_changed(id);
     }
 }
 
