@@ -16,6 +16,9 @@ use crate::sound::{Cue, Sound, SoundCfg};
 pub enum Kind {
     /// The laser moved onto a new Halcyon control.
     Hover,
+    /// The laser moved onto something else in the file manager page: a softer hover, as many files
+    /// are close together there.
+    FileHover,
     /// A click on a Halcyon control.
     Click,
     /// An object is dismissed: feels like a click and has its own sound.
@@ -56,6 +59,8 @@ impl Default for HapticCfg {
     }
 }
 
+/// How strong [`Kind::FileHover`] is, for a hover of 1.
+const FILE_HOVER: f32 = 0.65;
 /// Minimum gap between two pulses on one hand (a module cannot buzz the controller).
 const MIN_GAP: Duration = Duration::from_millis(30);
 /// From one pulse of a pair to the other.
@@ -94,16 +99,17 @@ impl Haptics {
     /// A pulse of a named kind on `hand` (0 left, 1 right), with its sound.
     pub fn pulse(&mut self, hand: usize, kind: Kind) {
         match kind {
-            Kind::Hover => self.sound.play(hand, Cue::Hover),
+            Kind::Hover | Kind::FileHover => self.sound.play(hand, Cue::Hover),
             Kind::Click => self.sound.play(hand, Cue::Click),
             Kind::Dismiss => self.sound.play(hand, Cue::Dismiss),
             Kind::Attention | Kind::Refused => {}
         }
-        if !self.cfg.enabled || (kind == Kind::Hover && !self.cfg.hover_enabled) {
+        if !self.cfg.enabled || (matches!(kind, Kind::Hover | Kind::FileHover) && !self.cfg.hover_enabled) {
             return;
         }
         let p = match kind {
             Kind::Hover => self.cfg.hover,
+            Kind::FileHover => Pulse { strength: self.cfg.hover.strength * FILE_HOVER, ..self.cfg.hover },
             Kind::Click | Kind::Dismiss => self.cfg.click,
             Kind::Attention => self.cfg.attention,
             Kind::Refused => {
@@ -175,8 +181,18 @@ mod tests {
         assert!(off.take().is_empty());
         let mut nh = Haptics::new(HapticCfg { hover_enabled: false, ..Default::default() });
         nh.pulse(1, Kind::Hover);
+        nh.pulse(1, Kind::FileHover);
         nh.pulse(0, Kind::Click);
         assert_eq!(nh.take().len(), 1);
+    }
+
+    #[test]
+    fn files_are_felt_more_softly_than_other_controls() {
+        let mut h = Haptics::new(HapticCfg::default());
+        h.pulse(0, Kind::Hover);
+        h.pulse(1, Kind::FileHover);
+        let due = h.take();
+        assert!(due[1].1 > 0.0 && due[1].1 < due[0].1 && due[1].2 == due[0].2, "{due:?}");
     }
 
     #[test]

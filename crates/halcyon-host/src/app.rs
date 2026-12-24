@@ -1843,7 +1843,8 @@ fn run_inner(
             // The dashboard pulses for its window-mode / window-scale controls itself.
             let own_haptic = obj.as_ref().is_some_and(|(_, id)| id.starts_with("window-mode-") || id == "window-scale");
             if obj.is_some() && obj != last_hover_obj[h] && !own_haptic {
-                haptics.pulse(h, Haptic::Hover);
+                let on_files = obj.as_ref().is_some_and(|o| Some(o.0) == files_page);
+                haptics.pulse(h, if on_files { Haptic::FileHover } else { Haptic::Hover });
             }
             last_hover_obj[h] = obj;
             if !win_grab.holding(h) {
