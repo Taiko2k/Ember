@@ -420,6 +420,18 @@ impl Body {
         ((on.abs() - half).max_element() <= 0.0).then_some((t, on))
     }
 
+    /// How far beside a panel (see [`Self::beside`]) the laser passes, m: 0 on it, and infinite if it
+    /// goes the other way.
+    pub fn off(&self, at: Pose, center: Vec3, half: Vec2, eye: Vec3) -> f32 {
+        let inv = self.shown_rot(eye).inverse();
+        let (o, d) = (inv * (at.0 - self.pos) - center, inv * at.1 * Vec3::NEG_Z);
+        let t = if o.z.abs() <= TOUCH { 0.0 } else { -o.z / d.z };
+        if !t.is_finite() || t < 0.0 {
+            return f32::INFINITY;
+        }
+        ((o + d * t).truncate().abs() - half).max(Vec2::ZERO).length()
+    }
+
     /// The button on the right edge that a press of a hand there would be on, how far away it is,
     /// and whether that is on the button itself, not only close to it.
     pub fn on_round(&self, at: Pose, limit: f32, eye: Vec3) -> Option<(Round, f32, bool)> {

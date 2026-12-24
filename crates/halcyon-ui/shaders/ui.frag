@@ -8,6 +8,7 @@ layout(location = 0) out vec4 outColor;
 layout(std430, set = 0, binding = 0) readonly buffer Inst { vec4 d[]; } inst;
 layout(set = 0, binding = 1) uniform sampler2D atlas;
 layout(set = 0, binding = 2) uniform sampler2D env;
+layout(set = 1, binding = 0) uniform sampler2D picture;
 layout(push_constant) uniform PC { vec2 target; float text_gamma; float opacity; vec4 r0; vec4 r1; vec4 r2; vec4 panel; } pc;
 const uint S = 16u;
 const uint CLIPS = 16384u * S;
@@ -248,6 +249,9 @@ void main() {
         vec4 s = texture(atlas, uv);
         vec4 tint = inst.d[b + 8u];
         o = meta.y > 1.5 ? s * tint.a : (meta.y > 0.5 ? tint * s.a : s);
+    } else if (kind == 6u) {
+        vec4 q = inst.d[b];
+        o = textureLod(picture, (p - q.xy) / (q.zw - q.xy), meta.y) * inst.d[b + 8u].a;
     } else if (kind == 5u) {
         vec4 ends = inst.d[b + 6u];
         vec2 axis = ends.zw - ends.xy;

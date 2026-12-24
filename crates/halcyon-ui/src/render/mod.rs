@@ -9,6 +9,7 @@
 
 mod atlas;
 mod icons;
+mod pictures;
 
 use crate::display::*;
 use ash::vk;
@@ -16,6 +17,8 @@ use atlas::Atlas;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
+
+pub use pictures::Picture;
 
 pub const TARGET_FORMAT: vk::Format = vk::Format::R8G8B8A8_SRGB;
 const STRIDE: usize = 16; // vec4s per instance
@@ -26,6 +29,8 @@ pub const COLOUR_ICON_DIM: f32 = 0.85;
 const CLIP_STRIDE: usize = 3;
 const STAGING_BYTES: usize = 16 << 20;
 const ATLAS_SIZE: u32 = 2048;
+/// For new pictures, until the graphics card has them.
+const PICTURE_STAGING: usize = 32 << 20;
 
 const VERT_SRC: &str = include_str!("../../shaders/ui.vert");
 const FRAG_SRC: &str = include_str!("../../shaders/ui.frag");
@@ -51,6 +56,12 @@ pub struct GpuCtx {
 /// Where icons come from. `id` is the display-list image id (`app:<id>`, `icon:<name>`).
 pub trait ImageSource {
     fn load(&mut self, id: &str) -> Option<ImageData>;
+
+    /// If this id is a picture: that. It is asked for before [`Self::load`], and again when it is
+    /// drawn after a long time.
+    fn picture(&mut self, _id: &str) -> Option<Arc<Picture>> {
+        None
+    }
 }
 
 pub enum ImageData {
@@ -125,6 +136,9 @@ pub struct RenderStats {
     pub instances: usize,
     pub glyphs_rasterized: usize,
     pub icons_rasterized: usize,
+    pub pictures_uploaded: usize,
+    /// The atlas was full, and everything in it had to be drawn again.
+    pub atlas_cleared: bool,
     pub build_ms: f32,
     pub gpu_ms: f32,
 }
@@ -234,6 +248,20 @@ pub struct Renderer {
     /// Blurred letters and icons, with how much smaller they are than the output.
     halos: HashMap<HaloKey, Option<(Slot, f32)>>,
     uploads: Vec<Upload>,
+    /// By image id.
+    pictures: HashMap<String, pictures::Held>,
+    /// Display lists so far.
+    lists: u64,
+    picture_layout: vk::DescriptorSetLayout,
+    picture_pool: vk::DescriptorPool,
+    picture_sampler: vk::Sampler,
+    /// Bound where there is no picture.
+    no_picture: vk::DescriptorSet,
+    picture_staging: Buf,
+    picture_bytes: usize,
+    picture_uploads: Vec<pictures::Fresh>,
+    /// The instances that need a picture, in order.
+    shows: Vec<(usize, vk::DescriptorSet)>,
     /// Uploaded radiance maps; slot 0 is the neutral map. Freed slots are `None` and reused.
     envs: Vec<EnvSlot>,
     fonts: Vec<Arc<Vec<u8>>>,
@@ -336,7 +364,38 @@ impl Renderer {
                     None,
                 )
                 .map_err(vk_err("set layout"))?;
+            let picture_binding = [vk::DescriptorSetLayoutBinding::default()
+                .binding(0)
+                .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                .descriptor_count(1)
+                .stage_flags(vk::ShaderStageFlags::FRAGMENT)];
+            let picture_layout = d
+                .create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&picture_binding), None)
+                .map_err(vk_err("picture layout"))?;
+            // One more for the neutral one.
+            let picture_sets = pictures::MOST as u32 + 1;
+            let picture_sizes = [vk::DescriptorPoolSize::default().ty(vk::DescriptorType::COMBINED_IMAGE_SAMPLER).descriptor_count(picture_sets)];
+            let picture_pool = d
+                .create_descriptor_pool(
+                    &vk::DescriptorPoolCreateInfo::default().flags(vk::DescriptorPoolCreateFlags::FREE_DESCRIPTOR_SET).max_sets(picture_sets).pool_sizes(&picture_sizes),
+                    None,
+                )
+                .map_err(vk_err("picture pool"))?;
+            let picture_sampler = d
+                .create_sampler(
+                    &vk::SamplerCreateInfo::default()
+                        .mag_filter(vk::Filter::LINEAR)
+                        .min_filter(vk::Filter::LINEAR)
+                        .mipmap_mode(vk::SamplerMipmapMode::LINEAR)
+                        .max_lod(vk::LOD_CLAMP_NONE)
+                        .address_mode_u(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+                        .address_mode_v(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+                        .address_mode_w(vk::SamplerAddressMode::CLAMP_TO_EDGE),
+                    None,
+                )
+                .map_err(vk_err("picture sampler"))?;
             let layouts = [set_layout];
+            let both = [set_layout, picture_layout];
             let pc = [vk::PushConstantRange::default()
                 .stage_flags(vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT)
                 .offset(0)
@@ -344,7 +403,7 @@ impl Renderer {
             let pipe_layout = d
                 .create_pipeline_layout(
                     &vk::PipelineLayoutCreateInfo::default()
-                        .set_layouts(&layouts)
+                        .set_layouts(&both)
                         .push_constant_ranges(&pc),
                     None,
                 )
@@ -408,6 +467,16 @@ impl Renderer {
                 icons: HashMap::new(),
                 halos: HashMap::new(),
                 uploads: vec![],
+                pictures: HashMap::new(),
+                lists: 0,
+                picture_layout,
+                picture_pool,
+                picture_sampler,
+                no_picture: vk::DescriptorSet::null(),
+                picture_staging: Buf { buffer: vk::Buffer::null(), memory: vk::DeviceMemory::null(), ptr: std::ptr::null_mut() },
+                picture_bytes: 0,
+                picture_uploads: vec![],
+                shows: vec![],
                 envs: vec![],
                 font_hash: font_table_hash(fonts.iter().map(|b| b.as_slice())),
                 fonts,
@@ -423,6 +492,7 @@ impl Renderer {
                 vk::BufferUsageFlags::STORAGE_BUFFER,
             )?;
             r.staging = r.host_buffer(STAGING_BYTES as u64, vk::BufferUsageFlags::TRANSFER_SRC)?;
+            r.picture_staging = r.host_buffer(PICTURE_STAGING as u64, vk::BufferUsageFlags::TRANSFER_SRC)?;
             r.atlas_img = r.make_image(
                 vk::Format::R8G8B8A8_SRGB,
                 ATLAS_SIZE,
@@ -430,6 +500,7 @@ impl Renderer {
                 vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST,
             )?;
             r.clear_atlas()?;
+            r.no_picture = r.picture_set(r.atlas_img.view)?;
             r.pipeline = r.build_pipeline(None)?;
             // neutral 1x1 environment so the set is always valid
             r.create_environment(1, 1, &[[0.02, 0.02, 0.02, 1.0]])?;
@@ -601,6 +672,10 @@ impl Renderer {
         h: u32,
         usage: vk::ImageUsageFlags,
     ) -> Res<Img> {
+        self.make_image_levels(format, w, h, 1, usage)
+    }
+
+    fn make_image_levels(&self, format: vk::Format, w: u32, h: u32, levels: u32, usage: vk::ImageUsageFlags) -> Res<Img> {
         if w == 0 || h == 0 || w > self.max_extent || h > self.max_extent {
             return Err("image extent is unsupported by the Vulkan device".into());
         }
@@ -616,7 +691,7 @@ impl Renderer {
                             height: h,
                             depth: 1,
                         })
-                        .mip_levels(1)
+                        .mip_levels(levels)
                         .array_layers(1)
                         .samples(vk::SampleCountFlags::TYPE_1)
                         .tiling(vk::ImageTiling::OPTIMAL)
@@ -643,7 +718,7 @@ impl Renderer {
                         .image(image)
                         .view_type(vk::ImageViewType::TYPE_2D)
                         .format(format)
-                        .subresource_range(range()),
+                        .subresource_range(vk::ImageSubresourceRange { level_count: levels, ..range() }),
                     None,
                 )
                 .map_err(vk_err("view"))?;
@@ -1334,6 +1409,7 @@ impl Renderer {
             let d = &this.ctx.device;
             d.cmd_reset_query_pool(cmd, this.qpool, 0, 2);
             d.cmd_write_timestamp(cmd, vk::PipelineStageFlags::TOP_OF_PIPE, this.qpool, 0);
+            this.record_pictures(cmd);
             if !regions.is_empty() {
                 this.barrier(
                     cmd,
@@ -1389,7 +1465,7 @@ impl Renderer {
                 vk::PipelineBindPoint::GRAPHICS,
                 this.pipe_layout,
                 0,
-                &[this.set],
+                &[this.set, this.no_picture],
                 &[],
             );
             d.cmd_set_viewport(
@@ -1439,7 +1515,19 @@ impl Renderer {
                         0,
                         bytemuck::cast_slice(&pc),
                     );
-                    d.cmd_draw(cmd, 6, count as u32, 0, first as u32);
+                    // A picture needs its own image; whatever comes after it doesn't mind that.
+                    let draw = |from: usize, to: usize| {
+                        if to > from {
+                            d.cmd_draw(cmd, 6, (to - from) as u32, 0, from as u32);
+                        }
+                    };
+                    let mut from = first;
+                    for (at, set) in this.shows.iter().filter(|s| (first..first + count).contains(&s.0)) {
+                        draw(from, *at);
+                        d.cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::GRAPHICS, this.pipe_layout, 1, &[*set], &[]);
+                        from = *at;
+                    }
+                    draw(from, first + count);
                 }
             }
             d.cmd_end_rendering(cmd);
@@ -1452,6 +1540,7 @@ impl Renderer {
             d.cmd_write_timestamp(cmd, vk::PipelineStageFlags::BOTTOM_OF_PIPE, this.qpool, 1);
         })?;
         self.uploads.clear();
+        self.pictures_sent();
         target.layout = fin;
         let mut ts = [0u64; 2];
         unsafe {
@@ -1528,8 +1617,10 @@ impl Renderer {
         if self.atlas_overflow {
             self.clear_atlas()?;
         }
+        self.lists += 1;
         let mut count = self.build_instances(dl, scale, stats)?;
         if self.atlas_overflow {
+            stats.atlas_cleared = true;
             self.clear_atlas()?;
             count = self.build_instances(dl, scale, stats)?;
             if self.atlas_overflow {
@@ -1541,6 +1632,7 @@ impl Renderer {
 
     fn build_instances(&mut self, dl: &DisplayList, s: f32, stats: &mut RenderStats) -> Res<usize> {
         let mut out: Vec<Inst> = Vec::with_capacity(dl.prims.len().min(MAX_INSTANCES));
+        self.shows.clear();
         let full = Rect::new(0.0, 0.0, dl.size[0] * s, dl.size[1] * s);
         let mut stack = vec![(full, 0usize)];
         let mut clips = Vec::<[[f32; 4]; CLIP_STRIDE]>::new();
@@ -1745,6 +1837,21 @@ impl Renderer {
                         continue;
                     }
                     let px = (img.rect.w.min(img.rect.h) * s).round().max(1.0) as u32;
+                    if let Some(size) = self.hold(&img.id, stats)? {
+                        let ([x, y], [w, h], level) = pictures::fit(size, px as f32);
+                        let x = (img.rect.x * s + (img.rect.w * s - px as f32) * 0.5).round() + x;
+                        let y = (img.rect.y * s + (img.rect.h * s - px as f32) * 0.5).round() + y;
+                        let mut i = Inst::new(6.0);
+                        i.0[0..4].copy_from_slice(&[x, y, x + w, y + h]);
+                        i.set_box([x, y, w, h], [0.0; 4]);
+                        i.set_clip(clip_id);
+                        // A tint only makes it see-through.
+                        i.0[3 * 4 + 1] = level;
+                        i.set4(8, [0.0, 0.0, 0.0, img.tint.map_or(1.0, |t| t.a())]);
+                        self.shows.push((out.len(), self.pictures[&img.id].set));
+                        out.push(i);
+                        continue;
+                    }
                     let Some(slot) = self.icon_slot(&img.id, px, stats) else {
                         continue;
                     };
@@ -1815,7 +1922,13 @@ impl Drop for Renderer {
             d.destroy_sampler(self.env_sampler, None);
             d.destroy_query_pool(self.qpool, None);
             d.destroy_fence(self.fence, None);
-            for b in [&self.inst, &self.staging] {
+            for (_, p) in std::mem::take(&mut self.pictures) {
+                self.free_image(&p.img);
+            }
+            d.destroy_descriptor_pool(self.picture_pool, None);
+            d.destroy_descriptor_set_layout(self.picture_layout, None);
+            d.destroy_sampler(self.picture_sampler, None);
+            for b in [&self.inst, &self.staging, &self.picture_staging] {
                 if !b.ptr.is_null() {
                     d.unmap_memory(b.memory);
                 }

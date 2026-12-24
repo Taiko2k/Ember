@@ -137,6 +137,10 @@ const REPEAT: [f64; 2] = [0.45, 0.13];
 const FADE: f64 = 0.12;
 /// How long a context menu stays open without input.
 const MENU_IDLE: f64 = 8.0;
+/// The menu of a file in the file manager closes once the laser is this much further from it than it
+/// has been, m, for this long, s. On the way to the menu it only comes closer.
+const MENU_AWAY: f32 = 0.10;
+const MENU_AWAY_S: f64 = 0.15;
 /// How long a note beside an object stays: that something is on its way, or that it failed, s.
 const NOTE_S: f64 = 2.5;
 const PROBLEM_S: f64 = 8.0;
@@ -533,6 +537,8 @@ pub struct Files {
     /// What a dragged wire is over, now and in the frame before; and the ones on their way back.
     caught: [Option<wire::Over>; 2],
     caught_before: [Option<wire::Over>; 2],
+    /// How far each laser is from the menu, see [`Self::off_menu`].
+    menu_off: [Option<f32>; 2],
     springs: [Option<wire::Spring>; 2],
     /// Where the lasers end.
     ends: [Option<Vec3>; 2],
@@ -634,6 +640,7 @@ impl Files {
             before: Default::default(),
             caught: [None, None],
             caught_before: [None, None],
+            menu_off: [None, None],
             springs: [None, None],
             ends: [None; 2],
             keyboard_rays: [None; 2],
@@ -1178,15 +1185,15 @@ impl Files {
                     // The folder may have been read again meanwhile.
                     if let Some(f) = o.folder.as_mut().and_then(|f| f.files.get_mut(i)).filter(|f| f.picture == Picture::None && f.entry.path == path) {
                         f.picture = match found {
-                            Found::Picture { png, size } => Picture::Ready { id: self.icons.add_cover(png), size, shown: false },
+                            Found::Picture { picture, size } => Picture::Ready { id: self.icons.add_picture(picture), size, shown: false },
                             _ => Picture::Failed,
                         };
                     }
                     continue;
                 }
                 (_, Found::Nothing | Found::List(_)) => continue,
-                (what, Found::Picture { png, size }) if o.files.first() == Some(&path) => {
-                    let picture = Some((self.icons.add_cover(png), size));
+                (what, Found::Picture { picture, size }) if o.files.first() == Some(&path) => {
+                    let picture = Some((self.icons.add_picture(picture), size));
                     if what == What::Full { o.full = picture } else { o.small = picture }
                 }
                 _ => continue,
@@ -1248,6 +1255,7 @@ impl Files {
             // One may look at them for a while.
             menu.interacted = now;
         }
+        self.leave_menu(now);
         if self.menu.as_ref().is_some_and(|(id, menu)| {
             !self.objects.get(id).is_some_and(|o| o.body.real()) || menu.alone.is_none() && now - menu.interacted >= MENU_IDLE
         }) {
@@ -1266,6 +1274,31 @@ impl Files {
     fn point_at_nothing(&mut self) {
         (self.grip, self.on_node, self.on_tile, self.on_part, self.over) = ([None; 2], [None; 2], [None; 2], [None; 2], [None; 2]);
         self.caught = [None, None];
+        self.menu_off = [None, None];
+    }
+
+    /// How far the laser is from the menu of a file in the file manager, and that file, m.
+    fn off_menu(&self, at: Pose) -> Option<f32> {
+        let (id, m) = self.menu.as_ref()?;
+        let o = self.objects.get(id).filter(|o| o.menu_proxy)?;
+        let panels = o.beside(Some(m)).into_iter().flatten().map(|(side, center, _)| (center, side.half_m()));
+        panels.chain([(Vec3::ZERO, o.body.half)]).map(|(center, half)| o.body.off(at, center, half, self.eye)).reduce(f32::min)
+    }
+
+    /// The menu of a file in the file manager goes when the lasers have left it.
+    fn leave_menu(&mut self, now: f64) {
+        let Some(off) = self.menu_off.into_iter().flatten().reduce(f32::min) else { return };
+        let Some((_, m)) = &mut self.menu else { return };
+        if off == 0.0 {
+            m.interacted = now;
+        }
+        m.nearest = m.nearest.min(off);
+        // One looks at the keyboard while typing.
+        if off <= m.nearest + MENU_AWAY || m.text.is_some() {
+            m.left = None;
+        } else if now - *m.left.get_or_insert(now) >= MENU_AWAY_S {
+            self.close_menu();
+        }
     }
 
     /// What of a menu, or which three-dot button, the hand touches or its laser meets first, and
@@ -1321,6 +1354,7 @@ impl Files {
     /// Finds what `hand` can take. `limit`: how far its laser goes without the objects. Returns
     /// where the laser meets one, if it does.
     pub fn point(&mut self, hand: usize, at: Pose, limit: f32) -> Option<Pointed> {
+        self.menu_off[hand] = self.off_menu(at);
         if let Some(distance) = self.drag_bar(hand, at) {
             return Some(Pointed { distance });
         }
@@ -1716,7 +1750,7 @@ impl Files {
     fn menu_key(&mut self, hand: usize, id: u32, key: Key) {
         let now = self.now;
         if let Some((_, m)) = self.menu.as_mut().filter(|m| m.0 == id) {
-            m.interacted = now;
+            (m.interacted, m.nearest) = (now, f32::INFINITY);
             let outcome = m.key(key, now);
             self.follow_up(hand, id, outcome);
         }

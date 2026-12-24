@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use halcyon_ui::render::{ImageData, ImageSource};
+use halcyon_ui::render::{ImageData, ImageSource, Picture};
 
 /// Icons halcyon-ui draws itself (its built-in set wins for these ids).
 const BUILTIN: [&str; 27] = ["play", "pause", "previous", "next", "search", "apps", "chevron-left", "chevron-right", "volume", "volume-off", "microphone", "settings", "info", "keyboard", "check", "halcyon", "backspace", "enter", "shift", "caps", "tab", "arrow-left", "arrow-right", "arrow-up", "arrow-down", "close", "minimize"];
@@ -22,8 +22,8 @@ struct Inner {
     /// desktop id -> GIcon string from ListItems.
     gicons: HashMap<String, String>,
     found: HashMap<String, Option<PathBuf>>,
-    /// The media bars' covers (PNG) by image id, and how many there have been.
-    covers: HashMap<String, Vec<u8>>,
+    /// Covers and pictures of files by image id, and how many there have been.
+    covers: HashMap<String, Arc<Picture>>,
     covers_seen: u64,
 }
 
@@ -168,10 +168,19 @@ fn read(p: &Path) -> Option<ImageData> {
 impl Icons {
     /// Keeps a cover and returns its image id. Ids are never reused: the renderer caches by id.
     pub fn add_cover(&self, png: Vec<u8>) -> String {
+        self.keep(Picture::from_png(&png))
+    }
+
+    /// The same for what is decoded already, which costs the frame loop nothing.
+    pub fn add_picture(&self, picture: Picture) -> String {
+        self.keep(Some(picture))
+    }
+
+    fn keep(&self, picture: Option<Picture>) -> String {
         let mut g = self.0.lock().unwrap();
         g.covers_seen += 1;
         let id = format!("cover:{}", g.covers_seen);
-        g.covers.insert(id.clone(), png);
+        g.covers.extend(picture.map(|p| (id.clone(), Arc::new(p))));
         id
     }
 
@@ -249,9 +258,9 @@ impl Icons {
 
 impl ImageSource for Icons {
     fn load(&mut self, id: &str) -> Option<ImageData> {
+        // One that is gone, or could not be read.
         if id.starts_with("cover:") {
-            let g = self.0.lock().unwrap();
-            return g.covers.get(id).map(|png| ImageData::Png(png.clone()));
+            return None;
         }
         if let Some(svg) = crate::files::look::icon_svg(id) {
             return Some(ImageData::Svg(svg.into_bytes()));
@@ -271,6 +280,10 @@ impl ImageSource for Icons {
             return Some(ImageData::Png(png.to_vec()));
         }
         self.path(id).and_then(|p| read(&p))
+    }
+
+    fn picture(&mut self, id: &str) -> Option<Arc<Picture>> {
+        id.starts_with("cover:").then(|| self.0.lock().unwrap().covers.get(id).cloned()).flatten()
     }
 }
 

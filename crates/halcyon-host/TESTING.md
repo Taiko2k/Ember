@@ -254,7 +254,11 @@ the room. `halcyonctl aim button:N,0` aims at play, `button:N,40` at 40 percent 
 - [ ] While holding it, push the stick to the left: it pauses, and plays again.
 - [ ] Drag the bar with either hand, also past its ends. The object stays where it is, nothing behind it is clicked.
 - [ ] Open a second one: the first pauses. Close the dashboard: silence.
-- [ ] Rest the laser on a video in the file manager: the large preview plays without sound. Sweep over many: nothing starts.
+- [ ] Hold the laser on a video in the file manager: the large preview plays after about a third of a second. Sweep over
+      many: nothing starts. Go from one to the next, resting on each: nothing stutters, also with large pictures. With
+      `RUST_LOG=halcyon_host=debug` the log has a line for each panel that took over 3 ms to prepare.
+- [ ] Click a file in the file manager and point away from its menu: the menu goes. It stays while the laser is on it or on
+      its way to it, and while a name is typed.
 - [ ] All of it in SteamVR too, where the picture is an overlay of its own.
 
 ### The crop gizmo

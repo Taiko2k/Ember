@@ -13,6 +13,7 @@
 mod clock;
 mod cover;
 mod hover;
+mod known;
 mod soft;
 
 use std::collections::VecDeque;
@@ -26,6 +27,7 @@ use std::time::Instant;
 pub use clock::{Clock, Scrub};
 pub use cover::cover;
 pub use hover::Hover;
+use known::Known;
 use soft::Soft;
 
 use crate::sound::player::ffmpeg::{self, CONTAINERS, INPUT, Running, TURN, WAIT};
@@ -135,14 +137,15 @@ pub struct Film {
 impl Film {
     /// From its start. `largest`: of its longer side, px.
     pub fn open(path: &Path, stores: Stores, largest: u32) -> Self {
-        Self::open_soft(path, stores, largest, Soft::default())
+        Self::open_soft(path, stores, largest, Soft::default(), None)
     }
 
-    fn open_soft(path: &Path, stores: Stores, largest: u32, soft: Soft) -> Self {
+    /// `known`: what the file is, if it has been looked at before.
+    fn open_soft(path: &Path, stores: Stores, largest: u32, soft: Soft, known: Option<Known>) -> Self {
         let shared = Arc::<Shared>::default();
         let (s, path) = (shared.clone(), path.to_path_buf());
         let spawned = std::thread::Builder::new().name("film".into()).spawn(move || {
-            if let Err(e) = run(&s, path, &stores, largest, soft) {
+            if let Err(e) = run(&s, path, &stores, largest, soft, known) {
                 let mut state = s.lock();
                 (state.trouble, state.ended) = (Some(e), true);
             }
@@ -242,9 +245,12 @@ impl Drop for Film {
     }
 }
 
-fn run(shared: &Shared, path: PathBuf, stores: &Stores, largest: u32, soft: Soft) -> Result<(), Trouble> {
+fn run(shared: &Shared, path: PathBuf, stores: &Stores, largest: u32, soft: Soft, known: Option<Known>) -> Result<(), Trouble> {
     let file = source::open(&path)?;
-    let mut facts = look(&file, &|| shared.lock().closed)?;
+    let mut facts = match known.and_then(|k| k.of(&file)) {
+        Some(facts) => facts,
+        None => look(&file, &|| shared.lock().closed)?,
+    };
     facts.size = facts.size.map(|s| fit(s, largest));
     let size = facts.size;
     let bytes = size.map(|(w, h)| w as usize * h as usize * 4);
