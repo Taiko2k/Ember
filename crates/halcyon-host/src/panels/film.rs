@@ -4,6 +4,7 @@
 //! into the lasers layer, or as a layer of its own.
 
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use ash::vk;
@@ -20,6 +21,11 @@ use crate::xr::swapchain::{Chain, Factory};
 const FORMAT: vk::Format = vk::Format::R8G8B8A8_SRGB;
 
 type Key = (ModuleId, PanelId);
+
+/// Images of films that are gone stay for the next one, which is often as large: making one can cost
+/// more than a frame has. So many of them, and so long.
+const SPARE: usize = 2;
+const SPARE_TIME: Duration = Duration::from_secs(20);
 
 /// The large preview with its film, and what it stands in front of, are a family of their own, with an even number that no file object has.
 pub const FAMILY: u64 = u64::MAX - 1;
@@ -39,6 +45,8 @@ pub struct Screen {
 
 struct Canvas {
     chain: Chain,
+    /// Of [`Factory::Local`].
+    local: bool,
     screen: Screen,
     /// The frame that is in the image.
     drawn: Option<u64>,
@@ -47,6 +55,7 @@ struct Canvas {
 #[derive(Default)]
 pub struct Films {
     canvases: BTreeMap<Key, Canvas>,
+    spare: Vec<(Chain, bool, Instant)>,
     /// No image could be made for one: that is said once.
     refused: bool,
 }
@@ -56,22 +65,24 @@ impl Films {
     /// into another layer.
     pub fn sync(&mut self, f: &Factory, local: bool, vkc: &VkContext, screens: Vec<Screen>, force: bool) -> Result<()> {
         let mut old = std::mem::take(&mut self.canvases);
+        let now = Instant::now();
         for screen in screens {
+            let local = local && screen.on.0 == crate::files::MODULE;
             let extent = vk::Extent2D { width: screen.shown.size.0, height: screen.shown.size.1 };
             let mut canvas = match old.remove(&screen.on) {
-                Some(c) if c.chain.extent == extent => {
+                Some(c) if c.chain.extent == extent && c.local == local => {
                     // The same number of another film is another frame.
                     let drawn = c.drawn.filter(|_| std::sync::Arc::ptr_eq(&c.screen.shown.store, &screen.shown.store));
-                    Canvas { chain: c.chain, screen, drawn }
+                    Canvas { chain: c.chain, local, screen, drawn }
                 }
                 other => {
-                    // Nothing is in flight here.
-                    if let Some(c) = other {
-                        c.chain.destroy(&vkc.device);
-                    }
-                    let f = if local && screen.on.0 == crate::files::MODULE { &Factory::Local } else { f };
-                    match Chain::new(f, vkc, FORMAT, extent, 1, true) {
-                        Ok(chain) => Canvas { chain, screen, drawn: None },
+                    self.spare.extend(other.map(|c| (c.chain, c.local, now)));
+                    let made = match self.spare.iter().position(|s| s.0.extent == extent && s.1 == local) {
+                        Some(i) => Ok(self.spare.remove(i).0),
+                        None => Chain::new(if local { &Factory::Local } else { f }, vkc, FORMAT, extent, 1, true),
+                    };
+                    match made {
+                        Ok(chain) => Canvas { chain, local, screen, drawn: None },
                         Err(e) => {
                             if !std::mem::replace(&mut self.refused, true) {
                                 log::warn!("[film] no image for it: {e:#}");
@@ -86,8 +97,12 @@ impl Films {
             }
             self.canvases.insert(canvas.screen.on, canvas);
         }
-        for c in old.into_values() {
-            c.chain.destroy(&vkc.device);
+        self.spare.extend(old.into_values().map(|c| (c.chain, c.local, now)));
+        // The oldest are first. Nothing is in flight here.
+        let many = self.spare.len().saturating_sub(SPARE);
+        let old = self.spare.iter().take_while(|s| now - s.2 > SPARE_TIME).count().max(many);
+        for (chain, ..) in self.spare.drain(..old) {
+            chain.destroy(&vkc.device);
         }
         Ok(())
     }
@@ -147,8 +162,9 @@ impl Films {
     }
 
     pub fn destroy(&mut self, d: &ash::Device) {
-        for c in std::mem::take(&mut self.canvases).into_values() {
-            c.chain.destroy(d);
+        let used = std::mem::take(&mut self.canvases).into_values().map(|c| c.chain);
+        for chain in used.chain(self.spare.drain(..).map(|s| s.0)) {
+            chain.destroy(d);
         }
     }
 }

@@ -108,6 +108,11 @@ impl Show {
         self.wanted && self.sounds && self.trouble.is_none() && !matches!(self.phase, Phase::Failed(_))
     }
 
+    /// Only its sound goes on, as it is.
+    pub fn end_film(&mut self) {
+        self.film = None;
+    }
+
     /// Slowly to this volume, 0 to 1.
     pub fn fade_to(&mut self, level: f32) {
         self.sound.fade_to(level);

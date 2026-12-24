@@ -36,6 +36,8 @@ type PanelHit = (Key, f32, (f32, f32), Vec3, Quat);
 
 /// Head motion (m, relative to the panel) that re-renders a glass panel.
 const GLASS_REDRAW_M: f32 = 0.005;
+/// Preparing a panel for longer than this is worth a line in the log, ms.
+const SLOW_MS: f32 = 3.0;
 const PANEL_BORDER: u32 = 2;
 const PANEL_OVERSAMPLE: f32 = 1.25;
 // Give small icons and glass highlights a denser raster before compositor filtering.
@@ -470,6 +472,10 @@ impl ModulePanels {
                 }
             };
             log::trace!("[panels] module {} panel {}: {:.3} ms GPU", k.0.0, k.1.0, stats.gpu_ms);
+            if stats.build_ms > SLOW_MS {
+                // The frame waits for this.
+                log::debug!("[panels] module {} panel {}: {:.1} ms to prepare: {} icons, {} pictures, {} letters{}", k.0.0, k.1.0, stats.build_ms, stats.icons_rasterized, stats.pictures_uploaded, stats.glyphs_rasterized, if stats.atlas_cleared { ", all anew as the atlas was full" } else { "" });
+            }
             #[cfg(test)]
             self.gpu_ms.push(stats.gpu_ms);
             self.redraws += 1;

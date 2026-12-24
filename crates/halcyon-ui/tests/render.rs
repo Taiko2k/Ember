@@ -408,7 +408,8 @@ fn far_more_pictures_than_there_is_room_for() {
     };
     assert_eq!([list(&mut r, 0..12), list(&mut r, 0..12), list(&mut r, 12..24)], [12, 0, 12]);
     assert_eq!(list(&mut r, 14..24), 0, "the last ones are still there");
-    assert_eq!(list(&mut r, 0..2), 2, "the first ones had to go");
+    // Two of the first ones still had room, and any two: they were all shown at the same time.
+    assert!(list(&mut r, 0..12) >= 10, "the first ones had to go");
 }
 
 /// `cargo test --release -p halcyon-ui --all-features --test render -- --ignored --nocapture cost`

@@ -1,6 +1,7 @@
 //! A video that plays over its still picture while something rests on it, again and again, with its
-//! sound unless something else can be heard. For previews: sweeping over many files starts nothing,
-//! and the program of the last film has ended before the next one starts. What plays is the same
+//! sound unless something else can be heard. For previews: sweeping over many files starts no film,
+//! only looks at what they are, one at a time; and the program of the last film has ended before the
+//! next one starts. What plays is the same
 //! [`Show`] as in a hand.
 
 use std::path::{Path, PathBuf};
@@ -8,12 +9,14 @@ use std::sync::Weak;
 
 use halcyon_proto::DEFAULT_MEDIA_VOLUME;
 
+use super::known::Looks;
 use super::{Film, Shared, Shown, Soft, Stores};
 use crate::files::player::Show;
 use crate::sound::player::Player;
 
-/// It must be wanted for so long, s.
-const REST: f64 = 0.4;
+/// It must be wanted for so long before anyone looks at the file, and before it starts, s.
+const LOOK: f64 = 0.02;
+const REST: f64 = 0.1;
 /// Longest side of the picture, px.
 const LARGEST: u32 = 768;
 /// It floats without a frame: its corners are cut like those of the still picture (the dashboard's
@@ -26,8 +29,9 @@ pub struct Hover {
     /// What is wanted, and since when.
     file: Option<(PathBuf, f64)>,
     show: Option<Show>,
-    /// Only its sound is left, and only until then.
-    leaves: Option<(Show, f64)>,
+    /// Only their sound is left, and only until then.
+    leaves: Vec<(Show, f64)>,
+    looks: Looks,
     /// The threads of those before end their programs, and then themselves.
     last: Weak<Shared>,
     /// It can't be played: the still picture stays.
@@ -42,7 +46,7 @@ impl Default for Hover {
         let sound = crate::sound::player::timed;
         #[cfg(not(test))]
         let sound = Player::new;
-        Self { file: None, show: None, leaves: None, last: Weak::new(), failed: false, sound, volume: f32::from(DEFAULT_MEDIA_VOLUME) / 100.0 }
+        Self { file: None, show: None, leaves: Vec::new(), looks: Looks::default(), last: Weak::new(), failed: false, sound, volume: f32::from(DEFAULT_MEDIA_VOLUME) / 100.0 }
     }
 }
 
@@ -54,18 +58,28 @@ impl Hover {
 
     /// For each frame, with the file that is wanted now. `quiet`: something else can be heard.
     pub fn step(&mut self, file: Option<&Path>, now: f64, quiet: bool, stores: &Stores) {
-        self.leaves.take_if(|l| now >= l.1);
+        self.leaves.retain(|l| now < l.1);
         if self.file.as_ref().map(|f| f.0.as_path()) != file {
             if let Some(mut s) = self.show.take() {
                 s.fade_to(0.0);
-                self.leaves = Some((s, now + FADE));
+                s.end_film();
+                self.leaves.push((s, now + FADE));
             }
+            self.looks.stop();
+            self.looks.forget_failed();
             (self.file, self.failed) = (file.map(|f| (f.into(), now)), false);
         }
         let Some((path, since)) = &self.file else { return };
         let Some(show) = &mut self.show else {
-            if !self.failed && now - since >= REST && self.leaves.is_none() && self.last.strong_count() == 0 {
-                let film = Film::open_soft(path, stores.clone(), LARGEST, SOFT);
+            if self.failed || now - since < LOOK {
+                return;
+            }
+            // What can't be found out now the film finds out itself, and says why not.
+            if let Some(known) = self.looks.at(path)
+                && now - since >= REST
+                && self.last.strong_count() == 0
+            {
+                let film = Film::open_soft(path, stores.clone(), LARGEST, SOFT, known);
                 self.last = std::sync::Arc::downgrade(&film.shared);
                 let mut sound = (self.sound)();
                 sound.fade_to(0.0);
@@ -82,7 +96,9 @@ impl Hover {
 
     /// At once, with its sound. What is wanted has to rest again.
     pub fn stop(&mut self) {
-        (self.show, self.leaves, self.file, self.failed) = (None, None, None, false);
+        (self.show, self.file, self.failed) = (None, None, false);
+        self.leaves.clear();
+        self.looks.stop();
     }
 
     pub fn failed(&self) -> bool {
@@ -146,11 +162,11 @@ mod tests {
     const FILM: &str = "-f lavfi -i testsrc2=s=960x540:r=25:d=1.2 -c:v mpeg4";
 
     #[test]
-    fn it_starts_after_a_rest_and_goes_round() {
+    fn it_starts_after_a_short_rest_and_goes_round() {
         let d = Folder::new("rest");
         let Some(p) = d.make("a.mp4", FILM) else { return };
         let mut r = rig();
-        (0..38).for_each(|_| r.frame(Some(&p)));
+        (0..9).for_each(|_| r.frame(Some(&p)));
         assert!(r.s.show.is_none(), "not yet");
         r.until(&p, "plays", |s| s.part() > 0.7);
         assert_eq!((r.s.shown().unwrap().size, r.s.length().map(|l| (l * 10.0).round())), ((768, 432), Some(12.0)));
@@ -167,7 +183,7 @@ mod tests {
         let mut r = rig();
         for i in 0..60 {
             let f = if i % 2 == 0 { &p } else { &q };
-            (0..20).for_each(|_| r.frame(Some(f)));
+            (0..9).for_each(|_| r.frame(Some(f)));
             assert!(r.s.show.is_none());
         }
         r.until(&p, "plays", |s| s.shown().is_some());
@@ -187,6 +203,76 @@ mod tests {
             r.frame(None);
         }
         assert!(!alive(first) && !alive(second) && r.s.last.strong_count() == 0);
+    }
+
+    #[test]
+    fn a_file_is_looked_at_once_unless_it_changes() {
+        let d = Folder::new("known");
+        let (Some(p), Some(q)) = (d.make("a.mp4", FILM), d.make("b.mp4", "-f lavfi -i testsrc2=s=320x180:r=25:d=1.2 -c:v mpeg4")) else { return };
+        let mut looks = Looks::default();
+        let mut found = |path: &Path| {
+            for _ in 0..4000 {
+                if let Some(k) = looks.at(path) {
+                    return k;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            panic!("it never ends");
+        };
+        let known = found(&p).unwrap();
+        assert!(found(&d.0.join("none.mp4")).is_none());
+        let open = |p: &Path| std::fs::File::open(p).unwrap();
+        assert_eq!(known.clone().of(&open(&p)).unwrap().size, Some((960, 540)));
+        std::fs::copy(&q, &p).unwrap();
+        assert!(known.clone().of(&open(&p)).is_none());
+        // The old facts don't spoil the film.
+        let f = Film::open_soft(&p, in_memory(), LARGEST, SOFT, Some(known));
+        for _ in 0..4000 {
+            if f.gathered() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(f.facts().unwrap().size, Some((320, 180)));
+    }
+
+    /// `cargo test --release -p halcyon-host -- --ignored --nocapture time_to_the_first_frame`
+    #[test]
+    #[ignore = "measures"]
+    fn time_to_the_first_frame() {
+        let d = Folder::new("hover-time");
+        let kinds = [
+            ("1080p H.264 with sound", "-f lavfi -i testsrc2=s=1920x1080:r=30:d=4 -f lavfi -i sine=d=4 -c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac"),
+            ("4K60 HEVC", "-f lavfi -i testsrc2=s=3840x2160:r=60:d=2 -c:v libx265 -preset ultrafast -pix_fmt yuv420p"),
+        ];
+        for (what, args) in kinds {
+            let Some(p) = d.make("a.mp4", args) else { continue };
+            let files: Vec<PathBuf> = (0..8).map(|i| d.0.join(format!("{i}.mp4"))).collect();
+            for f in &files {
+                std::fs::copy(&p, f).unwrap();
+            }
+            let start = std::time::Instant::now();
+            let mut s = Hover::default();
+            // From one to the next, each until it has played for a moment; and all of them again.
+            for round in ["first", "again"] {
+                let mut times = [Vec::new(), Vec::new()];
+                for f in &files {
+                    let since = start.elapsed().as_secs_f64();
+                    let mut seen = [None; 2];
+                    while seen[1].is_none_or(|t: f64| start.elapsed().as_secs_f64() - since < t + 0.2) {
+                        let now = start.elapsed().as_secs_f64();
+                        assert!(now - since < 5.0);
+                        s.step(Some(f), now, false, &in_memory());
+                        let is = [s.shown().is_some(), s.part() > 0.0];
+                        seen.iter_mut().zip(is).filter(|(t, is)| t.is_none() && *is).for_each(|(t, _)| *t = Some(now - since));
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    times.iter_mut().zip(seen).for_each(|(t, s)| t.push(s.unwrap()));
+                }
+                let median = |t: &mut Vec<f64>| { t.sort_by(f64::total_cmp); t[t.len() / 2] * 1e3 };
+                println!("{what}, {round}: first frame after {:.0} ms, moves after {:.0} ms", median(&mut times[0]), median(&mut times[1]));
+            }
+        }
     }
 
     const LOUD: &str = "-f lavfi -i testsrc2=s=320x180:r=25:d=1.2 -f lavfi -i sine=d=1.2 -c:v mpeg4";
@@ -212,12 +298,12 @@ mod tests {
         r.frame(Some(&p));
         assert_eq!(loud(&r.s), Some(0.35));
         r.frame(None);
-        assert!(r.s.shown().is_none() && r.s.leaves.is_some(), "the sound fades");
+        assert!(r.s.shown().is_none() && !r.s.leaves.is_empty(), "the sound fades");
         (0..30).for_each(|_| r.frame(None));
-        assert!(r.s.leaves.is_none());
+        assert!(r.s.leaves.is_empty());
         r.until(&p, "the next preview uses the new level", |s| loud(s) == Some(0.35));
         r.s.stop();
-        assert!(r.s.show.is_none() && r.s.leaves.is_none(), "at once");
+        assert!(r.s.show.is_none() && r.s.leaves.is_empty(), "at once");
     }
 
     #[test]
