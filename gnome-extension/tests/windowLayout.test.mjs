@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {CELL, captureDimension, desktopRestoreRect, desktopSize, dropInRow, freeCell, fromCell, monitorSize} from '../underworld@underworld.local/windowLayout.js';
+import {CELL, captureDimension, desktopRestoreRect, desktopSize, dropInRow, freeCell, fromCell, monitorSize} from '../halcyon@halcyon.local/windowLayout.js';
 
 test('the resized stream keeps whole logical dimensions at 250%', () => {
     assert.equal(captureDimension(6432, 8192), 6480);

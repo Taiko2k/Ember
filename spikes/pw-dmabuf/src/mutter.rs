@@ -59,7 +59,7 @@ impl VirtualMonitor {
             Err(e) => {
                 log::error!("Mutter ScreenCast refused direct access: {e:#}");
                 Self::create_via_extension(conn, width, height, scale)
-                    .context("fallback org.underworld.Bridge1.OpenDashboard also failed")
+                    .context("fallback org.halcyon.Bridge1.OpenDashboard also failed")
             }
         }
     }
@@ -112,7 +112,7 @@ impl VirtualMonitor {
     }
 
     fn create_via_extension(conn: Connection, w: i32, h: i32, scale: f64) -> Result<Self> {
-        let bridge = Proxy::new(&conn, "org.underworld.Bridge", "/org/underworld/Bridge", "org.underworld.Bridge1")?;
+        let bridge = Proxy::new(&conn, "org.halcyon.Bridge", "/org/halcyon/Bridge", "org.halcyon.Bridge1")?;
         let node_id: u32 = bridge.call("OpenDashboard", &(w, h, scale))?;
         log::info!("OpenDashboard -> node_id {node_id}");
         Ok(Self { conn, node_id, source: Source::Extension, parameters: HashMap::new() })
@@ -135,9 +135,9 @@ impl VirtualMonitor {
             Source::Extension => {
                 let bridge = Proxy::new(
                     &self.conn,
-                    "org.underworld.Bridge",
-                    "/org/underworld/Bridge",
-                    "org.underworld.Bridge1",
+                    "org.halcyon.Bridge",
+                    "/org/halcyon/Bridge",
+                    "org.halcyon.Bridge1",
                 )?;
                 bridge.call_method("CloseDashboard", &())?;
             }

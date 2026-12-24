@@ -1,0 +1,92 @@
+{
+  "action_sets": [
+    {
+      "name": "/actions/halcyon",
+      "usage": "leftright"
+    }
+  ],
+  "actions": [
+    {
+      "name": "/actions/halcyon/in/aim",
+      "type": "pose",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/halcyon/in/trigger",
+      "type": "vector1",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/halcyon/in/select",
+      "type": "boolean",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/halcyon/in/back",
+      "type": "boolean",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/halcyon/in/abutton",
+      "type": "boolean",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/halcyon/in/grip",
+      "type": "vector1",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/halcyon/in/stick",
+      "type": "vector2",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/halcyon/in/toggle",
+      "type": "boolean",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/halcyon/out/haptic",
+      "type": "vibration",
+      "requirement": "optional"
+    }
+  ],
+  "default_bindings": [
+    {
+      "controller_type": "knuckles",
+      "binding_url": "bindings_knuckles.json"
+    },
+    {
+      "controller_type": "oculus_touch",
+      "binding_url": "bindings_oculus_touch.json"
+    },
+    {
+      "controller_type": "vive_controller",
+      "binding_url": "bindings_vive_controller.json"
+    },
+    {
+      "controller_type": "holographic_controller",
+      "binding_url": "bindings_holographic_controller.json"
+    },
+    {
+      "controller_type": "generic",
+      "binding_url": "bindings_generic.json"
+    }
+  ],
+  "localization": [
+    {
+      "language_tag": "en_US",
+      "/actions/halcyon": "Halcyon",
+      "/actions/halcyon/in/aim": "Aim",
+      "/actions/halcyon/in/trigger": "Trigger",
+      "/actions/halcyon/in/select": "Select",
+      "/actions/halcyon/in/back": "Back / voice",
+      "/actions/halcyon/in/abutton": "A or X",
+      "/actions/halcyon/in/grip": "Grip",
+      "/actions/halcyon/in/stick": "Scroll",
+      "/actions/halcyon/in/toggle": "Toggle Halcyon / hold to capture",
+      "/actions/halcyon/out/haptic": "Haptics"
+    }
+  ]
+}

@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Build underworld-host, underworldctl, the KDE bridge and both WASM modules into target/host (run from anywhere).
+# Build halcyon-host, halcyonctl, the KDE bridge and both WASM modules into target/host (run from anywhere).
 # Speech backend: ROCm/HIP when ROCm is installed, else Vulkan. Override with
-# UNDERWORLD_VOICE_BACKEND=hip|vulkan|cpu. SteamVR (OpenVR) support is built in; --no-openvr leaves it
+# HALCYON_VOICE_BACKEND=hip|vulkan|cpu. SteamVR (OpenVR) support is built in; --no-openvr leaves it
 # out (Monado only). Extra arguments go to the host `cargo build`.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-backend="${UNDERWORLD_VOICE_BACKEND:-}"
+backend="${HALCYON_VOICE_BACKEND:-}"
 if [ -z "$backend" ]; then
   if [ -x /opt/rocm/bin/hipcc ] || command -v hipconfig >/dev/null 2>&1; then
     backend=hip
@@ -30,7 +30,7 @@ case "$backend" in
     if [ ${#missing[@]} -gt 0 ]; then
       echo "build-host: the Vulkan speech backend needs:" >&2
       printf '  - %s\n' "${missing[@]}" >&2
-      echo "Install them, or build CPU-only (slow dictation) with UNDERWORLD_VOICE_BACKEND=cpu." >&2
+      echo "Install them, or build CPU-only (slow dictation) with HALCYON_VOICE_BACKEND=cpu." >&2
       exit 1
     fi
     features=(voice-vulkan)
@@ -39,7 +39,7 @@ case "$backend" in
     features=()
     ;;
   *)
-    echo "build-host: UNDERWORLD_VOICE_BACKEND must be hip, vulkan or cpu (got '$backend')" >&2
+    echo "build-host: HALCYON_VOICE_BACKEND must be hip, vulkan or cpu (got '$backend')" >&2
     exit 1
     ;;
 esac
@@ -61,10 +61,10 @@ fi
 
 echo "build-host: speech backend = $backend, OpenVR $([ "$openvr" = 1 ] && echo on || echo off)"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target/host}"
-cargo build --release -p underworld-host "${flags[@]}" "${extra[@]}"
-cargo build --release -p underworld-kde --bin underworld-kde-bridge
+cargo build --release -p halcyon-host "${flags[@]}" "${extra[@]}"
+cargo build --release -p halcyon-kde --bin halcyon-kde-bridge
 for m in dashboard agent; do
   cargo build --release --target wasm32-unknown-unknown \
-    --manifest-path "crates/underworld-host/modules/$m/Cargo.toml"
+    --manifest-path "crates/halcyon-host/modules/$m/Cargo.toml"
 done
-echo "build-host: done ($CARGO_TARGET_DIR/release/underworld-host, backend $backend)"
+echo "build-host: done ($CARGO_TARGET_DIR/release/halcyon-host, backend $backend)"

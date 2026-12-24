@@ -1,6 +1,6 @@
-//! Underworld host spike: simulated 75 Hz frame loop + wasm module on its own thread + hot reload.
+//! Halcyon host spike: simulated 75 Hz frame loop + wasm module on its own thread + hot reload.
 //!
-//! usage: underworld-host <module.wasm> [--stop-file PATH] [--duration SECS]
+//! usage: halcyon-host <module.wasm> [--stop-file PATH] [--duration SECS]
 
 #[path = "../../module/src/proto.rs"]
 mod proto;
@@ -39,7 +39,7 @@ fn summarize(name: &str, v: &mut Vec<u64>) {
 
 fn main() -> wasmtime::Result<()> {
     let mut args = std::env::args().skip(1);
-    let wasm = std::path::PathBuf::from(args.next().expect("usage: underworld-host <module.wasm>"));
+    let wasm = std::path::PathBuf::from(args.next().expect("usage: halcyon-host <module.wasm>"));
     let (mut stop_file, mut duration) = (None, None);
     while let Some(a) = args.next() {
         match a.as_str() {

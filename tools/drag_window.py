@@ -70,6 +70,6 @@ def activate(app):
     window.present()
 
 
-app = Gtk.Application(application_id=f"org.underworld.spike.{title}", flags=Gio.ApplicationFlags.NON_UNIQUE)
+app = Gtk.Application(application_id=f"org.halcyon.spike.{title}", flags=Gio.ApplicationFlags.NON_UNIQUE)
 app.connect("activate", activate)
 app.run([])

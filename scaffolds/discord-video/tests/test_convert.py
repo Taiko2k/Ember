@@ -40,7 +40,7 @@ def children(pid):
 
 
 class Scaffold:
-    """The program, as Underworld runs it."""
+    """The program, as Halcyon runs it."""
 
     def __init__(self, temp, code=None):
         command = [sys.executable, "-B", MAIN] if code is None else [sys.executable, "-B", "-c", code, MAIN]

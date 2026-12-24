@@ -1,0 +1,39 @@
+# The dashboard module: the launcher dock (smoked island) and the placement of the dashboard's
+# desktop windows (halcyon-layout). Built for wasm32-unknown-unknown:
+#   CARGO_TARGET_DIR=<repo>/target/host \
+#     cargo build --release --target wasm32-unknown-unknown \
+#     --manifest-path crates/halcyon-host/modules/dashboard/Cargo.toml
+# Output: target/host/wasm32-unknown-unknown/release/halcyon_mod_dashboard.wasm
+# Native `cargo test` (same manifest, no --target) runs the logic tests.
+#
+# Its own workspace (not a member of the root one): it is built for wasm.
+[workspace]
+
+[package]
+name = "halcyon-mod-dashboard"
+edition = "2024"
+version = "0.0.1"
+license = "GPL-3.0-or-later"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+halcyon-proto = { path = "../../../halcyon-proto", features = ["guest"] }
+halcyon-ui = { path = "../../../halcyon-ui" }
+halcyon-layout = { path = "../../../halcyon-layout" }
+glam = "0.30"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+# The module itself rebuilds on every save; its dependencies (taffy, cosmic-text) stay fast.
+opt-level = 1
+incremental = true
+codegen-units = 16
+debug = false
+panic = "abort"
+
+[profile.release.package."*"]
+opt-level = 3

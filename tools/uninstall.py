@@ -2,12 +2,12 @@
 """Undo tools/install-extension.sh, tools/install-kde.sh and tools/install-envision-host-plugin.sh.
 
   tools/uninstall.py             remove the GNOME extension, the KDE bridge, the Envision plugin and the SteamVR files
-  tools/uninstall.py --purge     also delete Underworld's settings, speech models and logs (asks first)
+  tools/uninstall.py --purge     also delete Halcyon's settings, speech models and logs (asks first)
   tools/uninstall.py --dry-run   only show what would be removed
 
-Only removes files Underworld is known to create; anything else in its folders is left and listed.
+Only removes files Halcyon is known to create; anything else in its folders is left and listed.
 Never touches the checkout, screenshots, or Monado's, SteamVR's and Envision's own files, apart
-from taking Underworld out of Envision's plugin list.
+from taking Halcyon out of Envision's plugin list.
 """
 import argparse
 import ast
@@ -18,16 +18,16 @@ import subprocess
 import sys
 from pathlib import Path
 
-UUID = "underworld@underworld.local"
+UUID = "halcyon@halcyon.local"
 # The current plugin, then the names earlier versions used.
-PLUGINS = ["underworld.desktop", "underworld-host.desktop", "underworld-rewrite.desktop"]
-RUN_SCRIPTS = ("/tools/underworld-host-run.sh", "/tools/underworld-rewrite-run.sh")
+PLUGINS = ["halcyon.desktop", "halcyon-host.desktop", "halcyon-rewrite.desktop"]
+RUN_SCRIPTS = ("/tools/halcyon-host-run.sh", "/tools/halcyon-rewrite-run.sh")
 SETTINGS = [
-    "settings.toml", "orb.json", "playspace.json", "patchbay-profiles.json", "underworld-host-token",
+    "settings.toml", "orb.json", "playspace.json", "patchbay-profiles.json", "halcyon-host-token",
     "bridge-token", "approved-callers.json", "dashboard/ui-scale.json", "dashboard/window-scale.json",
 ]
 STEAMVR = [
-    "underworld.vrmanifest", "actions.json", "bindings_knuckles.json", "bindings_oculus_touch.json",
+    "halcyon.vrmanifest", "actions.json", "bindings_knuckles.json", "bindings_oculus_touch.json",
     "bindings_vive_controller.json", "bindings_holographic_controller.json", "bindings_generic.json",
 ]
 AUDIO_RECOVERY = ("audio-session.json", "patchbay-recovery.json")
@@ -96,11 +96,11 @@ def extension():
     if link.is_symlink():
         remove(link)
     elif link.exists():
-        print(f"left {link}: it is a copy, not the link Underworld installs; delete it yourself")
+        print(f"left {link}: it is a copy, not the link Halcyon installs; delete it yourself")
 
 
 def kde():
-    files = [DATA / "applications/org.underworld.kde-bridge.desktop", DATA / "dbus-1/services/org.underworld.Bridge.service"]
+    files = [DATA / "applications/org.halcyon.kde-bridge.desktop", DATA / "dbus-1/services/org.halcyon.Bridge.service"]
     found = any(there(f) for f in files)
     for f in files:
         remove(f)
@@ -114,7 +114,7 @@ def envision():
     for name in PLUGINS:
         p = apps / name
         if p.is_file() and not any(s in p.read_text(errors="replace") for s in RUN_SCRIPTS):
-            print(f"left {p}: it does not start Underworld from a checkout")
+            print(f"left {p}: it does not start Halcyon from a checkout")
             continue
         ours.append(p)
 
@@ -130,15 +130,15 @@ def envision():
         plugins = keep = []
     if keep != plugins:
         if running("envision"):
-            print("note: Envision is running, so Underworld stays in its plugin list. "
+            print("note: Envision is running, so Halcyon stays in its plugin list. "
                   "Quit Envision and run this again.", file=sys.stderr)
         else:
-            print(f"{'would take' if dry else 'took'} Underworld out of the plugin list in {cfg}")
+            print(f"{'would take' if dry else 'took'} Halcyon out of the plugin list in {cfg}")
             if not dry:
                 conf["xr_plugins"] = keep
                 # Write through a link, and never leave a half-written file.
                 real = cfg.resolve()
-                tmp = real.with_name(f".{real.name}.underworld-{os.getpid()}")
+                tmp = real.with_name(f".{real.name}.halcyon-{os.getpid()}")
                 tmp.write_text(json.dumps(conf, indent=2, ensure_ascii=False))
                 shutil.copymode(real, tmp)
                 tmp.replace(real)
@@ -146,25 +146,24 @@ def envision():
     for p in ours:
         remove(p)
     if len(ours) == len(PLUGINS):
-        remove(DATA / "icons/hicolor/scalable/apps/underworld-envision.png")
-        remove(DATA / "icons/hicolor/scalable/apps/underworld-vr.svg")
+        remove(DATA / "icons/hicolor/scalable/apps/halcyon-vr.svg")
     if not dry and shutil.which("update-desktop-database") and apps.is_dir():
         subprocess.run(["update-desktop-database", str(apps)], stderr=subprocess.DEVNULL)
 
 
 def steamvr():
-    d = DATA / "underworld/openvr"
+    d = DATA / "halcyon/openvr"
     for name in STEAMVR:
         remove(d / name)
     remove_empty(d)
 
 
 def purge_list():
-    files = [CONFIG / "underworld" / n for n in SETTINGS]
-    files += [DATA / "underworld/models", DATA / "underworld/audio-session.json"]
-    files += [STATE / "underworld/patchbay-recovery.json", STATE / "underworld/patchbay-desktop.json"]
-    files += [CACHE / "underworld/env-preview"]
-    files += [RUNTIME / n for n in ("underworld-host.log", "underworld-rewrite.log", "underworld-capture")]
+    files = [CONFIG / "halcyon" / n for n in SETTINGS]
+    files += [DATA / "halcyon/models", DATA / "halcyon/audio-session.json"]
+    files += [STATE / "halcyon/patchbay-recovery.json", STATE / "halcyon/patchbay-desktop.json"]
+    files += [CACHE / "halcyon/env-preview"]
+    files += [RUNTIME / n for n in ("halcyon-host.log", "halcyon-rewrite.log", "halcyon-capture")]
     return [f for f in files if there(f)]
 
 
@@ -175,24 +174,24 @@ def purge(yes):
         for f in files:
             print(f"  {f}")
         if any(f.name in AUDIO_RECOVERY for f in files):
-            print("The audio files hold the sound setup from before Underworld changed it. If your sound devices\n"
-                  "look wrong, answer no, then start and quit Underworld once to put them back.")
+            print("The audio files hold the sound setup from before Halcyon changed it. If your sound devices\n"
+                  "look wrong, answer no, then start and quit Halcyon once to put them back.")
         try:
             answer = input("Delete them? [y/N] ")
         except EOFError:
             answer = ""
         if answer.strip().lower() not in ("y", "yes"):
-            print("kept Underworld's settings, models and logs")
+            print("kept Halcyon's settings, models and logs")
             return
     for f in files:
         remove(f)
-    remove_empty(CONFIG / "underworld/dashboard")
+    remove_empty(CONFIG / "halcyon/dashboard")
     for root in (CONFIG, DATA, STATE, CACHE):
-        remove_empty(root / "underworld")
+        remove_empty(root / "halcyon")
 
 
 def leftovers():
-    rest = [p for root in (CONFIG, DATA, STATE, CACHE) if (root / "underworld").is_dir() for p in sorted((root / "underworld").iterdir())]
+    rest = [p for root in (CONFIG, DATA, STATE, CACHE) if (root / "halcyon").is_dir() for p in sorted((root / "halcyon").iterdir())]
     if rest:
         print("\nStill there:")
         for p in rest:
@@ -207,8 +206,8 @@ def main():
     ap.add_argument("--yes", action="store_true", help="do not ask before --purge deletes")
     args = ap.parse_args()
     dry = args.dry_run
-    if running("underworld-host") and not dry:
-        sys.exit("Underworld is running. Quit it first, then run this again.")
+    if running("halcyon-host") and not dry:
+        sys.exit("Halcyon is running. Quit it first, then run this again.")
     had_extension = there(DATA / "gnome-shell/extensions" / UUID)
     extension()
     kde()

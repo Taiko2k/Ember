@@ -1,6 +1,6 @@
 # Spike: window-capture — one stream per window instead of crops of one monitor
 
-**Verdict: works, and is worth moving to.** (Since built into Underworld; `tools/window-test.py` checks it there.) Mutter's `RecordWindow` gives a zero-copy stream of each
+**Verdict: works, and is worth moving to.** (Since built into Halcyon; `tools/window-test.py` checks it there.) Mutter's `RecordWindow` gives a zero-copy stream of each
 window at full VR sharpness. Windows can all sit in the same place on a monitor that never changes
 size. Two things need care: the number of buffers per stream, and menus of X11 apps.
 
@@ -49,11 +49,11 @@ What a consumer has to know:
 | Per window | 4 | 3 | 60 | 5.8% | 673 MB |
 
 - Mutter allocates the *maximum* number of buffers offered (up to 8), not the default. Cap it at 3.
-  About 143 MB per window then. `underworld-host` offers up to 16 today, so its one stream can be capped too.
+  About 143 MB per window then. `halcyon-host` offers up to 16 today, so its one stream can be capped too.
 - "GPU use" is the driver's busy time for the GNOME process. GPU clocks vary, so read it as an order
   of magnitude. The buffer totals include the monitor's own stream.
 
-## What it would change in Underworld
+## What it would change in Halcyon
 
 Goes away: resizing the monitor, packing and cropping, the 16384 px limit in practice, windows
 blocked because another covers them, icons while the overview is open.

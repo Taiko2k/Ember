@@ -1,5 +1,5 @@
 [package]
-name = "underworld-module"
+name = "halcyon-module"
 edition.workspace = true
 version.workspace = true
 

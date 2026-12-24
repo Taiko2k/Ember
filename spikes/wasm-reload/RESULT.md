@@ -16,12 +16,12 @@ Layout: `host/` (native, simulated 75 Hz loop), `module/` (cdylib, `wasm32-unkno
   componentization step, no WASI imports dragged into a module that must have no system access
   (PLAN: the module holds no handles).
 - `wasm32-wasip2` links WASI preview2 adapters and needs the host to provide WASI; we want
-  *zero* imports except our own. `unknown-unknown` gives exactly that (one import: `underworld.log`).
+  *zero* imports except our own. `unknown-unknown` gives exactly that (one import: `halcyon.log`).
 - The cost: we own serialization and the version check. Both are ~100 lines. WIT would make
   sense if third parties wrote modules; they won't.
 - Panics: wasm32 has no unwinding on stable, so a panic is `unreachable` = a wasmtime trap. That
   maps directly onto "module crashed, host keeps going". A panic hook logs the message through
-  `underworld.log` before the trap.
+  `halcyon.log` before the trap.
 
 **ABI** (`module/src/lib.rs` header): `abi_version`, `init`, `input_buf(len)->ptr`,
 `update(len)->u64`, `save_state()->u64`, `restore_state(len)->i32`. Buffers are module-owned and
@@ -102,7 +102,7 @@ dominate and grow; wasmtime compile scales with wasm size (~1 ms/KB here).
 
 ## Recommendations for phase 1
 
-- Keep core wasm, `wasm32-unknown-unknown`, postcard. Move `proto.rs` into a small `underworld-proto`
+- Keep core wasm, `wasm32-unknown-unknown`, postcard. Move `proto.rs` into a small `halcyon-proto`
   crate used by host and module (kept to serde types only, so it compiles for both).
 - Interface: keep "one `update(Input) -> Option<Output>`" plus save/restore. Add a `Command` list to
   `Output` (D-Bus calls, settings writes) and a log import. Make `Output` events-in/retained-out
@@ -117,7 +117,7 @@ dominate and grow; wasmtime compile scales with wasm size (~1 ms/KB here).
   (taffy, cosmic-text) in their own crates with `[profile.release.package."*"] opt-level = 3` and the
   module crate at `opt-level = 1` (opt1 gave a 66 KB module at about the same compile cost as opt3 here;
   opt0 is faster to build (136 ms) but 4x larger wasm and 3x slower to compile in wasmtime, so net no
-  gain). Use `UNDERWORLD_WASM_OPT=none` (Cranelift opt-level none) in dev for ~25% faster wasmtime compile
+  gain). Use `HALCYON_WASM_OPT=none` (Cranelift opt-level none) in dev for ~25% faster wasmtime compile
   if the module is big. Re-measure once taffy/cosmic-text are in: this is the main open risk to the
   "few seconds" goal. A `cargo watch`-style build driver in the host is not needed; the script's
   edit-then-build shape is what a dev `just watch` target would do.

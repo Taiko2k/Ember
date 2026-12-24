@@ -1,0 +1,6 @@
+[package]
+name = "halcyon-openvr-sys"
+version.workspace = true
+edition.workspace = true
+license = "BSD-3-Clause"
+description = "Valve OpenVR C function tables for Halcyon (Linux x86-64)"

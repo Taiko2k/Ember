@@ -1,6 +1,6 @@
-"""Underworld's photo printer: prompts become pictures, made by ComfyUI.
+"""Halcyon's photo printer: prompts become pictures, made by ComfyUI.
 
-Speaks Underworld's scaffold protocol: one JSON object per line on stdin and stdout.
+Speaks Halcyon's scaffold protocol: one JSON object per line on stdin and stdout.
 README.md describes how it should behave.
 """
 
@@ -50,18 +50,18 @@ class Printer:
         self.model = None        # None: the default one
         self.prompt = None       # ("text", text), ("file", path) or None
         self.origin = None
-        self.tag = None          # with which Underworld made it, if from a picture
+        self.tag = None          # with which Halcyon made it, if from a picture
         self.kinds = {}          # families the user chose, by model
         self.used = 0            # higher is more recent
-        self.needs = False       # what Underworld was told it needs; None: nothing, False: not told yet
-        self.starting = False    # whether Underworld shows that ComfyUI is starting
-        self.shown = None        # the server whose models Underworld was told
+        self.needs = False       # what Halcyon was told it needs; None: nothing, False: not told yet
+        self.starting = False    # whether Halcyon shows that ComfyUI is starting
+        self.shown = None        # the server whose models Halcyon was told
         self.connecting = 0      # counts connected model files; the last one counts
         self.busy = False        # a model file is being looked at
 
 
 class Task:
-    """A job of Underworld's, from its first line to its last."""
+    """A job of Halcyon's, from its first line to its last."""
 
     def __init__(self, job_id, object_id):
         self.id = job_id
@@ -90,7 +90,7 @@ class App(Finder):
         self.allowed = set()     # add-on node types the user agreed to run
         self.stopping = False
 
-    # Messages to Underworld
+    # Messages to Halcyon
 
     def send(self, kind, object_id=None, **fields):
         message = {"type": kind, **fields}
@@ -104,7 +104,7 @@ class App(Finder):
                 self.out.write(data)
                 self.out.flush()
             except OSError:
-                pass   # Underworld is gone; stdin will say so too
+                pass   # Halcyon is gone; stdin will say so too
 
     def progress(self, task, fraction, text):
         with self.lock:
@@ -156,7 +156,7 @@ class App(Finder):
             with self.lock:
                 self.questions.pop(ask, None)
 
-    # Messages from Underworld
+    # Messages from Halcyon
 
     def handle(self, message):
         kind = message.get("type")
@@ -266,7 +266,7 @@ class App(Finder):
                 if origin.text:
                     printer.prompt = ("text", origin.text)
                 if not origin.told:
-                    # Only the first time. After a restart Underworld knows better what
+                    # Only the first time. After a restart Halcyon knows better what
                     # was set, and says so next.
                     if origin.text:
                         self.send("set", object_id, input="prompt", text=origin.text)
@@ -317,7 +317,7 @@ class App(Finder):
             self.search(path)
 
     def show_input(self, printer, name):
-        """Tells Underworld what an input really holds, after something didn't fit."""
+        """Tells Halcyon what an input really holds, after something didn't fit."""
         if name == "model":
             self.show_options(printer.id)
         elif name == "prompt":

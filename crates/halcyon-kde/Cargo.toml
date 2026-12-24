@@ -1,0 +1,28 @@
+[package]
+name = "halcyon-kde"
+description = "Halcyon's desktop side on KDE Plasma: org.halcyon.Bridge1 on top of KWin (a script and two of its Wayland protocols)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "halcyon-kde-bridge"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+log = { workspace = true }
+env_logger = { workspace = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+libc = "0.2"
+zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
+halcyon-layout = { path = "../halcyon-layout" }
+sha2 = "0.10"
+wayland-client = "0.31"
+wayland-backend = "0.3"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+wayland-scanner = "0.31"
+bitflags = "2"
+# Only for the screencast protocol; the others in protocols/ are newer than the crate's copies.
+wayland-protocols-plasma = { version = "0.3", features = ["client"] }

@@ -1,6 +1,6 @@
-# ![Underworld](data/branding/underworld-readme.png)
+# ![Halcyon XR](data/branding/halcyon-xr-banner.png)
 
-Underworld is a VR dashboard overlay. (Think [WayVR](https://github.com/wayvr-org/wayvr) but its different.)
+Halcyon is a VR dashboard overlay. (Think [WayVR](https://github.com/wayvr-org/wayvr) but its different.)
 
 It works on Linux (GNOME or KDE Plasma) with Monado (OpenXR) or SteamVR (OpenVR).
 
@@ -8,7 +8,7 @@ Windows can be placed from your desktop into the VR environment and back again. 
 
 Note: This is a vibe code project. It has undergone little testing and may blow up your computer. If you do decide to run this, tell me how it went :)
 
-![The Underworld dashboard with the Files app open above the dock, over the Afterglow sky](data/branding/underworld-xr-files.webp)
+![The Halcyon dashboard with the Files app open above the dock, over the Afterglow sky](data/branding/halcyon-xr-files.webp)
 
 ## Features
 
@@ -38,7 +38,7 @@ It picks the voice backend for you (ROCm if installed, else Vulkan) and tells yo
 
 ## Install and run
 
-1. Connect Underworld to your desktop.
+1. Connect Halcyon to your desktop.
    On GNOME, install the extension, then log out and back in:
    ```sh
    tools/install-extension.sh
@@ -47,12 +47,12 @@ It picks the voice backend for you (ROCm if installed, else Vulkan) and tells yo
    ```sh
    tools/install-kde.sh
    ```
-2. Start Monado, then run Underworld from a terminal:
+2. Start Monado, then run Halcyon from a terminal:
    ```sh
-   tools/underworld-host-run.sh
+   tools/halcyon-host-run.sh
    ```
-   The first time, approve Underworld on your desktop: in the dialog on GNOME, in the notification on KDE.
-3. Optional: add Underworld to Envision with `tools/install-envision-host-plugin.sh`, then enable "Underworld" in Envision's plugin list.
+   The first time, approve Halcyon on your desktop: in the dialog on GNOME, in the notification on KDE.
+3. Optional: add Halcyon to Envision with `tools/install-envision-host-plugin.sh`, then enable "Halcyon" in Envision's plugin list.
 
 Speech models are offered for download in the headset the first time you use dictation.
 
@@ -81,11 +81,11 @@ Point at a window with either controller's laser.
 | Thumbstick up / down on gripped object | Pull or push away |
 
 
-On SteamVR, click the right thumbstick to show or hide the dashboard (Index controllers; [others use a menu button](crates/underworld-host/README.md#steamvr-openvr-overlay)). Moving the playspace isn't available there.
+On SteamVR, click the right thumbstick to show or hide the dashboard (Index controllers; [others use a menu button](crates/halcyon-host/README.md#steamvr-openvr-overlay)). Moving the playspace isn't available there.
 
 ## Uninstall
 
-Quit Underworld and Envision, then run:
+Quit Halcyon and Envision, then run:
 
 ```sh
 tools/uninstall.py
@@ -95,10 +95,10 @@ On GNOME, log out and back in to finish. This removes:
 
 - **GNOME:** the extension.
 - **KDE Plasma:** the bridge's two files (its permission to use KWin, and how D-Bus starts it).
-- **Envision:** the Underworld plugin and its entry in the plugin list.
-- **SteamVR:** the files Underworld wrote for it. Underworld only registers with SteamVR while it runs, so there is no entry to remove. If you changed Underworld's bindings in SteamVR, SteamVR keeps those itself.
+- **Envision:** the Halcyon plugin and its entry in the plugin list.
+- **SteamVR:** the files Halcyon wrote for it. Halcyon only registers with SteamVR while it runs, so there is no entry to remove. If you changed Halcyon's bindings in SteamVR, SteamVR keeps those itself.
 - **Monado:** nothing to remove. If the playspace is still shifted, restart Monado.
 
-To also delete Underworld's settings, speech models and logs, add `--purge`. Use `--dry-run` to see what would be removed first. Screenshots in `Pictures/Underworld` are kept.
+To also delete Halcyon's settings, speech models and logs, add `--purge`. Use `--dry-run` to see what would be removed first. Screenshots in `Pictures/Halcyon` are kept.
 
 Afterwards you can delete this folder. Run the script first: the extension is a link into it. Don't use **Remove** in GNOME's Extensions app, because it deletes the extension's source files from this folder.

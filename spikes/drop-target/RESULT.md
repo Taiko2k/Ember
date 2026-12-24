@@ -1,15 +1,15 @@
 # Spike: drop-target — which folder does a place in a window stand for?
 
-**Verdict: works with GNOME Files, and is built as `crates/underworld-dnd/src/locate.rs`.** An empty folder
+**Verdict: works with GNOME Files, and is built as `crates/halcyon-dnd/src/locate.rs`.** An empty folder
 is dropped there as a move; where it ends up is the answer, and it is removed at once. Not wired into
-`underworld-host` yet.
+`halcyon-host` yet.
 
 Tested with GNOME Files 51.2 in a private headless GNOME, and with a test window in a private headless
 KWin. **Not tested:** Dolphin and every other file manager (none was installed), the headset, real
 external disks and network drives. "Another disk" below is a second tmpfs.
 
 ```
-cargo test -p underworld-dnd
+cargo test -p halcyon-dnd
 tools/locate-test.py            # needs GNOME Files; about 25 s
 ```
 

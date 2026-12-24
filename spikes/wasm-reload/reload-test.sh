@@ -5,15 +5,15 @@
 # Edits module/src/lib.rs in place and restores it on exit.
 #
 # env: ITERS=50  PAUSE=0.7 (s between reloads)  plus anything cargo/wasmtime reads, e.g.
-#      CARGO_PROFILE_RELEASE_OPT_LEVEL=1 UNDERWORLD_WASM_OPT=none
+#      CARGO_PROFILE_RELEASE_OPT_LEVEL=1 HALCYON_WASM_OPT=none
 set -u
 cd "$(dirname "$0")"
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$(cd "$(dirname "$0")/../.." && pwd)/target/wasm}
 ITERS=${ITERS:-50}
 PAUSE=${PAUSE:-0.7}
 SRC=module/src/lib.rs
-WASM=$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/underworld_module.wasm
-HOST=$CARGO_TARGET_DIR/release/underworld-host
+WASM=$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/halcyon_module.wasm
+HOST=$CARGO_TARGET_DIR/release/halcyon-host
 OUT=$CARGO_TARGET_DIR/reload-test
 LOG=$OUT/host.log
 mkdir -p "$OUT"; rm -f "$OUT"/*
@@ -21,7 +21,7 @@ cp $SRC "$OUT/lib.rs.orig"
 trap 'cp "$OUT/lib.rs.orig" $SRC; touch "$OUT/stop"; kill $HOST_PID 2>/dev/null' EXIT
 
 now_ns() { date +%s%N; }
-build_module() { cargo build --release -q -p underworld-module --target wasm32-unknown-unknown "$@" 2>"$OUT/build.err"; }
+build_module() { cargo build --release -q -p halcyon-module --target wasm32-unknown-unknown "$@" 2>"$OUT/build.err"; }
 set_accent() { sed -i "s/^const ACCENT: u32 = .*;/const ACCENT: u32 = $1;/" $SRC; }
 # wait until host.log has a line matching $1 (after line $2); prints its epoch ns, or nothing on timeout
 wait_log() {
@@ -36,7 +36,7 @@ wait_log() {
 loglines() { wc -l <"$LOG"; }
 
 echo "== build host + baseline module"
-cargo build --release -q -p underworld-host || exit 1
+cargo build --release -q -p halcyon-host || exit 1
 set_accent 0x3584e4ff
 build_module || { cat "$OUT/build.err"; exit 1; }
 

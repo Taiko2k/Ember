@@ -1,6 +1,6 @@
 """Converts videos so that Discord takes them and plays them in the chat. See README.md for how it should behave.
 
-Speaks Underworld's scaffold protocol: one JSON object per line on stdin and stdout. The main thread only reads
+Speaks Halcyon's scaffold protocol: one JSON object per line on stdin and stdout. The main thread only reads
 messages; a second one converts, one video after the other. Uses ffmpeg and ffprobe.
 """
 

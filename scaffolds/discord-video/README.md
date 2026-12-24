@@ -35,7 +35,7 @@ The result comes out as an object of its own, with its progress shown while it i
 
 ## What it needs
 
-`ffmpeg` and `ffprobe` with libx264, and Python 3. It doesn't use the network, and only writes to the temporary folder that Underworld gives it.
+`ffmpeg` and `ffprobe` with libx264, and Python 3. It doesn't use the network, and only writes to the temporary folder that Halcyon gives it.
 
 ## Where the numbers come from
 

@@ -1,0 +1,664 @@
+# Halcyon Float (concept2). Default theme; every other theme overrides tokens by name.
+# Flat slate surfaces with soft shadows, controls that float without a backing panel, amber
+# accent, blue running dots and clear glass app bubbles. Colours are final values for linear-light blending.
+name = "Halcyon Float"
+font_family = "Adwaita Sans"
+scale = 2.0          # supersampling of every panel (FEATURES 3)
+text_gamma = 1.0     # perceptual glyph coverage compensation
+
+[colors]
+primary = "#F0A35E"
+accent = "#E9EEF5"
+on_primary = "#1A1208"
+secondary = "#CFD6E0"
+icon = "#E9EEF5"
+tab_icon = "#9AA4B2"
+tertiary = "#FFB36B"
+success = "#9BE7C4"
+danger = "#F2766B"
+bg = "#1B1F28"
+surface = "bg"
+raised = "#232833"
+text = "#E9EEF5"
+text_variant = "#B7C0CC"
+text_dim = "#8C96A3"
+bg_contrast = "#11141A"
+outline = "#2E3542"
+muted = "#8C96A3"
+separator = "#2B313D"
+dot_off = "#5B6472"
+row_text = "#CFD6E0"
+page_bg = "#00000000"
+sidebar_tint = "#11141A66"
+hover_fill = "accent@0.08"
+hover_fill_strong = "accent@0.125"
+selected_fill = "primary@0.10"      # faint amber, with `selected_border` around it
+selected_border = "primary@0.55"
+press_fill = "accent@0.2"
+switch_track_off = "#3A4250"
+switch_track_on = "accent"
+switch_knob_off = "text"
+switch_knob_on = "#1B1F28"
+switch_hover = "accent@0.13"
+switch_press = "accent@0.25"
+slider_track = "#3A4250"
+slider_fill = "accent"
+slider_knob = "#F4F6F9"
+tile_bg = "#2A3140B3"
+button_bg = "#232833"
+button_text = "text"
+glow = "#7CC4FF"
+transparent = "#00000000"
+scrollbar = "#CFD6E044"
+launcher_halcyon = "#1B1F28D9"
+window_mode_pane = "secondary"
+window_mode_selected = "accent@0.195"
+window_scale_tick = "secondary"
+list_bg = "#15192266"
+key_top = "#2E3542B8"
+key_bottom = "#232833B8"
+key_border = "#E9EEF524"
+shadow.slider = "transparent"
+# New in Halcyon Float
+warning = "tertiary"
+running = "#7CC4FF"
+dock_hover = "#FFFFFF17"
+dock_press = "#FFFFFF33"
+rail_icon = "#CFD6E0"
+rail_icon_active = "primary"
+battery_low = "primary"
+sheet.panel = "#1B1F28F5"
+sheet.popup = "#232833F7"
+sheet.window_bar = "#CFD6E0B3"
+shadow.sheet.panel = "#0000008C"
+shadow.sheet.popup = "#00000080"
+shadow.float = "#00000030"
+shadow.status = "#00000066"
+# The one floating material (glass.card)
+card = "#141820"
+card_border = "#E9EEF52D"
+card_rule = "#E9EEF52D"     # lines between the rows of a card, outlines inside it
+
+[dims]
+dashboard.curve_radius_m = 3.0
+space.xs = 4
+space.sm = 8
+space.md = 14
+space.lg = 20
+space.xl = 36
+# One radius scale: controls, popups, cards (and windows), large trays.
+radius.sm = 8
+radius.md = 12
+radius.lg = 16
+radius.xl = 22
+radius.pill = 999
+icon.sm = 26
+icon.md = 38
+icon.lg = 50
+switch.w = 54
+switch.h = 30
+switch.knob = 22
+switch.track_radius = 15
+switch.knob_radius = 11
+slider.h = 28
+slider.track = 6
+slider.knob = 20
+slider.track_radius = 3
+slider.knob_radius = 11
+slider.active_scale = 1.1
+shadow.slider.dx = 0
+shadow.slider.dy = 2
+shadow.slider.blur = 5
+shadow.slider.spread = 0
+shadow.sheet.panel.dx = 0
+shadow.sheet.panel.dy = 24
+shadow.sheet.panel.blur = 32
+shadow.sheet.panel.spread = -8
+shadow.sheet.popup.dx = 0
+shadow.sheet.popup.dy = 12
+shadow.sheet.popup.blur = 20
+shadow.sheet.popup.spread = -4
+# Soft dark halo under floating icons and text (no backing panel).
+shadow.float.dx = 0
+shadow.float.dy = 2
+shadow.float.blur = 9
+shadow.float.spread = -2
+# Wider, darker halo behind the status row: it sits on open sky.
+shadow.status.dx = 0
+shadow.status.dy = 1
+shadow.status.blur = 16
+shadow.status.spread = -4
+row.h = 52
+dot.size = 10
+dot.radius = 5
+scrollbar.w = 6
+scrollbar.min_h = 24
+scrollbar.inset = 2
+scrollbar.radius = 3
+border.hair = 1
+motion.hover_ms = 90
+motion.press_ms = 50
+# launcher (FEATURES 3.x)
+launcher.gutter = 40
+launcher.island_h = 100
+launcher.pad_x = 14
+launcher.gap_item = 7
+launcher.gap_group = 6
+launcher.item = 76
+launcher.item_radius = 38
+launcher.icon = 50
+launcher.icon_top = 11
+launcher.pill_h = 4
+launcher.pill_radius = 2
+launcher.pill_w = 6
+launcher.pill_w_shown = 16
+launcher.pill_gap = 4
+launcher.sep_w = 1
+launcher.sep_h = 40
+launcher.sep_margin = 5
+launcher.halcyon_button = 72
+launcher.halcyon_disc = 60
+launcher.halcyon_radius = 30
+launcher.halcyon_icon = 46
+launcher.clock_pad_l = 14
+launcher.clock_pad_r = 10
+window_mode.w = 35.7143
+window_mode.gap = 15
+window_mode.pad = 1.7857
+window_mode.button_h = 32.1429
+window_mode.glow = 32.1429
+window_mode.pane_h = 12.5
+window_mode.panes_w = 24
+window_mode.pane_gap = 1.5
+window_mode.pane_stroke = 1.2
+window_mode.pane_radius = 1.4
+sheet.panel.radius = 16
+sheet.popup.radius = 12
+# Dashboard system rail and app dock, 1 mm per px
+rail.cell = 76
+rail.icon = 42
+rail.gap = 10
+rail.gutter = 260
+rail.halo = 44
+rail.separator_w = 30
+app_dock.disc = 50
+app_dock.icon = 28
+app_dock.gap = 7
+app_dock.dot = 5
+# Status row
+status.gap = 44
+status.pad = 12
+status.icon = 32
+status.battery_w = 35
+status.battery_h = 20
+gizmo_drawer.w = 116
+gizmo_drawer.h = 78
+gizmo_drawer.icon = 36
+gizmo_drawer.pad = 8
+gizmo_drawer.gap = 4
+gizmo_drawer.gutter = 12
+gizmo_drawer.label_gap = 6
+# Gap from the system rail's buttons to the drawer panel
+gizmo_drawer.clearance = 61
+# Speech model download card above the notification area
+notice_progress.width = 420
+notice_progress.gap = 16
+# Floating media controls above the status row
+media.w = 640
+media.h = 104
+media.margin = 20
+media.gap = 12
+media.pad = 12
+media.art = 80
+media.art_radius = 10
+media.art_icon = 48
+media.button = 52
+media.play = 60
+media.glyph = 26
+# Window controls under the main window
+controls.h = 44
+controls.grab_w = 204
+controls.grab_h = 9
+controls.grab_hit_w = 260
+controls.gap = 40
+keyboard.key = 58     # key pitch (FEATURES 7.3), 1 mm per px
+keyboard.scale = 1.0  # keyboard_scale (FEATURES 7.2)
+window_scale.h = 35
+window_scale.gap = 5
+window_scale.pad = 9
+window_scale.track_w = 190
+window_scale.unity_position = 0.6
+window_scale.value_w = 57
+window_scale.tick_w = 2
+window_scale.tick_h = 25
+agent_chat.offset_x_m = 0.33
+agent_chat.offset_y_m = -0.02
+agent_chat.yaw_deg = -42
+agent_stop.size = 64
+agent_stop.icon = 20
+agent_stop.offset_x_m = -0.045
+agent_stop.offset_y_m = 0.105
+agent_stop.yaw_deg = -28
+# Settings and System monitor are laid out this wide and scaled to the window's width.
+page.width = 1100
+page.pad = 31
+page.gap = 22
+page.card_gap = 12
+# The sample page drawn by the ui-preview tool.
+settings.page_w = 864
+settings.tabs_w = 235
+settings.pad = 36
+settings.col_w = 380
+settings.list_h = 318
+settings.tab_h = 64
+settings.tab_pad = 16
+settings.row_pad = 12
+settings.columns_gap = 24
+settings.logo = 40
+settings.selection_top = 19
+settings.selection_w = 3
+settings.selection_h = 26
+settings.selection_radius = 1.5
+settings.width = 1100
+settings.height = 720
+
+[fills.shown_glow]
+kind = "radial"
+center = [0.5, 0.74]
+radius = [0.5, 0.5]
+stops = [[0.0, "glow"], [1.0, "glow@0"]]
+
+[fills.panel_flat]
+kind = "solid"
+color = "bg"
+
+[fills.window_mode_selected]
+kind = "radial"
+center = [0.5, 0.5]
+radius = [0.5, 0.5]
+stops = [[0.0, "window_mode_selected"], [1.0, "window_mode_selected@0"]]
+
+[text.window_scale]
+size = 18
+weight = 600
+color = "text"
+tabular = true
+
+[text.body]
+size = 18
+weight = 400
+color = "text"
+[text.label]
+size = 18
+weight = 500
+color = "row_text"
+[text.label_selected]
+size = 18
+weight = 600
+color = "text"
+[text.clock]
+size = 28
+weight = 600
+color = "text"
+tabular = true
+[text.app_initial]
+size = 30
+weight = 600
+color = "text"
+[text.dock_initial]
+size = 20
+weight = 600
+color = "text"
+[text.title]
+size = 36
+weight = 600
+color = "text"
+[text.subtitle]
+size = 19
+weight = 400
+color = "text_variant"
+[text.heading]
+size = 23
+weight = 600
+color = "text"
+[text.readout]
+size = 19
+weight = 400
+color = "#D6D6D9"
+tabular = true
+[text.row_title]
+size = 24
+weight = 500
+color = "text"
+[text.help]
+size = 18
+weight = 400
+color = "text_variant"
+[text.button]
+size = 22
+weight = 500
+color = "text"
+[text.tab]
+size = 22
+weight = 500
+color = "secondary"
+[text.tab_selected]
+size = 22
+weight = 600
+color = "text"
+[text.title_small]
+size = 30
+weight = 600
+color = "text"
+[text.tooltip]
+size = 16
+weight = 500
+color = "text"
+
+[text.status_clock]
+size = 58
+weight = 300
+color = "text"
+tabular = true
+[text.status_date]
+size = 24
+weight = 400
+color = "text_variant"
+[text.status_side]
+size = 18
+weight = 500
+color = "text_dim"
+[text.status_battery]
+size = 23
+weight = 400
+color = "secondary"
+tabular = true
+[text.status_battery_low]
+size = 22
+weight = 600
+color = "battery_low"
+tabular = true
+
+[text.media_title]
+size = 24
+weight = 500
+color = "text"
+[text.media_artist]
+size = 18
+weight = 400
+color = "text_variant"
+[text.media_time]
+size = 16
+weight = 400
+color = "text_dim"
+tabular = true
+
+[glass.default]
+radius = 25
+tint = "#11141A"
+opacity_base = 0.91
+opacity_smoke = 0.0
+env_gain = [0.020, 0.020, 0.024]
+env_smoke_falloff = 0.7
+top_light = "#7CC4FF14"
+top_light_rx = 0.7
+top_light_ry = 0.6
+top_light_fade = 0.61
+pool = "#7CC4FF03"
+pool_center_x = 0.36
+pool_center_y = 0.95
+pool_rx = 0.40
+pool_ry = 0.55
+highlight = "#FFFFFF0F"
+highlight_px = 1
+bevel_px = 3.5
+fresnel_f0 = 0.04
+reflect_gain = 0.08
+saturation = 1.10
+glow = "transparent"      # light from the bottom edge; transparent = ordinary smoked glass
+glow_edge = "transparent"
+glow_near = 0.0
+glow_near_px = 18
+glow_far = 0.0
+glow_far_px = 60
+body_lift = 0.0
+shadow_color = "#00000047"
+shadow_dx = 0
+shadow_dy = 22
+shadow_blur = 24
+shadow_spread = -6
+
+[glass.panel]            # settings page: smoke 1.0
+radius = 26
+tint = "#11141A"
+opacity_base = 0.97
+top_light = "#7CC4FF08"
+pool = "#FFB86B00"
+shadow_color = "transparent"
+
+[glass.clear]            # light, clear glass: keyboard and select popups (FEATURES 7, 12)
+radius = 18
+tint = "#E9EEF5"
+opacity_base = 0.10
+env_gain = [0.35, 0.36, 0.40]
+env_smoke_falloff = 0.0
+top_light = "#FFFFFF24"
+top_light_rx = 0.8
+top_light_ry = 0.5
+top_light_fade = 0.7
+pool = "#FFFFFF00"
+highlight = "#FFFFFF59"
+highlight_px = 1.5
+bevel_px = 4
+reflect_gain = 0.22
+saturation = 1.0
+shadow_color = "#00000040"
+shadow_dy = 14
+shadow_blur = 22
+shadow_spread = -6
+
+
+[glass.dock_disc]
+radius = 25
+tint = "#242424"
+opacity_base = 0.12
+opacity_smoke = 0.06
+env_gain = [0.035, 0.035, 0.035]
+env_smoke_falloff = 0.0
+top_light = "#FFFFFF17"
+top_light_rx = 0.64
+top_light_ry = 0.46
+top_light_fade = 0.85
+pool = "#FFFFFF13"
+pool_center_x = 0.62
+pool_center_y = 0.93
+pool_rx = 0.42
+pool_ry = 0.24
+highlight = "#FFFFFFAB"
+highlight_px = 1.6
+bevel_px = 25
+fresnel_f0 = 0.04
+reflect_gain = 0.46
+saturation = 0.0
+shadow_color = "#00000018"
+shadow_dy = 2
+shadow_blur = 4
+shadow_spread = -1
+
+[glass.card]               # every floating card, menu, tooltip, notice and tray
+radius = 16
+tint = "card"
+opacity_base = 0.66
+opacity_smoke = 0.22
+env_gain = [0.08, 0.09, 0.11]
+env_smoke_falloff = 0.0
+top_light = "#BDD4EF12"
+top_light_rx = 0.9
+top_light_ry = 0.75
+top_light_fade = 0.7
+pool = "transparent"
+highlight = "#E9EEF52C"
+highlight_px = 1.0
+bevel_px = 2.0
+reflect_gain = 0.14
+saturation = 0.88
+shadow_color = "#00000048"
+shadow_dy = 8
+shadow_blur = 14
+shadow_spread = -1
+
+# The same material in the patch bay's own drawing scale, where 10 px comes out as 16 mm (a compact card takes a tighter corner).
+[glass.patch_node]
+radius = 8
+tint = "card"
+opacity_base = 0.66
+opacity_smoke = 0.0
+env_gain = [0.08, 0.09, 0.11]
+env_smoke_falloff = 0.0
+top_light = "#BDD4EF12"
+top_light_rx = 0.9
+top_light_ry = 0.75
+top_light_fade = 0.7
+pool = "transparent"
+highlight = "#E9EEF52C"
+highlight_px = 1.0
+bevel_px = 2.0
+reflect_gain = 0.14
+saturation = 0.88
+shadow_color = "#00000048"
+shadow_dy = 8
+shadow_blur = 14
+shadow_spread = -1
+
+[text.card_title]
+size = 20
+weight = 600
+color = "text"
+[text.card_row]
+size = 18
+weight = 500
+color = "text"
+[text.card_help]
+size = 15
+weight = 400
+color = "text_variant"
+[text.stat]
+size = 34
+weight = 500
+color = "text"
+tabular = true
+[text.app_name]
+size = 16
+weight = 500
+color = "row_text"
+[text.app_tile_initial]
+size = 34
+weight = 600
+color = "text"
+
+[text.patch_label]
+size = 13
+weight = 400
+color = "#B7C0CC"
+
+[text.patch_name]
+size = 13
+weight = 500
+color = "#E9EEF5"
+
+[text.patch_detail]
+size = 11
+weight = 400
+color = "#9AA4B2"
+tabular = true
+
+[text.patch_title]
+size = 11
+weight = 500
+color = "#E9EEF5"
+
+# ---- Glass per sky -----------------------------------------------------------------------
+# `[sky.<name>]` holds the same tables as this file and is applied over it while that sky is
+# chosen (see `theme::for_sky`).
+
+# Halcyon glass: warm smoked glass, lit as if standing over coals.
+[sky.afterglow.colors]
+card = "#181515"
+card_border = "transparent"
+card_rule = "#E9EEF51F"
+key_top = "#FFE2C409"
+key_bottom = "#FFB87A03"
+key_border = "#FFC58A1C"
+
+[sky.afterglow.glass.card]
+opacity_base = 0.9
+opacity_smoke = 0.04
+env_gain = [0.22, 0.22, 0.22]
+glow = "#FFAA5D"
+glow_edge = "#FFAA5D"
+glow_near = 0.07
+glow_far = 0.01
+body_lift = 0.0
+highlight = "#EFF6FF29"
+bevel_px = 14.0
+shadow_color = "#00000070"
+shadow_dy = 10
+shadow_blur = 20
+shadow_spread = -2
+
+[sky.afterglow.glass.patch_node]
+opacity_base = 0.9
+opacity_smoke = 0.04
+env_gain = [0.22, 0.22, 0.22]
+glow = "#FFAA5D"
+glow_edge = "#FFAA5D"
+glow_near = 0.07
+glow_far = 0.01
+body_lift = 0.0
+highlight = "#EFF6FF29"
+bevel_px = 14.0
+shadow_color = "#00000070"
+shadow_dy = 10
+shadow_blur = 20
+shadow_spread = -2
+
+# Violet glass: the same glass with a violet light.
+[sky.aurora.colors]
+card = "#1A1326"
+card_border = "transparent"
+card_rule = "#E9EEF51F"
+key_top = "#DCC8FF0A"
+key_bottom = "#A880FF04"
+key_border = "#BC9CFF20"
+
+[sky.aurora.glass.card]
+opacity_base = 0.91
+opacity_smoke = 0.04
+env_gain = [0.16, 0.16, 0.16]
+glow = "#AE73FF"
+glow_edge = "#BF8EFF"
+glow_near = 0.085
+glow_far = 0.014
+body_lift = 0.9
+highlight = "#EFF6FF2E"
+bevel_px = 14.0
+shadow_color = "#00000070"
+shadow_dy = 10
+shadow_blur = 20
+shadow_spread = -2
+
+[sky.aurora.glass.patch_node]
+opacity_base = 0.91
+opacity_smoke = 0.04
+env_gain = [0.16, 0.16, 0.16]
+glow = "#AE73FF"
+glow_edge = "#BF8EFF"
+glow_near = 0.085
+glow_far = 0.014
+body_lift = 0.9
+highlight = "#EFF6FF2E"
+bevel_px = 14.0
+shadow_color = "#00000070"
+shadow_dy = 10
+shadow_blur = 20
+shadow_spread = -2

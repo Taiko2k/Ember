@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["spikes/xr-overlay", "spikes/pw-dmabuf", "spikes/window-capture", "crates/underworld-env", "crates/underworld-proto", "crates/underworld-host", "crates/underworld-ui", "crates/underworld-layout", "crates/underworld-voice", "crates/underworld-orb", "crates/underworld-openvr-sys", "crates/underworld-kde", "crates/underworld-dnd", "crates/underworld-scaffold", "crates/underworld-models"]
+members = ["spikes/xr-overlay", "spikes/pw-dmabuf", "spikes/window-capture", "crates/halcyon-env", "crates/halcyon-proto", "crates/halcyon-host", "crates/halcyon-ui", "crates/halcyon-layout", "crates/halcyon-voice", "crates/halcyon-orb", "crates/halcyon-openvr-sys", "crates/halcyon-kde", "crates/halcyon-dnd", "crates/halcyon-scaffold", "crates/halcyon-models"]
 exclude = ["spikes/wasm-reload"]
 
 [workspace.package]

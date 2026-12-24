@@ -32,7 +32,7 @@ Converting a JPEG XL that was made from a JPEG back to JPEG gives the original f
 - `cjxl` and `djxl` (libjxl) for JPEG XL only. Without them, choosing or opening JPEG XL says what is missing, and the rest works. ImageMagick's own support for JPEG XL isn't used: it can't keep a JPEG exactly.
 - For HEIC and AVIF, an ImageMagick that was built with them.
 
-It doesn't use the network, and only writes to the temporary folder that Underworld gives it.
+It doesn't use the network, and only writes to the temporary folder that Halcyon gives it.
 
 **Files from strangers.** ImageMagick understands many formats, some of which are really programs, and reads instructions in file names. So the format is recognised here first and only the ones above are passed on, always by name. The converters see a link called `source`, never the real name. Memory, disk space and time are limited.
 

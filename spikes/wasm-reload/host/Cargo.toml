@@ -1,5 +1,5 @@
 [package]
-name = "underworld-host"
+name = "halcyon-host"
 edition.workspace = true
 version.workspace = true
 

@@ -1,0 +1,41 @@
+[package]
+name = "halcyon-ui"
+description = "Halcyon UI toolkit: retained widget tree (taffy + cosmic-text) -> display list; optional Vulkan renderer"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[features]
+default = ["embed-font"]
+# Native Vulkan renderer for display lists (host side). Not for wasm.
+render = ["dep:ash", "dep:shaderc", "dep:resvg", "dep:swash", "dep:png", "dep:bytemuck"]
+# Embed the bundled OFL-licensed Adwaita Sans. Custom font sets can be supplied separately.
+embed-font = []
+
+[[bin]]
+name = "ui-preview"
+path = "src/bin/ui-preview.rs"
+required-features = ["render", "embed-font"]
+
+[[example]]
+name = "wasm-panel"
+path = "examples/wasm-panel.rs"
+crate-type = ["cdylib"]
+required-features = ["embed-font"]
+
+[dependencies]
+halcyon-proto = { path = "../halcyon-proto" }
+toml = "1"
+taffy = { version = "0.12", default-features = false, features = ["std", "taffy_tree", "flexbox", "grid", "block_layout", "content_size"] }
+cosmic-text = { version = "0.19", default-features = false, features = ["std"] }
+log = { workspace = true }
+
+ash = { workspace = true, optional = true }
+shaderc = { version = "0.8", optional = true }
+resvg = { version = "0.47", default-features = false, optional = true }
+swash = { version = "0.2", optional = true }
+png = { version = "0.18", optional = true }
+bytemuck = { version = "1", features = ["derive"], optional = true }
+
+[dev-dependencies]
+halcyon-proto = { path = "../halcyon-proto", features = ["guest"] }

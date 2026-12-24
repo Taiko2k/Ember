@@ -1,4 +1,4 @@
-//! Underworld module (spike). Owns the app state and turns input into retained output.
+//! Halcyon module (spike). Owns the app state and turns input into retained output.
 //!
 //! ABI (core wasm, all buffers live in the module's linear memory):
 //!   abi_version() -> u32
@@ -8,7 +8,7 @@
 //!   save_state() -> u64                    (ptr << 32 | len) of a StateEnvelope
 //!   restore_state(len) -> i32              RESTORE_* code
 //! Reply buffers stay valid until the next call into the module; the host copies them out.
-//! Import: underworld.log(level, ptr, len) for log lines and panic messages.
+//! Import: halcyon.log(level, ptr, len) for log lines and panic messages.
 
 mod proto;
 
@@ -155,7 +155,7 @@ impl App {
 
 // ---- ABI plumbing ------------------------------------------------------------------------
 
-#[link(wasm_import_module = "underworld")]
+#[link(wasm_import_module = "halcyon")]
 unsafe extern "C" {
     #[link_name = "log"]
     fn host_log(level: u32, ptr: *const u8, len: u32);

@@ -23,7 +23,7 @@ SCALE = 2.5
 
 def outside(mode):
     """Starts this script again on a private bus and cleans up after it."""
-    tmp = tempfile.mkdtemp(prefix="underworld-spike-")
+    tmp = tempfile.mkdtemp(prefix="halcyon-spike-")
     real = os.environ["XDG_RUNTIME_DIR"]
     env = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY")}
     for name in ("CONFIG_HOME", "DATA_HOME", "CACHE_HOME", "STATE_HOME", "RUNTIME_DIR"):
@@ -99,7 +99,7 @@ def stop_all():
 
 def start_shell():
     subprocess.run(["gsettings", "set", "org.gnome.shell", "welcome-dialog-last-shown-version", "99"])
-    p = spawn(["gnome-shell", "--headless", "--unsafe-mode", "--wayland-display", "underworld-spike",
+    p = spawn(["gnome-shell", "--headless", "--unsafe-mode", "--wayland-display", "halcyon-spike",
                "--virtual-monitor", "%dx%d" % DESK], stdout=open(TMP + "/shell.log", "w"), stderr=subprocess.STDOUT)
     for _ in range(100):
         spin(0.1)
@@ -237,7 +237,7 @@ COLOURS = ["c00000", "00c000", "0000c0", "c000c0", "00c0c0", "804000"]
 
 
 def window(name, colour, x11=False):
-    env = {**os.environ, "WAYLAND_DISPLAY": "underworld-spike", "GDK_BACKEND": "wayland"}
+    env = {**os.environ, "WAYLAND_DISPLAY": "halcyon-spike", "GDK_BACKEND": "wayland"}
     if x11:
         env.update(GDK_BACKEND="x11", DISPLAY=shell("imports.gi.GLib.getenv('DISPLAY')"),
                    XAUTHORITY=shell("imports.gi.GLib.getenv('XAUTHORITY')") or "")
