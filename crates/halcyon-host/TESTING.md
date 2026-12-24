@@ -215,9 +215,15 @@ found, with GNOME Files. In the headset:
 - [ ] Point at a distant one and grip: it follows the laser at its distance. Each thumbstick flick moves it 75 cm; pulled all the way back it is in your hand.
 - [ ] Hold a gizmo or a text and flick up towards the dashboard or a floating folder: the notch that would end near it, or behind it, stops just in front. The next flick down brings it back to where it was.
 - [ ] Hold a file and aim at the file manager, a floating folder or a window: a gray laser ends there, and there is none when you aim at nothing. It is easy to see on dark and light windows.
+- [ ] Let go while only the gray laser is on a folder in the file manager: nothing moves, and nothing lit up before. The same after a flick up and down again. Bring your hand with the file right up to the page: the folder lights up, and letting go moves the file.
+- [ ] Dictate into a text object, held and resting, also close to your face: the pop-up at your right hand is always in front of it.
 - [ ] Flick up: the file goes there and follows the laser, still held with the grip. Let go over a folder in the file manager, over a floating folder, and over a folder in Files or Dolphin: it is dropped there. An app that doesn't take it gives it back.
 - [ ] Flick down: it is in your hand again. Do it a few times without letting go; also move the laser off the surface instead. Let go: it stays, or flies on after a swing.
 - [ ] Drag a file with the trigger from the file manager, from an open folder and from a window of Files or Dolphin, and flick down each time: it comes into your hand, nothing is dropped in the window, and the mouse button isn't stuck there afterwards (select some text). Let go of the trigger: it stays.
+- [ ] Take a sort gun from the drawer. Drag a folder with the trigger out of the file manager, and out of an open folder. Aim at the gun's input and let go: the folder stays by your hand and is connected. The same with your hand brought to the gun, without aiming.
+- [ ] Drag the wire of the gun's input onto a folder in the file manager: that lights up and is connected, with no object. Onto a file or the empty page: the folder that is shown is. Onto a folder object: that one, or a folder in it if it is open.
+- [ ] The same with the input of the cropper onto a picture and of the video converter onto a video. On anything else the wire turns grey, and letting go says what it takes.
+- [ ] Hold a file and aim at a gizmo that takes it: a gray laser. Flick up and let go: it is connected.
 - [ ] While you hold or drag a file over the file manager and the dashboard, nothing ticks, lights up or opens a preview. Only the frame and the folder that takes it show.
 - [ ] Bring a file towards a floating folder: the frames show from about 10 cm. Is that the right distance, also with several folders close together? A file picked up right beside a folder doesn't go into it by itself.
 - [ ] Let go while swinging your arm: it flies on and drops, and vanishes when it is far away. Let go gently: it stays, or glides a hand's width or two and stops. A quick flick sends it straight off until it vanishes. Is the throwing speed natural?

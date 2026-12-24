@@ -561,6 +561,8 @@ fn run_inner(
     let mut last_ids: Vec<String> = Vec::new();
     let module_names: HashMap<u32, String> = modules.ids().into_iter().map(|(id, n)| (id.0, n)).collect();
     let dashboard_module = module_names.iter().find_map(|(&id, name)| (name == "dashboard").then_some(halcyon_proto::ModuleId(id)));
+    // The transcript widget of the agent module (`TRANSCRIPT` there).
+    mpanels.prompt = module_names.iter().find_map(|(&id, name)| (name == "agent").then_some((halcyon_proto::ModuleId(id), halcyon_proto::PanelId(1))));
     let keyboard_panel = dashboard_module.map(|id| (id, halcyon_proto::PanelId(3)));
     log::info!(
         "[pointer] hold {} ms after a press, {} ms after a release, drag beyond {:.1} deg; smoothing {}",
@@ -1352,7 +1354,7 @@ fn run_inner(
                     scene.beams.push((Mat4::from_scale_rotation_translation(Vec3::new(1.0, 1.0, len * 0.5), rot, origin + dir * (len * 0.5)), color.extend(0.35)));
                 }
                 // Let go over the file manager, the object goes in there.
-                if let Some((k, _, xy, p, _)) = page.filter(|_| matches!(front, Some((_, Some(Surface::Page)))) && !files.aims_at_folder(h)) {
+                if let Some((k, _, xy, p, _)) = page.filter(|_| matches!(front, Some((_, Some(Surface::Page)))) && !files.aims_at_object(h)) {
                     files.on_page(h, retained.object_at(k.0, k.1, xy.0, xy.1).map(|o| o.object.id.as_str()), xy, p);
                 }
                 halcyon_hit[h] = true;
@@ -3550,7 +3552,8 @@ fn finish_shot_failed(job: crate::screenshot::Job, reason: &str, notices: &mut c
     }
 }
 
-/// Back to front: env (Home), window shadows, window quads, module panels, lasers.
+/// Back to front: env (Home), window shadows, window quads, module panels, lasers and file objects,
+/// the pop-up of a dictation.
 #[allow(clippy::too_many_arguments)]
 fn build_layers<'a>(
     over_game: bool,
@@ -3575,6 +3578,9 @@ fn build_layers<'a>(
         layers::sort_back_to_front(&mut ls, head);
     }
     ls.push(Layer::Projection { color: laser_color, depth: None, blend: true });
+    if visible {
+        ls.extend(mpanels.prompt_layer());
+    }
     ls
 }
 

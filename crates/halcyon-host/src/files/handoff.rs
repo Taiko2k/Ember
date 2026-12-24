@@ -25,8 +25,8 @@ const ANSWER_S: f64 = 3.0;
 pub enum Surface {
     /// The file manager.
     Page,
-    /// The object of a folder.
-    Folder(u32),
+    /// The object of a folder, or a gizmo.
+    Object(u32),
     /// Of an app: only it knows whether it takes them.
     Window,
 }
@@ -81,9 +81,9 @@ pub(super) struct Handoff {
 }
 
 impl Files {
-    /// A folder that takes this file.
-    fn folder_takes(&self, item: u32, folder: u32) -> bool {
-        self.move_target(item, folder).is_some() || self.copy_target(item, folder)
+    /// A folder, or a gizmo, that takes this file.
+    fn object_takes(&self, item: u32, to: u32) -> bool {
+        self.move_target(item, to).is_some() || self.copy_target(item, to) || self.input_taking(item, to, None).is_some()
     }
 
     /// It can be dragged with a laser.
@@ -131,7 +131,7 @@ impl Files {
         let folder = met.filter(|m| self.objects[&m.0].holds_files());
         let stop = folder.map(|m| m.1).or(front.map(|f| f.0));
         let takes = match met {
-            Some((id, d)) => self.folder_takes(item, id).then_some((Surface::Folder(id), d)),
+            Some((id, d)) => self.object_takes(item, id).then_some((Surface::Object(id), d)),
             None => front.and_then(|(d, on)| Some((on?, d))),
         };
         let takes = takes.filter(|(to, _)| self.can_go(item) && (*to != Surface::Window || self.enabled()));
@@ -139,9 +139,9 @@ impl Files {
         takes.map(|t| t.1)
     }
 
-    /// A held file is aimed at the object of a folder, in front of everything else.
-    pub fn aims_at_folder(&self, hand: usize) -> bool {
-        matches!(self.handoff.aims[hand].takes, Some((Surface::Folder(_), _)))
+    /// A held file is aimed at the object of a folder or at a gizmo, in front of everything else.
+    pub fn aims_at_object(&self, hand: usize) -> bool {
+        matches!(self.handoff.aims[hand].takes, Some((Surface::Object(_), _)))
     }
 
     /// For a hand that has sent a file: it follows the laser, which goes `len` far and is `on` this.
@@ -150,7 +150,7 @@ impl Files {
         let item = self.handoff.sent[hand].as_ref()?.object;
         let met = object::laser_target(Self::bodies(&self.objects), at, len);
         let to = match met {
-            Some((id, _)) => self.folder_takes(item, id).then_some(Surface::Folder(id)),
+            Some((id, _)) => self.object_takes(item, id).then_some(Surface::Object(id)),
             None => on.filter(|on| *on != Surface::Window || self.enabled() && (self.sent_to_desktop(hand) || !self.desktop_busy(hand))),
         };
         let now = self.now;
@@ -457,14 +457,19 @@ impl Files {
         o.sent_by = Some(hand);
         let keep = o.precious().is_some();
         match s.to.filter(|_| s.off.is_none()) {
-            Some(Surface::Folder(to)) if self.move_target(id, to).is_some() => {
+            Some(Surface::Object(to)) if self.move_target(id, to).is_some() => {
                 self.objects.get_mut(&id).unwrap().body.state = State::Resting;
                 self.move_drop(id, to, now);
             }
-            Some(Surface::Folder(to)) if self.copy_target(id, to) => {
+            Some(Surface::Object(to)) if self.copy_target(id, to) => {
                 self.remember(to, id);
                 let body = &mut self.objects.get_mut(&id).unwrap().body;
                 if keep { body.settle(pose) } else { body.vanish(now) }
+            }
+            Some(Surface::Object(to)) if self.input_taking(id, to, None).is_some() => {
+                let i = self.input_taking(id, to, None).unwrap();
+                self.objects.get_mut(&id).unwrap().body.settle(pose);
+                self.give(id, to, i, false, true);
             }
             Some(Surface::Page) if self.browser_target(hand).is_some_and(|f| self.may_move(id, &f)) => {
                 let folder = self.browser_target(hand).unwrap();
@@ -558,6 +563,8 @@ mod tests {
         r: Rig,
         dir: PathBuf,
         on: Option<Surface>,
+        /// How far away that is.
+        wall: f32,
         /// On the page.
         item: Option<String>,
         /// Where the laser that shows the aim ends.
@@ -570,7 +577,7 @@ mod tests {
             let mut r = Rig::new();
             let dir = place(name);
             r.files.browser.go_home(dir.clone());
-            let mut h = Self { r, dir, on: None, item: None, grey: None };
+            let mut h = Self { r, dir, on: None, wall: WALL, item: None, grey: None };
             h.until(|f| f.browser.lists("to"));
             h
         }
@@ -583,18 +590,18 @@ mod tests {
             self.r.run(events, 1);
             let f = &mut self.r.files;
             f.show_page(true);
-            let front = self.on.map(|on| (WALL, Some(on)));
+            let front = self.on.map(|on| (self.wall, Some(on)));
             let mut page = self.on == Some(Surface::Page);
             self.grey = None;
             if f.holding(R) {
                 self.grey = f.aim_held(R, HAND, front);
-                page &= !f.aims_at_folder(R);
+                page &= !f.aims_at_object(R);
             } else if f.sent(R) {
                 page &= f.follow_sent(R, HAND, front.map_or(5.0, |f| f.0), self.on).is_none();
             }
             if page {
                 let item = self.item.clone().unwrap_or("shown".into());
-                f.on_page(R, Some(&item), (100.0, 100.0), HAND.0 + Vec3::NEG_Z * WALL);
+                f.on_page(R, Some(&item), (100.0, 100.0), HAND.0 + Vec3::NEG_Z * self.wall);
             }
             f.frame_page();
         }
@@ -682,7 +689,7 @@ mod tests {
         h.r.files.pretend = true;
         let folder = h.folder(0.8);
         h.frame();
-        assert!(h.r.files.aims_at_folder(R) && (h.grey.unwrap() - 0.8).abs() < 0.01, "it is in front of the window");
+        assert!(h.r.files.aims_at_object(R) && (h.grey.unwrap() - 0.8).abs() < 0.01, "it is in front of the window");
         h.r.files.objects.get_mut(&folder).unwrap().busy = true;
         h.frame();
         assert_eq!(h.grey, None);
@@ -720,6 +727,46 @@ mod tests {
     }
 
     #[test]
+    fn only_a_sent_file_or_one_brought_to_the_page_goes_there() {
+        let mut h = Hand::new("push-first");
+        let id = h.hold("a.txt");
+        let quiet = |h: &Hand| {
+            assert!(h.r.files.page_drop(R).is_none() && h.r.files.browser.glows().is_none());
+            assert!(h.hints().contains(&"Grip Release Let go".into()), "{:?}", h.hints());
+        };
+        // Aimed at it, the grey laser is all that shows; and so it is after a flick there and back.
+        h.aim(Some(Surface::Page), Some("to"));
+        assert_eq!(h.grey, Some(WALL));
+        quiet(&h);
+        h.flick(UP);
+        assert!(h.r.files.browser.glows().is_some());
+        h.flick(DOWN);
+        h.frames(30);
+        quiet(&h);
+        h.r.files.grip_up(R);
+        h.frames(90);
+        assert!(h.dir.join("a.txt").exists() && h.r.files.objects.contains_key(&id), "nothing has moved");
+        // Out on the laser it isn't at the hand, however close to the page that is.
+        let far = h.r.real(vec![h.dir.join("b.png")], HAND.0 + Vec3::NEG_Z * (WALL - 0.05));
+        h.grip(far);
+        h.frames(2);
+        quiet(&h);
+        h.r.files.grip_up(R);
+        h.frames(90);
+        assert!(h.dir.join("b.png").exists());
+        // With the hand at the page.
+        h.r.files.objects.get_mut(&id).unwrap().body.pos = HAND.0 + Vec3::NEG_Z * 0.15;
+        h.r.files.objects.get_mut(&far).unwrap().body.pos = Vec3::Y * 9.0;
+        h.grip(id);
+        h.wall = 0.2;
+        h.frames(2);
+        assert!(h.r.files.browser.glows().is_some());
+        h.r.files.grip_up(R);
+        let moved = h.dir.join("to/a.txt");
+        h.until(|_| moved.exists());
+    }
+
+    #[test]
     fn dropped_into_its_own_folder_only_the_object_goes() {
         let mut h = Hand::new("send-home");
         let id = h.hold("a.txt");
@@ -738,7 +785,7 @@ mod tests {
         h.until(|f| f.objects[&folder].is_folder());
         let id = h.hold("b.png");
         h.flick(UP);
-        assert_eq!(h.r.files.handoff.sent[R].as_ref().and_then(|s| s.to), Some(Surface::Folder(folder)));
+        assert_eq!(h.r.files.handoff.sent[R].as_ref().and_then(|s| s.to), Some(Surface::Object(folder)));
         h.r.files.sync(&mut crate::modules::retained::Retained::default(), Vec3::Y * 1.6, h.r.now);
         let border = |id| h.r.files.objects[&id].drawn.as_ref().unwrap().drop_glow;
         assert!(matches!((border(id), border(folder)), (Some((Action::Move, _)), Some((Action::Move, _)))));
@@ -959,7 +1006,7 @@ mod tests {
                 assert!(h.r.files.carries(R) && h.r.files.browser.previewed().is_none(), "{item}");
             }
             assert_eq!(h.r.files.take_feel(), []);
-            assert!(h.r.files.browser.glows().is_some(), "where it goes still shows");
+            assert_eq!(h.r.files.browser.glows().is_some(), sent, "where it goes shows once it has been sent");
         }
     }
 

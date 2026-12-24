@@ -5,8 +5,9 @@
 use glam::Vec3;
 
 use super::gizmo::{Goal, Input, Takes};
+use super::gizmos::CLOSE;
 use super::object::Node;
-use super::{Feel, Files, Glow, Kind, Object, Pose, Stuff, object};
+use super::{Feel, Files, Glow, Kind, Object, Pose, State, Stuff, object};
 
 /// The time a refused wire takes back to its node, s.
 const SPRING_S: f64 = 0.22;
@@ -76,6 +77,9 @@ impl Files {
     /// distance. From there on the wire is no window's.
     pub fn catch_wire(&mut self, hand: usize, at: Pose, limit: f32) -> Option<f32> {
         let (from, wire) = self.wire_source(hand)?;
+        if let Some(distance) = self.bring_close(hand, at, limit) {
+            return Some(distance);
+        }
         let bodies = Self::bodies(&self.objects).filter(|b| b.1.holder() != Some(hand));
         let node = object::node_on_laser(bodies.clone(), at, limit, self.eye).map(|((id, n), d)| (id, Some(n), d));
         let object = object::laser_target(bodies, at, limit).map(|(id, d)| (id, None, d));
@@ -85,7 +89,12 @@ impl Files {
         let (object, part) = (object.filter(other), part.filter(other));
         let (id, node, distance) = [node, object, part].into_iter().flatten().min_by(|a, b| a.2.total_cmp(&b.2))?;
         let home = id == from || self.node.as_ref().is_some_and(|n| n.hand == hand && n.out == Some(from) && n.object == id);
-        let fit = if home { Fit::Home } else { self.fits(from, wire, id, node) };
+        // An input looks at the files in an open folder, and else at that folder.
+        let tile = if let (Node::Input(_), None, false) = (wire, node, home) { self.tile_for(from, wire, id, at) } else { None };
+        if tile.is_some() {
+            self.on_tile[hand] = tile.map(|t| (id, t));
+        }
+        let fit = if home { Fit::Home } else if tile.is_some() { Fit::Yes } else { self.fits(from, wire, id, node) };
         // What is dragged itself, not by a wire, only shows where it goes.
         let wired = self.node.as_ref().is_none_or(|n| n.hand != hand || n.out.is_none());
         if wired && fit != Fit::Home && self.caught_before[hand].as_ref().is_none_or(|o| (o.object, o.node, &o.fit) != (id, node, &fit)) {
@@ -93,6 +102,44 @@ impl Files {
         }
         self.caught[hand] = Some(Over { object: id, node, fit, at: at.0 + at.1 * Vec3::NEG_Z * distance });
         Some(distance)
+    }
+
+    /// What was dragged out of the file manager or a folder, and is in the hand now, connects to the
+    /// gizmo that it is close to, wherever the laser goes. Returns how far away it is.
+    fn bring_close(&mut self, hand: usize, at: Pose, limit: f32) -> Option<f32> {
+        let id = self.node.as_ref().filter(|n| n.hand == hand)?.out?;
+        let o = self.objects.get(&id).filter(|o| matches!(o.body.state, State::Transient { tip: None, .. }))?;
+        let away = at.0.distance(o.body.pos).min(limit);
+        let near = self.objects.iter().filter(|(_, g)| g.body.real()).filter_map(|(to, _)| Some((*to, self.input_taking(id, *to, None)?, self.apart(id, *to))));
+        let (object, i, _) = near.filter(|n| n.2 <= CLOSE).min_by(|a, b| a.2.total_cmp(&b.2))?;
+        let node = Some(Node::Input(i));
+        if self.caught_before[hand].as_ref().is_none_or(|o| (o.object, o.node) != (object, node)) {
+            self.feel.push(Feel::Hover(hand));
+        }
+        let at = self.objects[&object].body.node(Node::Input(i), self.eye);
+        self.caught[hand] = Some(Over { object, node, fit: Fit::Yes, at });
+        Some(away)
+    }
+
+    /// The input of a gizmo that an object goes to: this one, or without a `node` the only one that
+    /// takes it.
+    pub(super) fn input_taking(&self, item: u32, gizmo: u32, node: Option<Node>) -> Option<usize> {
+        let (a, b) = (self.objects.get(&item)?, self.objects.get(&gizmo).filter(|b| !b.busy)?);
+        let i = match (node, &inputs_for(b, a)[..]) {
+            (Some(Node::Input(i)), all) if all.contains(&i) => i,
+            (None, [i]) => *i,
+            _ => return None,
+        };
+        // Not connected already.
+        b.input(Node::Input(i))?.from.is_none_or(|f| f.0 != item).then_some(i)
+    }
+
+    /// The file in an open folder that the laser is on, if this input takes it.
+    fn tile_for(&self, gizmo: u32, wire: Node, folder: u32, at: Pose) -> Option<usize> {
+        let (input, o) = (self.objects.get(&gizmo)?.input(wire)?, self.objects.get(&folder)?);
+        let tile = o.page(None, &[])?.tile_at(o.body.spot(at, self.eye)?)?;
+        let entry = &o.open_folder()?.files.get(tile)?.entry;
+        input.design.accepts(entry.kind, &entry.path).then_some(tile)
     }
 
     /// Whether a wire from the node of one object goes to another one, or a node of that.
@@ -159,7 +206,7 @@ impl Files {
         let at = |object: u32, node| Some(self.objects.get(&object)?.body.node(node, self.eye));
         // What comes out of a folder is in the hand itself.
         if let Some((object, node)) = self.wire_source(hand).filter(|_| self.node.as_ref().is_none_or(|n| n.hand != hand || n.out.is_none())) {
-            let refused = matches!(self.caught[hand], Some(Over { fit: Fit::No(_), .. }));
+            let refused = matches!(self.caught[hand], Some(Over { fit: Fit::No(_), .. })) || matches!(self.page_input(hand), Some((.., Err(_))));
             return Some(Wire { from: at(object, node)?, to: end?, node, refused, faint: false });
         }
         let s = self.springs[hand].as_ref()?;
