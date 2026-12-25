@@ -95,13 +95,15 @@ pub struct Job {
     start: Option<(Target, String, String)>,
     /// For `Mode::Agent`: who it is for, chosen as it began.
     pub agent: Option<crate::agent::Backend>,
+    /// What the local agent gets to see.
+    pub sight: Option<std::sync::Arc<crate::agent::sight::Sight>>,
     stopped: Option<Instant>,
 }
 
 impl Job {
     pub fn new(mode: Mode, target: Target, window_id: Option<String>, snapshot: u64, label: String) -> Self {
         let start = window_id.clone().map(|id| (target, id, label.clone()));
-        Self { mode, target, window_id, snapshot, label, start, agent: None, stopped: None }
+        Self { mode, target, window_id, snapshot, label, start, agent: None, sight: None, stopped: None }
     }
 }
 
@@ -459,6 +461,7 @@ impl VoiceCtl {
                     // Keep dictated file names and contents out of the log.
                     match &job {
                         Some(Job { target: Target::Name(_) | Target::Sheet { .. }, .. }) => log::info!("[voice] text for a file object"),
+                        Some(Job { agent: Some(crate::agent::Backend::Local), .. }) => log::info!("[voice] text for the local agent"),
                         _ => log::info!("[voice] text: {t:?}"),
                     }
                     if let Some(job) = job {

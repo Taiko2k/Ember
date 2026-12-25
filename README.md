@@ -73,6 +73,8 @@ Point at a window with either controller's laser.
 | `B` on object | Dismiss object |
 | Trigger, or `A` while holding object | Activate/Preview object |
 
+The **Local** agent runs on your own computer, with [Ollama](https://ollama.com) and a model that can see pictures. Point at a window or a file and ask about it. What it sees and hears stays on your computer.
+
 ### File tutorial
 
  - Open the file manager from the main system tab

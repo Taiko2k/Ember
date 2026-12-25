@@ -1,0 +1,163 @@
+//! Against a stand-in for Ollama on a port of its own.
+
+use super::*;
+use std::io::{Read, Write};
+use std::net::TcpListener;
+
+/// Answers each request with what `reply` gives for its path and body; `slow` between the lines.
+fn ollama(reply: fn(&str, &Value) -> Vec<String>, slow: Duration) -> (String, Receiver<(String, Value)>) {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", l.local_addr().unwrap());
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let (mut s, tx) = (s.unwrap(), tx.clone());
+            std::thread::spawn(move || {
+                let mut r = BufReader::new(s.try_clone().unwrap());
+                let (mut first, mut length) = (String::new(), 0);
+                r.read_line(&mut first).unwrap();
+                loop {
+                    let mut h = String::new();
+                    r.read_line(&mut h).unwrap();
+                    if h.trim().is_empty() {
+                        break;
+                    }
+                    if let Some(n) = h.to_lowercase().strip_prefix("content-length:") {
+                        length = n.trim().parse().unwrap();
+                    }
+                }
+                let mut body = vec![0; length];
+                r.read_exact(&mut body).unwrap();
+                let path = first.split(' ').nth(1).unwrap().to_string();
+                let v: Value = serde_json::from_slice(&body).unwrap_or_default();
+                let _ = tx.send((path.clone(), v.clone()));
+                let _ = write!(s, "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n");
+                for l in reply(&path, &v) {
+                    if writeln!(s, "{l}").and_then(|_| s.flush()).is_err() {
+                        break;
+                    }
+                    std::thread::sleep(slow);
+                }
+            });
+        }
+    });
+    (address, rx)
+}
+
+fn tags() -> String {
+    json!({ "models": [
+        { "name": "talks:7b", "capabilities": ["completion"] },
+        { "name": "sees:cloud", "capabilities": ["vision"], "remote_host": "https://ollama.com" },
+        { "name": "other:4b", "capabilities": ["vision"] },
+        { "name": "qwen3.8:27b", "capabilities": ["vision", "tools"] },
+    ] })
+    .to_string()
+}
+
+fn part(t: &str, done: bool) -> String {
+    json!({ "message": { "content": t }, "done": done, "prompt_eval_count": 10, "eval_count": 2 }).to_string()
+}
+
+fn usual(path: &str, _: &Value) -> Vec<String> {
+    match path {
+        "/api/tags" => vec![tags()],
+        "/api/chat" => vec![part("A ", false), part("cat.", true)],
+        _ => vec!["{}".into()],
+    }
+}
+
+fn start(address: String) -> (Sender<String>, Receiver<String>, Sights) {
+    let sights = Sights::default();
+    let (tx, rx) = spawn_at(address, None, sights.clone(), Arc::new(AtomicBool::new(true))).unwrap();
+    (tx, rx, sights)
+}
+
+/// The lines up to the one that ends the turn.
+fn turn(rx: &Receiver<String>) -> Vec<Ev> {
+    let mut all = Vec::new();
+    loop {
+        let l = rx.recv_timeout(Duration::from_secs(10)).expect("a line");
+        all.extend(Session.on_line(&l).0);
+        if matches!(all.last(), Some(Ev::Result { .. })) {
+            return all;
+        }
+    }
+}
+
+fn chat(asked: &Receiver<(String, Value)>) -> Value {
+    loop {
+        let (path, v) = asked.recv_timeout(Duration::from_secs(10)).expect("a request");
+        if path == "/api/chat" {
+            return v;
+        }
+    }
+}
+
+#[test]
+fn only_models_on_this_computer_that_can_see() {
+    let t: Value = serde_json::from_str(&tags()).unwrap();
+    assert_eq!(pick(&t, None).unwrap(), "qwen3.8:27b");
+    assert_eq!(pick(&t, Some("other:4b")).unwrap(), "other:4b");
+    assert!(pick(&t, Some("sees:cloud")).is_err());
+    let none = json!({ "models": [{ "name": "sees:cloud", "capabilities": ["vision"], "remote_host": "https://ollama.com" }] });
+    assert!(pick(&none, None).is_err());
+    assert!(!on_this_computer(&json!({ "name": "big:120b-cloud" })));
+}
+
+#[test]
+fn it_sees_answers_remembers_and_forgets() {
+    let (address, asked) = ollama(usual, Duration::ZERO);
+    let (tx, rx, sights) = start(address);
+    let sight = Arc::new(Sight::default());
+    sight.set(Seen { text: "A picture".into(), picture: Some("AAAA".into()) });
+    sights.lock().unwrap().push_back(Some(sight));
+    Session.send_user("what is this").into_iter().for_each(|l| tx.send(l).unwrap());
+    let evs = turn(&rx);
+    assert!(evs.contains(&Ev::Growing("A cat.".into())), "{evs:?}");
+    assert_eq!(evs.last(), Some(&Ev::Result { ok: true, interrupted: false, text: "A cat.".into() }));
+    let v = chat(&asked);
+    assert_eq!((v["model"].as_str(), v["messages"][1]["images"][0].as_str()), (Some("qwen3.8:27b"), Some("AAAA")));
+    // The next question comes with the first one and its answer.
+    sights.lock().unwrap().push_back(None);
+    tx.send(Session.send_user("and now").remove(0)).unwrap();
+    turn(&rx);
+    let v = chat(&asked);
+    let m = v["messages"].as_array().unwrap();
+    assert_eq!((m.len(), m[2]["content"].as_str()), (4, Some("A cat.")));
+    assert!(m[3]["content"].as_str().unwrap().contains("No picture"));
+    // Forgotten: also by Ollama.
+    tx.send(forget_line()).unwrap();
+    let (path, v) = asked.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!((path.as_str(), v["keep_alive"].as_i64()), ("/api/generate", Some(0)));
+    sights.lock().unwrap().push_back(None);
+    tx.send(Session.send_user("who are you").remove(0)).unwrap();
+    turn(&rx);
+    assert_eq!(chat(&asked)["messages"].as_array().unwrap().len(), 2);
+    // Switched off: the same.
+    drop(tx);
+    let (path, _) = std::iter::from_fn(|| asked.recv_timeout(Duration::from_secs(10)).ok()).find(|r| r.0 != "/api/tags").unwrap();
+    assert_eq!(path, "/api/generate");
+}
+
+#[test]
+fn a_stop_is_heard_at_once() {
+    fn long(path: &str, v: &Value) -> Vec<String> {
+        if path == "/api/chat" { (0..200).map(|_| part("word ", false)).collect() } else { usual(path, v) }
+    }
+    let (address, _asked) = ollama(long, Duration::from_millis(50));
+    let (tx, rx, _) = start(address);
+    tx.send(Session.send_user("tell me a story").remove(0)).unwrap();
+    rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    let t = Instant::now();
+    tx.send(Session.interrupt().remove(0)).unwrap();
+    assert!(matches!(turn(&rx).last(), Some(Ev::Result { interrupted: true, .. })));
+    assert!(t.elapsed() < Duration::from_secs(1));
+}
+
+#[test]
+fn without_ollama_it_says_so() {
+    let free = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    let (tx, rx, _) = start(format!("http://{free}"));
+    tx.send(Session.send_user("hello").remove(0)).unwrap();
+    assert_eq!(turn(&rx), [Ev::Result { ok: false, interrupted: false, text: NOT_RUNNING.into() }]);
+}

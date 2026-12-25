@@ -17,8 +17,10 @@
 pub mod acp;
 pub mod codex;
 pub mod event;
+pub mod local;
 pub mod parse;
 pub mod proc;
+pub mod sight;
 pub mod team;
 
 use std::collections::VecDeque;
@@ -102,6 +104,11 @@ pub struct Agent {
     inputs: std::collections::HashMap<String, Value>,
     /// A failure worth a headset notice, taken by the app ([`Agent::take_notice`]).
     notice: Option<crate::panels::notice::Notice>,
+    /// The bubble that grows while the reply comes in.
+    growing: Option<u64>,
+    /// For the local agent: what the next request points at, and what its worker has yet to take.
+    sight: Option<std::sync::Arc<sight::Sight>>,
+    sights: local::Sights,
 }
 
 /// Key of the agent's notice in [`crate::panels::notice::Notices`].
@@ -128,6 +135,7 @@ pub fn stopped_notice(backend: Backend, stderr: &[String], error: Option<&str>) 
         Backend::Claude => "Run `claude` in a terminal and log in, then ask again.",
         Backend::Gemini => "Run `gemini` in a terminal and sign in, then ask again.",
         Backend::Qwen => "Run `qwen` in a terminal and sign in, then ask again.",
+        Backend::Local => "",
     };
     let line = useful_line(stderr).or(error.filter(|e| !e.trim().is_empty()));
     let body = match line {
@@ -156,6 +164,7 @@ impl Agent {
                 cwd: cfg.cwd.clone(),
                 instructions: String::new(),
             }))),
+            Backend::Local => Some(Box::new(local::Session)),
             Backend::Gemini | Backend::Qwen => Some(Box::new(acp::Session::new(cfg.backend.label(), cfg.cwd.clone()))),
         };
         Self {
@@ -174,7 +183,39 @@ impl Agent {
             tools: Vec::new(),
             inputs: std::collections::HashMap::new(),
             notice: None,
+            growing: None,
+            sight: None,
+            sights: Default::default(),
         }
+    }
+
+    /// What the next request points at. Only the local agent is shown anything.
+    pub fn show(&mut self, sight: Option<std::sync::Arc<sight::Sight>>) {
+        self.sight = sight.filter(|_| self.is_local());
+    }
+
+    fn is_local(&self) -> bool {
+        self.cfg.backend == Backend::Local && self.cfg.fake.is_none()
+    }
+
+    /// A request is about to come: the local model can load while the user speaks.
+    pub fn prepare(&mut self) {
+        if self.is_local() && !self.busy && self.ensure_proc().is_ok() {
+            self.write(vec![local::prepare_line()]);
+        }
+    }
+
+    /// Ends the conversation of the local agent, here and in Ollama. The cloud agents keep theirs
+    /// themselves, so there it does nothing.
+    pub fn forget(&mut self) {
+        if self.cfg.backend != Backend::Local {
+            return;
+        }
+        self.stop();
+        self.write(vec![local::forget_line()]);
+        self.bubbles.clear();
+        self.growing = None;
+        self.rev += 1;
     }
 
     /// A notice for the headset, once per failure.
@@ -218,6 +259,11 @@ impl Agent {
             return Ok(());
         }
         self.proc = None;
+        if self.is_local() {
+            self.sights = Default::default();
+            self.proc = Some(proc::local(self.cfg.model.clone(), self.sights.clone())?);
+            return Ok(());
+        }
         self.proc = Some(proc::spawn(&self.cfg, self.session_id.clone().as_deref())?);
         if let Some(rpc) = &mut self.rpc {
             // SYSTEM.md is read at every (re)start, so edits apply without a rebuild.
@@ -233,6 +279,10 @@ impl Agent {
         let content = format!("[Voice request from inside the headset]\n{transcript}\n\n[Context when the button was pressed (names only)]\n{context}");
         match self.ensure_proc() {
             Ok(()) => {
+                self.growing = None;
+                if self.is_local() && let Ok(mut s) = self.sights.lock() {
+                    s.push_back(self.sight.take());
+                }
                 if let Some(rpc) = &mut self.rpc {
                     let l = rpc.send_user(&content);
                     self.write(l);
@@ -368,6 +418,18 @@ impl Agent {
             Ev::Text(t) => {
                 self.push(BubbleKind::Agent, t);
             }
+            Ev::Growing(t) => match self.growing.and_then(|id| self.bubbles.iter_mut().find(|b| b.id == id)) {
+                Some(b) => {
+                    if b.text != t {
+                        b.text = t;
+                        self.rev += 1;
+                    }
+                }
+                None => {
+                    self.growing = Some(self.push(BubbleKind::Agent, t));
+                    self.set_state(AgentState::Working);
+                }
+            },
             Ev::Tool { id, summary, .. } => {
                 let b = self.push(BubbleKind::Tool, summary);
                 self.tools.push((id, b));
@@ -404,6 +466,7 @@ impl Agent {
             }
             Ev::Result { ok, interrupted, text } => {
                 self.busy = false;
+                self.growing = None;
                 self.stop_deadline = None;
                 for b in self.bubbles.iter_mut().filter(|b| b.kind == BubbleKind::Approval && b.resolved.is_none()) {
                     b.resolved = Some(false);

@@ -81,7 +81,7 @@ impl Agents {
 
     /// Codex and Claude always, the others when they are installed (or on).
     fn offered(&self) -> impl Iterator<Item = &AgentChoice> {
-        self.agents.iter().filter(|a| a.installed || self.on(&a.id) || matches!(a.id.as_str(), "codex" | "claude"))
+        self.agents.iter().filter(|a| a.installed || self.on(&a.id) || matches!(a.id.as_str(), "codex" | "claude" | "local"))
     }
 }
 
@@ -543,7 +543,7 @@ impl Page {
         let line = match self.agents.offered().find(|a| self.agents.on(&a.id) && !a.installed) {
             Some(missing) => {
                 let mut args = FluentArgs::new();
-                args.set("program", missing.id.as_str());
+                args.set("program", if missing.id == "local" { "ollama" } else { missing.id.as_str() });
                 language.message("settings-missing-program", Some(&args))
             }
             None => language.text("settings-voice-agent-help"),
@@ -552,6 +552,10 @@ impl Page {
         ui.label_styled(card, &line, help, 0.0, true);
         let row = ui.add(card, Div::new().row().w_pct(1.0).gap(ui.dim("space.xs")));
         for a in self.agents.offered() {
+            // What stays on this computer stands apart.
+            if a.id == "local" {
+                ui.add(row, Div::new().w(1.0).h(40.0).no_shrink().fill(Fill::Solid(ui.color("card_rule"))));
+            }
             let button = Div::new().w(0.0).grow(1.0).h(40.0).center().radius(ui.dim("radius.md")).press(ui.fill("press_fill")).lift(LIFT);
             let button = if self.agents.on(&a.id) {
                 button.fill(ui.fill("selected_fill")).border(2.0, ui.color("selected_border"))

@@ -36,6 +36,9 @@ pub struct Feed {
 /// A picture to draw a window from.
 #[derive(Clone, Copy, Debug)]
 pub struct Picture {
+    pub image: vk::Image,
+    /// Its bytes are B, G, R, A.
+    pub bgr: bool,
     pub view: vk::ImageView,
     pub extent: vk::Extent2D,
     /// The window in the picture, px.
@@ -216,12 +219,13 @@ impl Feeds {
     /// monitor's scale.
     pub fn source(&self, capture: &ExtCapture, size: (f64, f64), monitor_px: Option<(f32, f32)>, ui_scale: f32) -> Option<Picture> {
         let feed = self.feed(capture.node)?;
-        let img = &feed.copy.as_ref()?.img;
+        let copy = feed.copy.as_ref()?;
+        let img = &copy.img;
         let have = (img.extent.width as f32, img.extent.height as f32);
         if capture.node == MONITOR && monitor_px.is_some_and(|m| (m.0 - have.0).abs() > 4.0 || (m.1 - have.1).abs() > 4.0) {
             return None;
         }
-        Some(Picture { view: img.view, extent: img.extent, rect: rect_at(capture, size, have, px_per_unit(capture, have, feed.room, ui_scale))?, fresh: feed.fresh })
+        Some(Picture { image: img.image, bgr: copy.fmt.is_bgr(), view: img.view, extent: img.extent, rect: rect_at(capture, size, have, px_per_unit(capture, have, feed.room, ui_scale))?, fresh: feed.fresh })
     }
 
     /// Frames received, frames superseded, imports, for the statistics.

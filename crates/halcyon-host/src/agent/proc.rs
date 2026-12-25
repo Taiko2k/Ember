@@ -21,10 +21,12 @@ pub enum Backend {
     Claude,
     Gemini,
     Qwen,
+    /// A model on this computer, through Ollama.
+    Local,
 }
 
 impl Backend {
-    pub const ALL: [Backend; 4] = [Backend::Codex, Backend::Claude, Backend::Gemini, Backend::Qwen];
+    pub const ALL: [Backend; 5] = [Backend::Codex, Backend::Claude, Backend::Gemini, Backend::Qwen, Backend::Local];
 
     /// The name in settings.toml and on the command line, and of its binary.
     pub fn id(self) -> &'static str {
@@ -33,6 +35,7 @@ impl Backend {
             Backend::Claude => "claude",
             Backend::Gemini => "gemini",
             Backend::Qwen => "qwen",
+            Backend::Local => "local",
         }
     }
 
@@ -43,12 +46,19 @@ impl Backend {
             Backend::Claude => "Claude",
             Backend::Gemini => "Gemini",
             Backend::Qwen => "Qwen",
+            Backend::Local => "Local",
         }
+    }
+
+    /// It changes files in Halcyon's repository.
+    pub fn works_on_repository(self) -> bool {
+        self != Backend::Local
     }
 
     pub fn find(self) -> Option<PathBuf> {
         match self {
             Backend::Claude => find_binary(),
+            Backend::Local => find_in_path("ollama"),
             b => find_in_path(b.id()),
         }
     }
@@ -57,7 +67,7 @@ impl Backend {
 impl std::str::FromStr for Backend {
     type Err = String;
     fn from_str(s: &str) -> Result<Self, String> {
-        Backend::ALL.into_iter().find(|b| b.id() == s).ok_or_else(|| format!("unknown agent backend {s:?} (codex, claude, gemini or qwen)"))
+        Backend::ALL.into_iter().find(|b| b.id() == s).ok_or_else(|| format!("unknown agent backend {s:?} (codex, claude, gemini, qwen or local)"))
     }
 }
 
@@ -199,6 +209,7 @@ pub fn spawn(cfg: &AgentCfg, resume: Option<&str>) -> Result<Proc> {
         Backend::Codex => (cfg.binary.clone().or_else(|| find_in_path("codex")).context("no `codex` binary on PATH")?, vec!["app-server".to_string()]),
         Backend::Gemini => (cfg.binary.clone().or_else(|| find_in_path("gemini")).context("no `gemini` binary on PATH")?, acp_args(cfg, "auto_edit")),
         Backend::Qwen => (cfg.binary.clone().or_else(|| find_in_path("qwen")).context("no `qwen` binary on PATH")?, acp_args(cfg, "auto-edit")),
+        Backend::Local => anyhow::bail!("the local agent has no program of its own"),
     };
     let mut child = Command::new(&bin)
         .args(argv)
@@ -245,6 +256,13 @@ pub fn spawn(cfg: &AgentCfg, resume: Option<&str>) -> Result<Proc> {
         al.store(false, Ordering::SeqCst);
     })?;
     Ok(Proc { tx: in_tx, rx: out_rx, alive, child: Some(child), stderr })
+}
+
+/// The local agent: a worker thread instead of a process.
+pub fn local(model: Option<String>, sights: super::local::Sights) -> Result<Proc> {
+    let alive = Arc::new(AtomicBool::new(true));
+    let (tx, rx) = super::local::spawn(model, sights, alive.clone())?;
+    Ok(Proc { tx, rx, alive, child: None, stderr: Arc::default() })
 }
 
 impl Proc {

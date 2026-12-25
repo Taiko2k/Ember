@@ -118,6 +118,12 @@ Real run: `tools/halcyon-host-run.sh` (add `--fake-agent` to avoid spending usag
       chosen one's label is outlined and only its bubbles show. Double-tap B with the laser on the other orb: the outline
       and the bubbles move to it. Tap and hold B: the widget names who hears you. Ask the second while the first is
       working: it says that it waits, and starts when the first is done. Move both orbs, restart: they are where they were.
+- [ ] **Local agent.** With Ollama and a model that can see (such as `qwen3.8`): Settings, Agents card, switch Local on and
+      choose its orb. Point at a window, tap and hold B and ask what it shows; ask about a picture and a text file from the
+      file manager, too. Ask "and what is left of that?" without pointing at anything new. Forget clears the bubbles.
+- [ ] **Local agent and stutter.** In a game or a moving scene: ask it about a window, once right after switching it on (the
+      model loads) and once more. Watch for stutter while it loads, while it reads the picture and while it writes. The log
+      has the times of each part (`[agent] local: ...`), but nothing of what was said.
 - [ ] **Bubbles face you.** Move an orb far to the left, far to the right and behind you: the bubbles stay on its right
       as you look at it, and bubbles, label and stop button face you. They follow when you walk round, without trembling
       while you stand still.

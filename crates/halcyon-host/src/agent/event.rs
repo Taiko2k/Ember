@@ -10,6 +10,8 @@ pub enum Ev {
     /// A short summary of the model's thinking.
     Thinking(String),
     Text(String),
+    /// The whole reply as far as it is written: one bubble that grows.
+    Growing(String),
     /// A tool call, with a one-line description ("editing env-params.toml").
     Tool { id: String, name: String, summary: String },
     ToolResult { id: String, error: bool },

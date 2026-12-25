@@ -1455,6 +1455,31 @@ impl Files {
         self.dnd.as_ref().map(Dnd::pad)
     }
 
+    /// What the hand holds or points at, for an agent to look at.
+    pub fn subject(&self, hand: usize) -> Option<crate::agent::sight::Subject> {
+        use crate::agent::sight::Subject;
+        let held = self.objects.iter().find(|(_, o)| o.body.holder() == Some(hand)).map(|(id, _)| *id);
+        if held.is_none()
+            && let Some((id, tile)) = self.on_tile[hand]
+            && let Some(e) = self.objects.get(&id).and_then(|o| o.open_folder()).and_then(|f| f.files.get(tile)).map(|f| &f.entry)
+        {
+            return Some(Subject::Files(vec![e.path.clone()]));
+        }
+        let o = self.objects.get(&held.or(self.over[hand])?)?;
+        let name = o.given.clone().unwrap_or_else(|| o.about.name.clone());
+        let written = |t: &TextBox| format!("{}{}", t.before, t.after);
+        Some(match &o.stuff {
+            // What the user wrote and has not saved yet counts.
+            Stuff::Files => match &o.editor {
+                Some(t) if o.dirty_text => Subject::Text(name, written(t)),
+                _ => Subject::Files(o.files.clone()),
+            },
+            Stuff::Folder(all) => Subject::Folder(name, all.iter().map(|e| e.path.clone()).collect()),
+            Stuff::Text(t) => Subject::Text(name, written(t)),
+            Stuff::Gizmo(_) => Subject::Gizmo(name),
+        })
+    }
+
     /// The hand holds, points at or drags from an object.
     pub fn engaged(&self, hand: usize) -> bool {
         self.carries(hand) || self.grip[hand].is_some() || self.on_node[hand].is_some() || self.on_tile[hand].is_some() || self.on_part[hand].is_some() || self.node.as_ref().is_some_and(|n| n.hand == hand)

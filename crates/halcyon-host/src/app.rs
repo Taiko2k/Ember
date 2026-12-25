@@ -25,6 +25,7 @@ use halcyon_env::{Env, EnvConfig, EnvMode};
 use halcyon_proto::windows::WindowLayout;
 use halcyon_proto::{Button as PButton, Capability, CommandKind, CommandResult, Event, Hand, PointerKind, Poses, Topic};
 
+use crate::agent::sight::{self, Sight};
 use crate::agent::{Agent, AgentCfg, Backend, Team};
 use crate::bridge::fake::{FakeBridge, test_texture};
 use crate::bridge::connect::Connector;
@@ -462,6 +463,11 @@ fn run_inner(
     if let Some(o) = orbs.as_mut() {
         o.sync(settings.effective().agents_on);
     }
+    // The window that the local agent is to look at, and pictures of such on their way to it.
+    let mut sight_want: Option<SightWant> = None;
+    let mut sight_jobs: Vec<(std::thread::JoinHandle<()>, HostBuffer)> = Vec::new();
+    // Kept ready while the local agent is on: making one takes most of a frame.
+    let mut sight_spare: Option<HostBuffer> = None;
     // Who hears the present recording; none while dictating.
     let mut talking_to: Option<Backend> = None;
     if team.is_empty() {
@@ -753,6 +759,13 @@ fn run_inner(
                     reply.send(if fake_pads.is_some() || name.is_empty() { Ok(()) } else { Err(format!("unknown controllers {name}")) });
                 }
                 Request::Voice { action, arg, reply } => {
+                    if action == "say" && let Some(a) = team.current() {
+                        let px = match ctx.current().lasers[1] {
+                            Some(PointTarget::Window { x, y, .. }) => Some((x, y)),
+                            _ => None,
+                        };
+                        a.show(look_at(&files, 1, px, &mut sight_want));
+                    }
                     let r = dev_voice(&action, &arg, &mut dev_actions, &mut voice, &mut team, &ctx, &haptics, orbs.as_ref());
                     reply.send(r);
                 }
@@ -2396,6 +2409,15 @@ fn run_inner(
                             let label = talking_to.map_or(label, |b| b.label().to_string());
                             let mut job = Job::new(mode, target, wid, snap, label);
                             job.agent = talking_to;
+                            // Only the local agent sees anything; the others get names.
+                            if talking_to == Some(Backend::Local) {
+                                let px = if let Target::Window { x, y } = target { Some((x, y)) } else { None };
+                                // The laser on its orb means the orb.
+                                job.sight = if on_orb.is_some() { None } else { look_at(&files, hand, px, &mut sight_want) };
+                                if let Some(a) = team.current() {
+                                    a.prepare();
+                                }
+                            }
                             v.begin(job);
                             if mode == Mode::Dictate {
                                 v.text_box(files.input_box());
@@ -2466,7 +2488,12 @@ fn run_inner(
             let Delivery { job, text } = d;
             let note: String = match (job.mode, job.target) {
                 (Mode::Agent, _) => match job.agent {
-                    Some(b) => match team.ask(b, &text, &ctx.compact_snapshot(job.snapshot).unwrap_or_default()) {
+                    Some(b) => match {
+                        if let Some(a) = team.get_mut(b) {
+                            a.show(job.sight.clone());
+                        }
+                        team.ask(b, &text, &ctx.compact_snapshot(job.snapshot).unwrap_or_default())
+                    } {
                         Ok(()) => format!("Sent to {}", b.label()),
                         Err(Some(other)) => format!("{} waits until {} is done", b.label(), other.label()),
                         Err(None) => format!("{} was switched off", b.label()),
@@ -2860,7 +2887,7 @@ fn run_inner(
                             old.staging.destroy(&device);
                         }
                     }
-                    let img = GpuImage::new(&vkc, vk::Format::R8G8B8A8_UNORM, ext, vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::SAMPLED)?;
+                    let img = GpuImage::new(&vkc, vk::Format::R8G8B8A8_UNORM, ext, vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::TRANSFER_SRC | vk::ImageUsageFlags::SAMPLED)?;
                     let staging = HostBuffer::new(&vkc, ext.width as u64 * ext.height as u64 * 4, vk::BufferUsageFlags::TRANSFER_SRC)?;
                     fake_stream = Some(FakeStream { img, staging, generation });
                 }
@@ -3067,6 +3094,14 @@ fn run_inner(
             if let (true, Some(fs)) = (fake_upload, fake_stream.as_ref()) {
                 record_upload(&device, cmd, fs);
             }
+            if team.get(Backend::Local).is_none() {
+                if let Some(b) = sight_spare.take() {
+                    b.destroy(&device);
+                }
+            } else if sight_spare.is_none() && sight_jobs.is_empty() && let Some(p) = shown_panels.iter().find_map(&picture) {
+                sight_spare = sight_buffer(&vkc, &p);
+            }
+            let sight_shot = sight_want.take().and_then(|w| w.record(&vkc, cmd, shown_panels, &picture, &layout_json, &mut sight_spare));
             mpanels.films.record(&device, cmd);
             if !jobs.is_empty() {
                 downsampler.record(cmd, &jobs);
@@ -3188,6 +3223,14 @@ fn run_inner(
             device.queue_submit2(vkc.queue, &[submit], fence)?;
             device.wait_for_fences(&[fence], true, u64::MAX)?;
             device.reset_fences(&[fence])?;
+            if let Some(s) = sight_shot {
+                sight_jobs.push(s.read());
+            }
+            for (_, b) in sight_jobs.extract_if(.., |j| j.0.is_finished()) {
+                if let Some(old) = sight_spare.replace(b) {
+                    old.destroy(&device);
+                }
+            }
             let mut ts = [0u64; TS_COUNT as usize];
             if device.get_query_pool_results(query_pool, 0, &mut ts, vk::QueryResultFlags::TYPE_64).is_ok() {
                 let ms = |a: usize, b: usize| ts[b].wrapping_sub(ts[a]) as f32 * vkc.timestamp_period / 1e6;
@@ -3494,8 +3537,17 @@ fn run_inner(
     drop(dash);
     // Their programs and memory first.
     drop(files);
+    // The local agent has Ollama forget the conversation.
+    crate::agent::local::finish(Duration::from_secs(2));
     unsafe {
         device.device_wait_idle()?;
+        for (thread, b) in sight_jobs.drain(..) {
+            let _ = thread.join();
+            b.destroy(&device);
+        }
+        if let Some(b) = sight_spare.take() {
+            b.destroy(&device);
+        }
         // OpenVR must release all overlays before the Vulkan images they reference.
         if steamvr { drop(rt.take()); }
         if let Some(s) = stream_ctx.take() {
@@ -3625,11 +3677,87 @@ fn picture_of(p: &WinPanel, stage: &Stage, feeds: Option<&Feeds>, fake: Option<&
     if let Some(f) = fake {
         let e = f.img.extent;
         let rect = feeds::rect_in(&capture, size, (e.width as f32, e.height as f32))?;
-        return Some(Picture { view: f.img.view, extent: e, rect, fresh: fake_fresh });
+        return Some(Picture { image: f.img.image, bgr: false, view: f.img.view, extent: e, rect, fresh: fake_fresh });
     }
     let monitor_px = layout.and_then(|l| l.monitor.as_ref()).map(|m| (m.width * m.scale, m.height * m.scale));
     let ui_scale = layout.and_then(|l| l.monitor.as_ref()).map_or(1.0, |m| m.scale);
     feeds?.source(&capture, size, monitor_px, ui_scale)
+}
+
+/// What the local agent gets to see of what `hand` points at: a file object, or the window at
+/// `px`, whose picture is taken with this frame.
+fn look_at(files: &crate::files::Files, hand: usize, px: Option<(f64, f64)>, want: &mut Option<SightWant>) -> Option<Arc<Sight>> {
+    let sight = Arc::new(Sight::default());
+    if let Some(subject) = files.subject(hand) {
+        sight::look(subject, sight.clone());
+    } else {
+        *want = Some(SightWant { px: px?, sight: sight.clone() });
+    }
+    Some(sight)
+}
+
+fn sight_bytes(p: &Picture) -> u64 {
+    p.extent.width as u64 * p.extent.height as u64 * 4
+}
+
+fn sight_buffer(vkc: &VkContext, p: &Picture) -> Option<HostBuffer> {
+    HostBuffer::new(vkc, sight_bytes(p), vk::BufferUsageFlags::TRANSFER_DST).inspect_err(|e| log::warn!("[agent] no room for a picture: {e:#}")).ok()
+}
+
+struct SightWant {
+    px: (f64, f64),
+    sight: Arc<Sight>,
+}
+
+/// A window's picture on its way from the graphics card.
+struct SightShot {
+    buffer: HostBuffer,
+    picture: Picture,
+    title: Option<String>,
+    at: (f32, f32),
+    sight: Arc<Sight>,
+}
+
+impl SightWant {
+    /// Copies the picture of the window there. If there is none, the agent hears that.
+    unsafe fn record(self, vkc: &VkContext, cmd: vk::CommandBuffer, panels: &[WinPanel], picture: &dyn Fn(&WinPanel) -> Option<Picture>, layout: &serde_json::Value, spare: &mut Option<HostBuffer>) -> Option<SightShot> {
+        let title = context::window_at(layout, self.px).and_then(|w| w.1);
+        let shot = placement::panel_at_px(panels, self.px).and_then(|i| {
+            let picture = picture(&panels[i])?;
+            let [x, y, w, h] = panels[i].source;
+            // A spare one is never in use: every frame is waited for.
+            let buffer = match spare.take() {
+                Some(b) if b.size >= sight_bytes(&picture) => b,
+                small => {
+                    if let Some(b) = small {
+                        unsafe { b.destroy(&vkc.device) };
+                    }
+                    sight_buffer(vkc, &picture)?
+                }
+            };
+            Some((buffer, picture, (((self.px.0 - x) / w.max(1.0)) as f32, ((self.px.1 - y) / h.max(1.0)) as f32)))
+        });
+        let Some((buffer, picture, at)) = shot else {
+            self.sight.set(sight::hidden(title.as_deref()));
+            return None;
+        };
+        unsafe { crate::gfx::image::record_readback(&vkc.device, cmd, picture.image, 1, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL, picture.extent, buffer.buffer) };
+        Some(SightShot { buffer, picture, title, at, sight: self.sight })
+    }
+}
+
+impl SightShot {
+    /// The copy is there: a thread makes the agent's picture of it. The buffer has to stay until
+    /// that thread is done.
+    fn read(self) -> (std::thread::JoinHandle<()>, HostBuffer) {
+        let SightShot { buffer, picture, title, at, sight } = self;
+        let (from, length) = (buffer.ptr as usize, sight_bytes(&picture) as usize);
+        let thread = std::thread::spawn(move || {
+            let bytes = unsafe { std::slice::from_raw_parts(from as *const u8, length) };
+            sight.set(sight::window(title.as_deref(), at, &sight::Pixels { bytes, width: picture.extent.width, height: picture.extent.height, bgr: picture.bgr, rect: picture.rect }));
+        });
+        (thread, buffer)
+    }
 }
 
 /// The dmabuf importer and the modifiers it accepts per pixel format.
@@ -3832,7 +3960,7 @@ fn make_agent(args: &Args, backend: Backend, at_start: bool) -> Agent {
         fake: args.fake_agent.then(|| args.agent_script.clone()),
         backend,
         effort: args.agent_effort.clone(),
-        binary: match backend { Backend::Codex => args.codex.clone(), Backend::Claude => args.claude.clone(), Backend::Gemini | Backend::Qwen => None },
+        binary: match backend { Backend::Codex => args.codex.clone(), Backend::Claude => args.claude.clone(), Backend::Gemini | Backend::Qwen | Backend::Local => None },
         cwd: args.agent_cwd.clone(),
         allowed_tools: args.agent_allow.clone(),
         model: args.agent_model.clone().filter(|_| at_start),
@@ -3852,6 +3980,7 @@ fn host_call(name: &str, args_json: &str, team: &mut Team) -> Result<String, Str
     let whose: Backend = v["agent"].as_str().ok_or("missing agent")?.parse()?;
     match name {
         "agent.stop" => team.stop(whose),
+        "agent.forget" => team.get_mut(whose).ok_or("the agent is off")?.forget(),
         "agent.approve" => {
             let id = v["id"].as_str().ok_or("missing id")?;
             team.get_mut(whose).ok_or("the agent is off")?.answer(id, v["allow"].as_bool().unwrap_or(false));
@@ -3880,6 +4009,7 @@ fn dev_voice(
         "agent-stop" => actions.push((1, Action::AgentStop)),
         "cancel" => voice.as_mut().ok_or("voice is off")?.cancel(),
         "stop" => team.stop(team.selected().ok_or("no agent is on")?),
+        "forget" => team.current().ok_or("no agent is on")?.forget(),
         "select" => {
             if !team.select(arg.parse()?) {
                 return Err(format!("{arg} is off"));
