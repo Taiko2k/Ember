@@ -707,6 +707,22 @@ impl ModulePanels {
         Some(s.pos + s.rot * l)
     }
 
+    /// The border of a rectangle of a panel, px, just in front of it; it bends with the panel.
+    pub fn outline(&self, k: &Key, [x, y, w, h]: [f32; 4]) -> Option<crate::agent::laser::Outline> {
+        const PIECES: usize = 4;
+        let s = self.visible().find(|(on, _)| *on == k)?.1;
+        let at = |u: f32, v: f32| {
+            let on = self.px_to_world(k, x + w * u, y + h * v)?;
+            let across = ((x + w * u) / s.logical[0] - 0.5) * s.size_m.0;
+            Some(on + surface::tangent(s.rot, across, s.curve_radius) * Vec3::Z * 0.002)
+        };
+        let across = |v: f32, back: bool| (0..=PIECES).map(move |i| (if back { PIECES - i } else { i } as f32 / PIECES as f32, v));
+        let edge = across(0.0, false).chain(across(1.0, true)).map(|(u, v)| at(u, v)).collect::<Option<Vec<_>>>()?;
+        // The sides of a bent panel stand before its middle, and the laser comes from beside it.
+        let depth = surface::point(s.size_m.0 * 0.5, 0.0, s.curve_radius).z.abs();
+        Some(crate::agent::laser::Outline { middle: at(0.5, 0.5)?, edge, over: s.rot * Vec3::Z * (depth * 1.6) })
+    }
+
     /// A film in place of the image with this id on a panel.
     pub fn film_over(&self, on: Key, display: &DisplayList, id: &str, shown: crate::film::Shown) -> Option<super::film::Screen> {
         let r = display.prims.iter().find_map(|p| if let Primitive::Image(i) = p { (i.id == id).then_some(i.rect) } else { None })?;

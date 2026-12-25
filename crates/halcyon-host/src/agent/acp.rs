@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use serde_json::{Value, json};
 
 use super::Rpc;
-use super::event::{Ev, clip, summarize_thinking};
+use super::event::{Ev, clip, files, summarize_thinking};
 
 const PROTOCOL: u64 = 1;
 
@@ -200,6 +200,10 @@ impl Session {
                 self.flush(evs);
                 if kind == "tool_call" {
                     evs.push(Ev::Tool { id: id(), name: u["kind"].as_str().unwrap_or("other").into(), summary: describe(u, 60) });
+                    let on = files(u["locations"].as_array().into_iter().flatten().map(|l| &l["path"]));
+                    if !on.is_empty() {
+                        evs.push(Ev::Touches(on));
+                    }
                 }
                 if let Some(s @ ("completed" | "failed")) = u["status"].as_str() {
                     evs.push(Ev::ToolResult { id: id(), error: s == "failed" });
@@ -370,7 +374,7 @@ mod tests {
         assert_eq!(update(&mut s, text("I will ")), [Ev::Thinking("Looking at the sky".into())]);
         assert!(update(&mut s, text("dim it.")).is_empty());
         let e = update(&mut s, json!({ "sessionUpdate": "tool_call", "toolCallId": "t", "title": "Edit", "kind": "edit", "status": "pending", "locations": [{ "path": "/repo/a/env.toml" }] }));
-        assert_eq!(e, [Ev::Text("I will dim it.".into()), Ev::Tool { id: "t".into(), name: "edit".into(), summary: "editing env.toml".into() }]);
+        assert_eq!(e, [Ev::Text("I will dim it.".into()), Ev::Tool { id: "t".into(), name: "edit".into(), summary: "editing env.toml".into() }, Ev::Touches(vec![crate::agent::event::Touched::File("/repo/a/env.toml".into())])]);
         assert!(update(&mut s, json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t", "status": "in_progress" })).is_empty());
         assert_eq!(update(&mut s, json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t", "status": "failed" })), [Ev::ToolResult { id: "t".into(), error: true }]);
         update(&mut s, text("Done."));

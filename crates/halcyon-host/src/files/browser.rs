@@ -911,6 +911,19 @@ impl Files {
         b.frame(&self.icons, &self.stage.stores, now);
     }
 
+    /// The ids of what stands for this file or folder on the page, the best first: itself, then the
+    /// way to it. Whether they are in view is for the page to say.
+    pub fn on_page_as(&self, path: &Path) -> Vec<String> {
+        let b = &self.browser;
+        if !b.open {
+            return Vec::new();
+        }
+        let item = b.rows.iter().position(|r| r.entry.path == path).map(|i| format!("files:i:{}:{i}", b.generation));
+        let crumb = b.crumbs.iter().rposition(|c| c.1 == path).map(|i| format!("files:c:{}:{i}", b.visit));
+        let place = b.places.iter().position(|p| p.path == path).map(|i| format!("files:p:{}:{i}", b.visit));
+        [item, crumb, place].into_iter().flatten().collect()
+    }
+
     /// What the dashboard's module is to be told, if that has changed.
     pub fn page_signals(&mut self) -> Vec<(&'static str, String)> {
         let b = &mut self.browser;
@@ -1744,6 +1757,26 @@ mod tests {
         r.files.grip_up(1);
         r.until(|f| f.objects.is_empty());
         assert!(r.home("two.txt").exists() && !r.home("Music/two.txt").exists());
+    }
+
+    #[test]
+    fn a_path_is_known_on_the_page_as_itself_and_as_a_crumb() {
+        let mut r = Rig::new("known");
+        let (home, music, file) = (r.home(""), r.home("Music"), r.home("new.txt"));
+        let home = PathBuf::from(home.to_str().unwrap().trim_end_matches('/'));
+        let b = |r: &Rig| (r.files.browser.generation, r.files.browser.visit);
+        let (list, visit) = b(&r);
+        let i = r.names().iter().position(|n| *n == "new.txt").unwrap();
+        assert_eq!(r.files.on_page_as(&file), [format!("files:i:{list}:{i}")]);
+        assert_eq!(r.files.on_page_as(&home)[0], format!("files:c:{visit}:0"));
+        assert!(r.files.on_page_as(&music)[0].starts_with("files:i:"));
+        r.press("Music");
+        r.release();
+        r.until(|f| !f.browser.unread);
+        assert_eq!(r.files.on_page_as(&music)[0], format!("files:c:{}:1", b(&r).1), "the folder that is shown");
+        assert!(r.files.on_page_as(&file).is_empty());
+        r.files.browser.open = false;
+        assert!(r.files.on_page_as(&music).is_empty());
     }
 
     #[test]

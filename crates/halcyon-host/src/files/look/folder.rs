@@ -123,6 +123,11 @@ impl Page {
         Rect::new(LEFT + x * PITCH.x, HEAD + y * PITCH.y, PITCH.x, PITCH.y)
     }
 
+    /// Half the size of a file's cell, m.
+    pub fn half_cell() -> Vec2 {
+        PITCH * 0.5 / PX * EM
+    }
+
     /// Centre of a file, like the point of [`Self::tile_at`], if it is in view.
     pub fn center(&self, i: usize) -> Option<Vec2> {
         let c = self.cell(i);

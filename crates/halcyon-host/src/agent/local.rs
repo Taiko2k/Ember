@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 
 use super::tools;
 use super::Rpc;
-use super::event::Ev;
+use super::event::{Ev, Touched, files};
 use super::sight::{Seen, Sight};
 use crate::vram::{Use, Vram, Who};
 
@@ -99,7 +99,10 @@ impl Rpc for Session {
         } else if let Some(t) = text("done") {
             Ev::Result { ok: true, interrupted: false, text: t }
         } else if let Some(t) = text("tool") {
-            Ev::Tool { id: text("id").unwrap_or_default(), name: t.clone(), summary: t }
+            let tool = Ev::Tool { id: text("id").unwrap_or_default(), name: t.clone(), summary: t };
+            let mut on = files(v["files"].as_array().into_iter().flatten());
+            on.extend(v["objects"].as_array().into_iter().flatten().filter_map(|i| Some(Touched::Object(i.as_u64()?.try_into().ok()?))));
+            return (if on.is_empty() { vec![tool] } else { vec![tool, Ev::Touches(on)] }, Vec::new());
         } else if let Some(id) = text("used") {
             Ev::ToolResult { id, error: v["error"] == true }
         } else if let Some(t) = text("approve") {
@@ -510,7 +513,7 @@ impl Worker {
         }
         self.used_tools += 1;
         let id = format!("local-{}", self.used_tools);
-        let _ = self.out.send(json!({ "tool": tools::summary(name, &args), "id": id }).to_string());
+        let _ = self.out.send(json!({ "tool": tools::summary(name, &args), "id": id, "files": tools::files(&args), "objects": tools::objects(&args) }).to_string());
         let result = if name == "write_file" { self.write_file(&id, &args, lines)? } else { self.use_tool(name, args, lines)? };
         let _ = self.out.send(json!({ "used": id, "error": result.is_err() }).to_string());
         log::info!("[agent] local: {name} {}", if result.is_ok() { "done" } else { "refused" });

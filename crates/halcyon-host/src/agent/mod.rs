@@ -17,6 +17,7 @@
 pub mod acp;
 pub mod codex;
 pub mod event;
+pub mod laser;
 pub mod local;
 pub mod page;
 pub mod pull;
@@ -116,6 +117,10 @@ pub struct Agent {
     sights: local::Sights,
     /// The model's name, for the label of the local agent.
     called: Option<String>,
+    /// What its tools have begun to work on, for its laser, until the app takes it.
+    pub touches: Vec<event::Touched>,
+    /// A tool is at work.
+    pub at_tool: bool,
     /// What the local agent asks of the objects.
     pub desk: tools::Desk,
 }
@@ -196,6 +201,8 @@ impl Agent {
             sight: None,
             sights: Default::default(),
             called: None,
+            touches: Vec::new(),
+            at_tool: false,
             desk: Default::default(),
         }
     }
@@ -441,7 +448,13 @@ impl Agent {
     }
 
     fn handle(&mut self, ev: Ev, out: &mut Poll) {
+        match &ev {
+            Ev::Tool { .. } => self.at_tool = true,
+            Ev::Touches(_) | Ev::Approval { .. } => {}
+            _ => self.at_tool = false,
+        }
         match ev {
+            Ev::Touches(on) => self.touches.extend(on),
             Ev::Init { session_id } => {
                 log::info!("[agent] session {session_id}");
                 self.session_id = Some(session_id);

@@ -1,7 +1,23 @@
 //! The backend-neutral events `Agent` consumes. Each backend (Claude Code stream-json in
 //! `parse.rs`, Codex app-server in `codex.rs`) maps its protocol onto these.
 
+use std::path::PathBuf;
+
 use serde_json::Value;
+
+/// What a tool works on, for the agent's laser.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Touched {
+    /// Or a folder.
+    File(PathBuf),
+    /// One that floats in the room, by its id.
+    Object(u32),
+}
+
+/// Only whole paths can be found again.
+pub fn files<'a>(paths: impl IntoIterator<Item = &'a Value>) -> Vec<Touched> {
+    paths.into_iter().filter_map(Value::as_str).filter(|p| p.starts_with('/')).map(|p| Touched::File(p.trim_end_matches('/').into())).collect()
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Ev {
@@ -14,6 +30,8 @@ pub enum Ev {
     Growing(String),
     /// A tool call, with a one-line description ("editing env-params.toml").
     Tool { id: String, name: String, summary: String },
+    /// What that tool works on, after its [`Ev::Tool`].
+    Touches(Vec<Touched>),
     ToolResult { id: String, error: bool },
     /// The turn ended. `interrupted`: the user stopped it.
     Result { ok: bool, interrupted: bool, text: String },

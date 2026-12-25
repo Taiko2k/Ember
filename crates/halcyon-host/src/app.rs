@@ -25,6 +25,8 @@ use halcyon_env::{Env, EnvConfig, EnvMode};
 use halcyon_proto::windows::WindowLayout;
 use halcyon_proto::{Button as PButton, Capability, CommandKind, CommandResult, Event, Hand, PointerKind, Poses, Topic};
 
+use crate::agent::event::Touched;
+use crate::agent::laser::Lasers;
 use crate::agent::page;
 use crate::agent::sight::{self, Sight};
 use crate::agent::{Agent, AgentCfg, Backend, Team};
@@ -132,6 +134,8 @@ const WIRE_PIECES: usize = 10;
 const WIRE_CYAN: Vec3 = Vec3::new(0.09, 0.76, 1.0);
 const WIRE_GREY: Vec3 = Vec3::new(0.34, 0.36, 0.4);
 /// The laser of a hand that holds a file and aims at something that takes it.
+/// The agents' own lasers.
+const LASER_AGENT: Vec3 = Vec3::new(0.42, 0.26, 1.0);
 const LASER_GREY: Vec3 = Vec3::new(0.55, 0.57, 0.6);
 const LASER_AMBER_HIT: Vec4 = Vec4::new(1.0, 0.85, 0.62, 1.0);
 /// The right ring while recording (linear RGB).
@@ -546,6 +550,7 @@ fn run_inner(
     let debug_borders = std::env::var_os(border::DEBUG_ENV).is_some();
     let hold_cfg = HoldCfg { after_press: args.hold_press_ms as f64 / 1e3, after_release: args.hold_release_ms as f64 / 1e3, drag_deg: args.drag_deg };
     let mut hold = ClickHold::new(hold_cfg);
+    let mut agent_lasers = Lasers::default();
     let mut page_holds = [0, 1].map(|_| PageHold::new(hold_cfg));
     let mut euro = OneEuro::new(args.one_euro.0, args.one_euro.1);
     let mut euro_owner: Option<usize> = None;
@@ -1559,6 +1564,41 @@ fn run_inner(
                 // Where only pointers are shown, it takes the place of a wire.
                 if let Some(p) = pointers.iter_mut().find(|p| p.wire.is_none()) {
                     p.wire = Some((from, d, from.distance(to), bright));
+                }
+            }
+        }
+        // ---- the agents' lasers: from each orb to what its agent works on, if that is in view
+        if let Some(all) = orbs.as_ref() {
+            let page = files_page.filter(|k| retained.panels.contains_key(k));
+            let seen = |on: &Touched| {
+                let on_page = match (on, page) {
+                    (Touched::File(p), Some(k)) => files.on_page_as(p).iter().find_map(|id| {
+                        let (_, o) = retained.object(id).filter(|(m, o)| (*m, o.panel) == k)?;
+                        mpanels.outline(&k, o.rect)
+                    }),
+                    _ => None,
+                };
+                on_page.or_else(|| files.in_room(on))
+            };
+            let in_view = visible && anchor.is_some();
+            for o in all.iter() {
+                let Some(a) = team.get_mut(o.backend) else { continue };
+                let (new, at_work) = (std::mem::take(&mut a.touches), a.at_tool && a.busy);
+                let Some(b) = agent_lasers.frame(o.backend, now, new, at_work, |on| seen(on).filter(|_| in_view)) else { continue };
+                let way = b.on.middle - o.center;
+                let mut line = |from: Vec3, to: Vec3| {
+                    let Some(d) = (to - from).try_normalize() else { return };
+                    let rot = Quat::from_rotation_arc(Vec3::NEG_Z, d);
+                    scene.beams.push((Mat4::from_scale_rotation_translation(Vec3::new(1.0, 1.0, from.distance(to) * 0.5 + 0.001), rot, (from + to) * 0.5), LASER_AGENT.extend(1.0)));
+                };
+                let (from, to) = (o.center + way * b.part[0], o.center + way * b.part[1]);
+                b.path(o.center).windows(2).for_each(|p| line(p[0], p[1]));
+                if b.landed() {
+                    b.on.sides().for_each(|(from, to)| line(from, to));
+                }
+                // Where only pointers are shown, it takes the place of a wire. There is one.
+                if let (true, Some(d)) = (pointers.iter().all(|p| p.wire.is_none()), (to - from).try_normalize()) {
+                    pointers[0].wire = Some((from, d, from.distance(to), LASER_AGENT));
                 }
             }
         }
@@ -2614,10 +2654,15 @@ fn run_inner(
         });
         files.tend_agent(&mut team);
         if let Some(a) = team.get_mut(Backend::Local) {
+            let mut made = Vec::new();
             for c in a.desk.calls.try_iter() {
                 let done = if c.name == "keep" { files.agent_keeps().map(|p| p.display().to_string()) } else { files.agent_call(&c.name, &c.args, head) };
+                if c.name == "make" && done.is_ok() {
+                    made.push(files.newest());
+                }
                 let _ = c.reply.send(done);
             }
+            a.touches.extend(made);
         }
         if let Some(j) = keymap_rx.try_iter().last() {
             name_keys.set_keymap(&j);

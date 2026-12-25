@@ -71,6 +71,18 @@ pub fn summary(name: &str, a: &Value) -> String {
     }
 }
 
+/// The files and folders that a call is about, for the agent's laser.
+pub fn files(a: &Value) -> Vec<PathBuf> {
+    let Ok(home) = home() else { return Vec::new() };
+    let named = [&a["path"], &a["in"]].into_iter().chain(a["files"].as_array().into_iter().flatten());
+    named.filter_map(Value::as_str).filter_map(|t| path(t, &home).ok()).collect()
+}
+
+/// And the objects.
+pub fn objects(a: &Value) -> Vec<u64> {
+    ["id", "from", "to"].iter().filter_map(|k| a[k].as_u64().or_else(|| a[k].as_str()?.trim().parse().ok())).collect()
+}
+
 fn home() -> Result<PathBuf, String> {
     std::env::var_os("HOME").map(PathBuf::from).filter(|h| h.is_absolute()).ok_or("there is no home folder".into())
 }
@@ -312,6 +324,15 @@ mod tests {
         assert!(find("nowhere", &[d.clone()]).unwrap().starts_with("Nothing"));
         assert!(find(" ", &[d.clone()]).is_err());
         fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_call_tells_which_files_and_objects_it_is_about() {
+        let a = json!({ "path": "/srv/x", "files": ["/srv/a", "/srv/../b", 3], "from": 4, "to": "5", "id": "none" });
+        assert_eq!(files(&a), [Path::new("/srv/x"), Path::new("/srv/a")]);
+        assert_eq!(objects(&a), [4, 5]);
+        assert!(objects(&json!({ "to": "left" })).is_empty());
+        assert_eq!(files(&json!({ "path": "~/x" })), [home().unwrap().join("x")]);
     }
 
     #[test]

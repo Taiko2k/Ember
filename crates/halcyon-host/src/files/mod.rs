@@ -3027,7 +3027,7 @@ mod tests {
     }
 
     /// A new folder with `n` files "000.txt", ..., and an open object for it in hand 1.
-    fn open_folder(name: &str, n: usize) -> (Rig, PathBuf) {
+    pub(super) fn open_folder(name: &str, n: usize) -> (Rig, PathBuf) {
         let dir = std::env::temp_dir().join(format!("halcyon-{name}-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         for i in 0..n {

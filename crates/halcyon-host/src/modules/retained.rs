@@ -191,7 +191,6 @@ impl Retained {
     }
 
     /// An offered object by id, from any module.
-    #[cfg(test)]
     pub fn object(&self, id: &str) -> Option<(ModuleId, &Offer)> {
         self.objects.iter().find(|((_, oid), _)| oid == id).map(|((m, _), o)| (*m, o))
     }

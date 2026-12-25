@@ -5,7 +5,10 @@
 
 use std::path::PathBuf;
 
-use glam::{Quat, Vec3};
+use glam::{Quat, Vec2, Vec3};
+
+use crate::agent::event::Touched;
+use crate::agent::laser::Outline;
 use serde_json::{Value as Json, json};
 
 use super::gizmo::{Goal, Takes};
@@ -75,6 +78,27 @@ impl Files {
         };
         log::info!("[files] the agent: {call}");
         Ok(done)
+    }
+
+    /// The object that was made last.
+    pub fn newest(&self) -> Touched {
+        Touched::Object(self.next - 1)
+    }
+
+    /// Where in the room something is that an agent works on: an object, or a file in an open folder.
+    pub fn in_room(&self, on: &Touched) -> Option<Outline> {
+        let here = || self.objects.iter().filter(|(_, o)| o.body.real() && !o.menu_proxy);
+        let whole = |o: &super::Object| Outline::flat(o.body.place(Vec3::Z * (o.body.gap + 0.003), self.eye), o.body.shown_rot(self.eye), o.body.half + Vec2::splat(0.006));
+        match on {
+            Touched::Object(id) => here().find(|(i, _)| *i == id).map(|(_, o)| whole(o)),
+            Touched::File(p) => here().find(|(_, o)| matches!(&o.files[..], [f] if f == p)).map(|(_, o)| whole(o)).or_else(|| {
+                here().find_map(|(_, o)| {
+                    let i = o.open_folder()?.files.iter().position(|f| f.entry.path == *p)?;
+                    let at = o.page(None, &[])?.center(i)?;
+                    Some(Outline::flat(o.body.place(at.extend(o.body.gap + 0.003), self.eye), o.body.shown_rot(self.eye), super::Page::half_cell()))
+                })
+            }),
+        }
     }
 
     /// A folder for a file as it was before the agent wrote it. It is tidied in time.
@@ -335,7 +359,7 @@ impl Files {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{Rig, names, place};
+    use super::super::tests::{Rig, names, open_folder, place};
     use super::*;
 
     const HEAD: Vec3 = Vec3::new(0.0, 1.6, 0.0);
@@ -349,6 +373,34 @@ mod tests {
     /// The object that was made last.
     fn made(r: &Rig) -> u32 {
         r.files.next - 1
+    }
+
+    #[test]
+    fn what_the_agent_works_on_is_found_in_the_room() {
+        let dir = place("hands-laser");
+        let (a, b) = (dir.join("a.txt"), dir.join("b.txt"));
+        std::fs::write(&a, "a").unwrap();
+        std::fs::write(&b, "b").unwrap();
+        let mut r = Rig::new();
+        let file = |p: &std::path::Path| Touched::File(p.into());
+        assert!(r.files.in_room(&file(&a)).is_none());
+        let id = r.real(vec![a.clone()], HEAD - Vec3::Z);
+        let on = r.files.in_room(&file(&a)).unwrap();
+        assert!(on.middle.distance(r.body(id).pos) < 0.05 && on.edge.len() == 4);
+        assert_eq!(r.files.in_room(&Touched::Object(id)), Some(on));
+        assert!(r.files.in_room(&file(&b)).is_none() && r.files.in_room(&Touched::Object(id + 9)).is_none());
+        call(&mut r, "make", json!({ "kind": "text", "text": "x" })).unwrap();
+        assert_eq!(r.files.newest(), Touched::Object(made(&r)));
+        assert!(r.files.in_room(&r.files.newest()).is_some());
+        std::fs::remove_dir_all(dir).unwrap();
+        // In an open folder.
+        let (r, dir) = open_folder("hands-laser-open", 3);
+        let all = r.files.in_room(&file(&dir)).unwrap();
+        let at = |n: &str| r.files.in_room(&file(&dir.join(n))).expect("a file in the open folder");
+        assert!(at("000.txt").middle.distance(at("001.txt").middle) > 0.01);
+        assert!(at("000.txt").middle.distance(all.middle) < r.body(1).half.length());
+        assert!(r.files.in_room(&file(&dir.join("003.txt"))).is_none());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

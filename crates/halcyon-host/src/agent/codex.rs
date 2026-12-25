@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use serde_json::{Value, json};
 
 use super::Rpc;
-use super::event::{Ev, clip, summarize_thinking};
+use super::event::{Ev, clip, files, summarize_thinking};
 
 pub const DEFAULT_MODEL: &str = "gpt-6.2-sol";
 pub const DEFAULT_EFFORT: &str = "medium";
@@ -297,6 +297,10 @@ impl Session {
                 let id = item["id"].as_str().unwrap_or("").to_string();
                 if let Some((name, summary)) = tool_item(item) {
                     evs.push(Ev::Tool { id, name, summary });
+                    let on = files(item["changes"].as_array().into_iter().flatten().map(|c| &c["path"]));
+                    if !on.is_empty() {
+                        evs.push(Ev::Touches(on));
+                    }
                 }
             }
             "item/completed" => {

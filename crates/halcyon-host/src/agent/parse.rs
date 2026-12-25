@@ -3,6 +3,7 @@
 
 use serde_json::Value;
 
+use super::event::files;
 pub use super::event::{Ev, clip, summarize_thinking};
 
 pub fn parse_line(line: &str) -> Vec<Ev> {
@@ -32,6 +33,10 @@ pub fn parse_line(line: &str) -> Vec<Ev> {
                     Some("tool_use") => {
                         let name = b["name"].as_str().unwrap_or("tool");
                         out.push(Ev::Tool { id: b["id"].as_str().unwrap_or("").into(), name: name.into(), summary: tool_summary(name, &b["input"]) });
+                        let on = files(["file_path", "notebook_path", "path"].map(|k| &b["input"][k]));
+                        if !on.is_empty() {
+                            out.push(Ev::Touches(on));
+                        }
                     }
                     _ => {}
                 }
@@ -104,6 +109,13 @@ mod tests {
         assert!(evs.iter().any(|e| matches!(e, Ev::Approval { tool, .. } if tool == "Bash")));
         assert!(evs.iter().any(|e| matches!(e, Ev::ToolResult { error: false, .. })));
         assert!(matches!(evs.last(), Some(Ev::Result { ok: true, interrupted: false, .. })));
+    }
+
+    #[test]
+    fn a_tool_says_which_file_it_works_on() {
+        let evs = |input: &str| parse_line(&format!(r#"{{"type":"assistant","message":{{"content":[{{"type":"tool_use","id":"t","name":"Read","input":{input}}}]}}}}"#));
+        assert_eq!(evs(r#"{"file_path":"/a/b.txt"}"#)[1..], [Ev::Touches(vec![crate::agent::event::Touched::File("/a/b.txt".into())])]);
+        assert_eq!(evs(r#"{"command":"ls"}"#).len(), 1);
     }
 
     #[test]
