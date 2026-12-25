@@ -48,6 +48,8 @@ const CELL_H: f32 = 174.0;
 const CELL_GAP: f32 = 4.0;
 /// Files fade out over so much where there are more above or below, px.
 const FADE: f32 = 44.0;
+/// How much is left of a file that has an object out in the room.
+const OUT: f32 = 0.25;
 const PICTURE: f32 = 100.0;
 const ICON: f32 = 66.0;
 const NAME_CHARS: usize = 16;
@@ -472,22 +474,28 @@ impl FilePage {
                     continue;
                 };
                 cell = cell.hover(ui.fill("hover_fill")).press(ui.fill("press_fill"));
-                if item.out {
-                    cell = cell.border(2.0, ui.color("primary"));
-                }
                 if self.list.target.as_deref() == Some(&format!("i{i}")[..]) {
                     cell = cell.border(3.0, glow).fill(ui.fill("hover_fill"));
                 }
                 let cell = ui.add(sheet, cell);
                 let top = ui.add(cell, Div::new().size(PICTURE, PICTURE).no_shrink().center());
+                let left = if item.out { OUT } else { 1.0 };
+                let faint = |c: Rgba| { let [r, g, b, a] = c.with_alpha(left).0; format!("#{r:02X}{g:02X}{b:02X}{a:02X}") };
                 match &item.image {
-                    Some(id) => ui.icon(top, id, PICTURE, None),
-                    None => ui.icon(top, &item.icon, ICON, Some(&item.tint)),
+                    // A tint only makes a picture see-through.
+                    Some(id) => ui.icon(top, id, PICTURE, item.out.then(|| faint(Rgba([255; 4]))).as_deref()),
+                    None => {
+                        let tint = faint(ui.color(&item.tint));
+                        ui.icon(top, &item.icon, ICON, Some(&tint))
+                    }
                 };
+                let (name, sub) = (ui.text_style("app_name"), quiet.clone());
+                let name = TextStyle { color: name.color.with_alpha(left), ..name };
+                let sub = TextStyle { color: sub.color.with_alpha(left), ..sub };
                 for line in crate::pages::two_lines(&item.name, NAME_CHARS).iter().filter(|l| !l.is_empty()) {
-                    ui.label(cell, line, "app_name");
+                    ui.label_styled(cell, line, name.clone(), 0.0, false);
                 }
-                ui.label_styled(cell, &item.sub, quiet.clone(), 0.0, false);
+                ui.label_styled(cell, &item.sub, sub, 0.0, false);
                 self.targets.push((cell, Target::Item(i)));
             }
         } else if !self.list.message.is_empty() {
@@ -841,6 +849,28 @@ mod tests {
         p.pointer(Hand::Right, 600.0, 300.0, PointerKind::Scroll { dx: 0.0, dy: 2000.0 }, &mut out);
         p.output(true, &MainFrame::default(), &mut out);
         assert!(calls(&out)[0].1["first"].as_u64().unwrap() > 0);
+    }
+
+    #[test]
+    fn a_file_that_is_out_is_see_through() {
+        use halcyon_proto::display::Primitive;
+        for image in ["null", "\"cover:1\""] {
+            let mut p = FilePage::new();
+            let all = list(1, 3, 0, 3).replace("\"image\":null", &format!("\"image\":{image}"));
+            let mut all: serde_json::Value = serde_json::from_str(&all).unwrap();
+            all["items"][1]["out"] = json!(true);
+            p.set_list(&all.to_string()).unwrap();
+            let mut out = Output::default();
+            p.output(true, &MainFrame::default(), &mut out);
+            let [PanelUpdate::Set { desc, .. }] = &out.panels[..] else { panic!() };
+            let of = if image == "null" { "file:image" } else { "cover:1" };
+            let alphas: Vec<f32> = desc.display.prims.iter().filter_map(|p| if let Primitive::Image(i) = p { (i.id == of).then(|| i.tint.map_or(1.0, |t| t.a())) } else { None }).collect();
+            assert_eq!(alphas.len(), 3);
+            assert!(alphas[1] < 0.3 && alphas[0] > 0.9 && alphas[2] > 0.9, "{alphas:?}");
+            // Its name and size, and what is dark behind them.
+            let faint = desc.display.prims.iter().filter(|p| matches!(p, Primitive::Text(r) | Primitive::TextHalo { run: r, .. } if r.color.a() < 0.3)).count();
+            assert!(faint >= 4, "{faint}");
+        }
     }
 
     #[test]

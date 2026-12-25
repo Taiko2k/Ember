@@ -965,7 +965,7 @@ mod tests {
         let folder = h.r.real(vec![h.dir.clone()], Vec3::new(-0.6, 1.2, -1.0));
         let entry = super::super::Entry { path: h.dir.join("a.txt"), name: "a.txt".into(), kind: super::super::Kind::Document };
         let at = glam::Vec2::ZERO;
-        h.r.files.tile_drag = Some(super::super::TileDrag { hand: R, folder, entry, origin: at, start: at, at, moved: false });
+        h.r.files.tile_drag = Some(super::super::TileDrag { hand: R, folder, entry, origin: at, start: at, at, moved: false, since: h.r.now });
         h.flick(DOWN);
         assert_eq!(h.r.files.take_recall(), Some(R));
         let id = h.r.files.held_by(R).unwrap();

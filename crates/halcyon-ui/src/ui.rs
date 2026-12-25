@@ -1160,7 +1160,7 @@ impl Ui {
                 let y = rect.y + ((rect.h - s[1]) * 0.5).max(0.0);
                 let runs = l.glyph_runs(&self.fonts, rect.x, y, rect.w, *align, style);
                 if let Some((color, blur)) = self.halo {
-                    out.extend(runs.iter().map(|run| Primitive::TextHalo { run: GlyphRun { color, ..run.clone() }, blur }));
+                    out.extend(runs.iter().map(|run| Primitive::TextHalo { run: GlyphRun { color: color.with_alpha(run.color.a()), ..run.clone() }, blur }));
                 }
                 out.extend(runs.into_iter().map(Primitive::Text));
             }

@@ -258,14 +258,16 @@ pub struct Menu {
     pub since: f64,
     pub second_since: f64,
     pub interacted: f64,
-    /// The closest that a laser has come to it, m, and since when all are clearly further away.
+    /// Whose laser it goes by: of the hand that opened it, or was on it since.
+    pub hand: usize,
+    /// The closest that this laser has come to it, m, and since when it is clearly further away.
     pub nearest: f32,
     pub left: Option<f64>,
 }
 
 impl Menu {
     pub fn new(items: Vec<Item>, name: (String, bool), now: f64) -> Self {
-        Self { items, place: Place::default(), second: None, text: None, name, alone: None, settings: None, from_settings: false, since: now, second_since: now, interacted: now, nearest: f32::INFINITY, left: None }
+        Self { items, place: Place::default(), second: None, text: None, name, alone: None, settings: None, from_settings: false, since: now, second_since: now, interacted: now, hand: 0, nearest: f32::INFINITY, left: None }
     }
 
     /// A list or a text box for an input of a gizmo.

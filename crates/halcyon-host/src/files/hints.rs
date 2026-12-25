@@ -235,7 +235,7 @@ impl Files {
         let Some(id) = self.over[hand].or(self.on_node[hand].map(|n| n.0)).or(self.on_tile[hand].map(|t| t.0)) else {
             if let Some(folder) = self.item_on_page(hand).filter(|_| !speaking) {
                 out.press(if folder { "Open" } else { "Menu" });
-                out.add(Button::Trigger, Way::Hold, "Drag out");
+                out.add(Button::Trigger, Way::Hold, if folder { "Menu, or drag" } else { "Drag out" });
             }
             return;
         };
@@ -254,7 +254,7 @@ impl Files {
                 (_, _, Some((_, tile))) => {
                     if let Some(f) = o.open_folder().and_then(|f| f.files.get(tile)) {
                         out.press(if f.entry.kind == Kind::Folder { "Open" } else { "Menu" });
-                        out.add(Button::Trigger, Way::Hold, "Take out");
+                        out.add(Button::Trigger, Way::Hold, if f.entry.kind == Kind::Folder { "Menu, or drag" } else { "Take out" });
                     }
                 }
                 _ => {}

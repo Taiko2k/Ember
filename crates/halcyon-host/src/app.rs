@@ -1935,7 +1935,7 @@ fn run_inner(
         }
         // Hover haptics: a new Halcyon control (dock object) or the orb under a laser.
         for h in 0..2 {
-            let obj = mhit[h].filter(|_| !files.carries(h)).and_then(|(k, xy, _, _)| retained.object_at(k.0, k.1, xy.0, xy.1).map(|o| (k, o.object.id.clone())));
+            let obj = mhit[h].filter(|m| !files.carries(h) && (Some(m.0) != files_page || files.has_page(h))).and_then(|(k, xy, _, _)| retained.object_at(k.0, k.1, xy.0, xy.1).map(|o| (k, o.object.id.clone())));
             // The dashboard pulses for its window-mode / window-scale controls itself.
             let own_haptic = obj.as_ref().is_some_and(|(_, id)| id.starts_with("window-mode-") || id == "window-scale");
             if obj.is_some() && obj != last_hover_obj[h] && !own_haptic {
@@ -2166,8 +2166,9 @@ fn run_inner(
         }
         // ---- module panel hover (Enter / Move / Leave)
         for h in 0..2 {
-            // What carries a file only shows where that goes.
-            let cur = mhit[h].filter(|_| !files.carries(h)).map(|m| (m.0, m.1));
+            // What carries a file only shows where that goes, and two lasers do not fight over the
+            // file manager.
+            let cur = mhit[h].filter(|m| !files.carries(h) && (Some(m.0) != files_page || files.has_page(h))).map(|m| (m.0, m.1));
             let prev = mod_hover[h];
             match (prev, cur) {
                 (Some((pk, _)), Some((ck, xy))) if pk == ck => {

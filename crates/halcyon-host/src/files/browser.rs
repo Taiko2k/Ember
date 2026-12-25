@@ -150,6 +150,7 @@ struct Press {
     entry: Entry,
     px: (f32, f32),
     at: Vec3,
+    since: f64,
 }
 
 struct Row {
@@ -358,11 +359,11 @@ pub(super) struct Browser {
     /// A laser is on the drawer of gizmos.
     on_drawer: bool,
     press: Option<Press>,
-    /// What a drop would go to, and files that are out in a hand, as the page shows them.
+    /// What a drop would go to, and files that have an object in the room, as the page shows them.
     aimed: Option<(On, Action)>,
     out: Vec<PathBuf>,
     dragged: Option<PathBuf>,
-    /// Hands with a file, whose lasers look at nothing.
+    /// Hands with a file, whose lasers look at nothing, and one that leaves the page to the other.
     carrying: [bool; 2],
     wanted: [Option<PathBuf>; 2],
     /// Wanted, and in the preview.
@@ -509,6 +510,11 @@ impl Browser {
             }
         }
         self.called = true;
+    }
+
+    /// Of a folder that is on show.
+    pub(super) fn visit_here(&mut self, folder: PathBuf, now: f64) {
+        self.go(folder, now);
     }
 
     fn step(&mut self, back: bool, now: f64) {
@@ -841,6 +847,10 @@ impl Files {
     /// Whether the page is there. Before the lasers.
     pub fn show_page(&mut self, open: bool) {
         self.browser.set_open(open, self.now);
+        // Nor does the menu of one of its files stay without it.
+        if !open && self.menu.as_ref().is_some_and(|m| self.objects.get(&m.0).is_some_and(|o| o.menu_proxy && o.source.as_ref().is_some_and(|s| s.0 == PAGE))) {
+            self.close_menu();
+        }
         self.browser.spots = [None; 2];
         self.browser.on_drawer = false;
     }
@@ -861,6 +871,13 @@ impl Files {
         b.spots[hand] = b.open.then(|| Spot { on: On::parse(object, b.generation, b.visit), px, at });
     }
 
+    /// Whether what this hand's laser is on lights up there. With both on the page only one does:
+    /// the one that was clicked with last.
+    pub fn has_page(&self, hand: usize) -> bool {
+        let other = 1 - hand;
+        self.clicked != other || self.browser.spots[other].is_none() || self.carries(other)
+    }
+
     /// Once per frame, after the lasers: what is dragged follows, and the page learns what a drop
     /// would do.
     pub fn frame_page(&mut self) {
@@ -874,9 +891,9 @@ impl Files {
         if self.browser.aimed != was {
             self.browser.news[0] = true;
         }
-        self.browser.carrying = [0, 1].map(|h| self.carries(h));
+        self.browser.carrying = [0, 1].map(|h| self.carries(h) || !self.has_page(h));
         self.browser.wired = self.node.as_ref().is_some_and(|n| matches!(n.node, Node::Input(_)));
-        let out: Vec<PathBuf> = self.objects.values().filter(|o| matches!(o.body.state, State::Held { .. } | State::Transient { .. })).flat_map(|o| o.files.iter().cloned()).collect();
+        let out: Vec<PathBuf> = self.objects.values().filter(|o| !o.menu_proxy && (o.body.real() || matches!(o.body.state, State::Transient { .. }))).flat_map(|o| o.files.iter().cloned()).collect();
         if self.browser.open && out != self.browser.out {
             self.browser.out = out;
             self.browser.news[0] = true;
@@ -1016,10 +1033,11 @@ impl Files {
         if self.holding(hand) {
             return false;
         }
+        let since = self.now;
         let b = &mut self.browser;
         let Some(Spot { on: On::Item(i), px, at }) = b.spots[hand] else { return false };
         let Some(entry) = b.rows.get(i).map(|r| r.entry.clone()) else { return false };
-        b.press = Some(Press { hand, entry, px, at });
+        b.press = Some(Press { hand, entry, px, at, since });
         true
     }
 
@@ -1037,6 +1055,18 @@ impl Files {
     /// What the trigger is held on in the page, before it is dragged.
     pub(super) fn take_press(&mut self) -> Option<(PathBuf, Vec3)> {
         self.browser.press.take().map(|p| (p.entry.path, p.at))
+    }
+
+    /// Where the menu for this point of the page stands: in front of it, as it is curved.
+    fn before_page(&self, at: Vec3) -> Vec3 {
+        at + (self.eye - at).normalize_or_zero() * MENU_FRONT
+    }
+
+    /// The folder that the trigger has been held on since then or longer, and where its menu
+    /// stands. The press is over with that.
+    pub(super) fn held_on_page(&mut self, since: f64) -> Option<(usize, PathBuf, Vec3)> {
+        let p = self.browser.press.take_if(|p| p.entry.kind == Kind::Folder && p.since <= since)?;
+        Some((p.hand, p.entry.path, self.before_page(p.at)))
     }
 
     fn drag_from_page(&mut self) {
@@ -1085,11 +1115,7 @@ impl Files {
             self.feel.push(Feel::Click(p.hand));
         } else {
             let path = p.entry.path;
-            // In front of the page, which is curved and would cut through the menu.
-            let at = p.at + (self.eye - p.at).normalize_or_zero() * MENU_FRONT;
-            let id = self.add(vec![path.clone()], at, Some(self.eye), State::Resting, self.now, Some((PAGE, path)));
-            self.objects.get_mut(&id).unwrap().menu_proxy = true;
-            self.open_menu(p.hand, id);
+            self.open_proxy(p.hand, path, p.entry.kind, self.before_page(p.at), PAGE);
         }
         true
     }
@@ -1482,7 +1508,7 @@ mod tests {
             let at = |x: f32| o.body.place(center + Vec3::X * x, r.files.eye);
             let half = side.half_m().x;
             // On the file, on the menu, and further and further beside that.
-            [o.body.pos, at(0.0), at(half + 0.05), at(half + 0.2), at(half + 0.6)]
+            [o.body.pos, at(0.0), at(half + 0.03), at(half + 0.08), at(half + 0.6)]
         };
         let [file, menu, near, far, further] = open(&mut r);
         assert!(aim(&mut r, file, 20) && aim(&mut r, menu, 900), "it stays while the laser is on it, for longer than it does by itself");
@@ -1503,6 +1529,127 @@ mod tests {
         assert!(aim(&mut r, far, 60));
         r.files.menu.as_mut().unwrap().1.text = None;
         assert!(!aim(&mut r, far, 20));
+    }
+
+    /// Aims the right laser at an item of the open menu, with something else in front of that.
+    fn on_row(r: &mut Rig, id: &str) {
+        let (object, m) = r.files.menu.as_ref().unwrap();
+        let o = &r.files.objects[object];
+        let (side, center, _) = o.beside(Some(m))[0].take().unwrap();
+        let row = side.center(m.items.iter().position(|i| i.id == id).unwrap()).unwrap();
+        let to = o.body.place(center + row.extend(0.0), r.files.eye);
+        let rot = Quat::from_rotation_arc(Vec3::NEG_Z, (to - HAND.0).normalize());
+        r.files.point(1, (HAND.0, rot), 0.2);
+    }
+
+    #[test]
+    fn a_panel_in_front_does_not_keep_the_laser_off_the_menu() {
+        let mut r = Rig::new("menu-behind");
+        r.press("new.txt");
+        r.release();
+        on_row(&mut r, super::super::menu::TRASH);
+        assert!(r.files.press(1));
+        assert!(r.files.menu.as_ref().unwrap().1.second.is_some(), "it asks first");
+    }
+
+    #[test]
+    fn a_press_elsewhere_or_no_page_closes_the_menu() {
+        let mut r = Rig::new("menu-press");
+        let open = |r: &mut Rig| {
+            r.press("new.txt");
+            r.release();
+            assert!(r.files.menu.is_some());
+        };
+        open(&mut r);
+        r.files.menu.as_mut().unwrap().1.text = Some(super::super::name::TextBox::new("new.txt", false));
+        assert!(!r.files.press(1) && r.files.menu.is_some(), "a key of the keyboard");
+        r.files.menu.as_mut().unwrap().1.text = None;
+        assert!(!r.files.press(0), "it still does what it is for");
+        assert!(r.files.menu.is_none());
+        open(&mut r);
+        r.files.show_page(false);
+        assert!(r.files.menu.is_none());
+    }
+
+    #[test]
+    fn the_other_laser_does_not_keep_the_menu() {
+        let mut r = Rig::new("menu-other");
+        r.press("new.txt");
+        r.release();
+        r.on = None;
+        for _ in 0..30 {
+            // The one that opened it goes away; the other one rests a little beside it.
+            r.files.menu_off = [Some(0.02), Some(0.3)];
+            if let Some((_, m)) = &mut r.files.menu {
+                m.nearest = m.nearest.min(0.05);
+            }
+            r.frame();
+        }
+        assert!(r.files.menu.is_none());
+    }
+
+    #[test]
+    fn of_two_lasers_the_one_that_clicked_last_has_the_page() {
+        let mut r = Rig::new("two");
+        let (old, new) = (r.item("old.txt"), r.item("new.txt"));
+        let aim = |r: &mut Rig, left: bool| {
+            r.files.show_page(true);
+            if left {
+                r.files.on_page(0, Some(&old), (300.0, 100.0), TIP);
+            }
+            r.files.on_page(1, Some(&new), (100.0, 100.0), TIP);
+            r.files.frame_page();
+            [0, 1].map(|h| r.files.has_page(h))
+        };
+        assert_eq!(aim(&mut r, true), [false, true]);
+        assert!(!r.files.press(0));
+        assert_eq!(aim(&mut r, true), [true, false]);
+        assert_eq!(r.files.browser.wanted[PreviewOwner::Browser as usize], Some(r.home("old.txt")));
+        assert!(aim(&mut r, false)[1], "alone it has it");
+        r.files.press(1);
+        assert_eq!(aim(&mut r, true), [false, true]);
+        assert_eq!(r.files.browser.wanted[PreviewOwner::Browser as usize], Some(r.home("new.txt")));
+    }
+
+    #[test]
+    fn what_has_an_object_in_the_room_is_marked_until_that_is_gone() {
+        let mut r = Rig::new("marked");
+        let marked = |r: &Rig| r.page()["items"].as_array().unwrap().iter().filter(|i| i["out"] == json!(true)).map(|i| i["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        r.press("new.txt");
+        r.release();
+        r.frame();
+        assert!(marked(&r).is_empty(), "a menu is no object");
+        r.files.close_menu();
+        r.press("new.txt");
+        r.point(None);
+        assert_eq!(marked(&r), ["new.txt"], "on its way out");
+        r.release();
+        r.until(|f| f.objects.values().all(|o| o.body.state == State::Resting) && f.objects.len() == 1);
+        assert_eq!(marked(&r), ["new.txt"], "let go in the room");
+        let now = r.now;
+        r.files.objects.values_mut().for_each(|o| o.body.vanish(now));
+        r.frame();
+        assert!(marked(&r).is_empty());
+    }
+
+    #[test]
+    fn a_long_press_on_a_folder_opens_its_menu() {
+        let mut r = Rig::new("folder-menu");
+        r.press("Music");
+        r.px += 20.0;
+        for _ in 0..60 {
+            r.frame();
+        }
+        let ids = |r: &Rig| r.files.menu.as_ref().unwrap().1.items.iter().map(|i| i.id.clone()).collect::<Vec<_>>();
+        use super::super::menu::{CONTENTS, OPEN, TRASH};
+        assert!(ids(&r).contains(&TRASH.to_string()) && !ids(&r).contains(&CONTENTS.to_string()));
+        let folder = r.files.browser.folder.clone();
+        r.release();
+        assert!(r.files.menu.is_some() && r.files.browser.folder == folder, "letting go does nothing more");
+        r.on = None;
+        on_row(&mut r, OPEN);
+        assert!(r.files.press(1));
+        r.until(|f| f.browser.folder.ends_with("Music") && f.objects.is_empty());
     }
 
     #[test]

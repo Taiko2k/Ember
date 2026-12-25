@@ -148,8 +148,10 @@ const FADE: f64 = 0.12;
 const MENU_IDLE: f64 = 8.0;
 /// The menu of a file in the file manager closes once the laser is this much further from it than it
 /// has been, m, for this long, s. On the way to the menu it only comes closer.
-const MENU_AWAY: f32 = 0.10;
+const MENU_AWAY: f32 = 0.05;
 const MENU_AWAY_S: f64 = 0.15;
+/// The trigger held this long on a folder without a drag opens its menu, s.
+const FOLDER_HOLD: f64 = 0.5;
 /// How long a note beside an object stays: that something is on its way, or that it failed, s.
 const NOTE_S: f64 = 2.5;
 const PROBLEM_S: f64 = 8.0;
@@ -196,6 +198,7 @@ struct TileDrag {
     start: Vec2,
     at: Vec2,
     moved: bool,
+    since: f64,
 }
 
 struct Solo {
@@ -577,6 +580,8 @@ pub struct Files {
     pull: Option<Pull>,
     node: Option<NodeDrag>,
     tile_drag: Option<TileDrag>,
+    /// The hand whose trigger went down last.
+    clicked: usize,
     tile_returned: bool,
     browser: browser::Browser,
     /// So many drags there have been.
@@ -701,6 +706,7 @@ impl Files {
             pull: None,
             node: None,
             tile_drag: None,
+            clicked: 1,
             tile_returned: false,
             browser: browser::Browser::new(),
             drags: 0,
@@ -1359,6 +1365,7 @@ impl Files {
             menu.interacted = now;
         }
         self.leave_menu(now);
+        self.hold_folder();
         if self.menu.as_ref().is_some_and(|(id, menu)| {
             !self.objects.get(id).is_some_and(|o| o.body.real()) || menu.alone.is_none() && now - menu.interacted >= MENU_IDLE
         }) {
@@ -1386,13 +1393,17 @@ impl Files {
         let (id, m) = self.menu.as_ref()?;
         let o = self.objects.get(id).filter(|o| o.menu_proxy)?;
         let panels = o.beside(Some(m)).into_iter().flatten().map(|(side, center, _)| (center, side.half_m()));
-        panels.chain([(Vec3::ZERO, o.body.half)]).map(|(center, half)| o.body.off(at, center, half, self.eye)).reduce(f32::min)
+        panels.map(|(center, half)| o.body.off(at, center, half, self.eye)).reduce(f32::min)
     }
 
-    /// The menu of a file in the file manager goes when the lasers have left it.
+    /// The menu of a file in the file manager goes when the laser has left it. That of the other
+    /// hand, which may rest anywhere, only counts once it has been on the menu.
     fn leave_menu(&mut self, now: f64) {
-        let Some(off) = self.menu_off.into_iter().flatten().reduce(f32::min) else { return };
         let Some((_, m)) = &mut self.menu else { return };
+        if self.menu_off[m.hand] != Some(0.0) && self.menu_off[1 - m.hand] == Some(0.0) {
+            m.hand = 1 - m.hand;
+        }
+        let Some(off) = self.menu_off[m.hand] else { return };
         if off == 0.0 {
             m.interacted = now;
         }
@@ -1455,6 +1466,9 @@ impl Files {
                 found.push(((*id, if button { Part::Bar(bar) } else { Part::Blank }), d));
             }
             let Some((_, m)) = self.menu.as_ref().filter(|m| m.0 == *id) else { continue };
+            // The one of a file in the file manager is seen through the panels without a plate, such
+            // as the rail, so none of them is in its way.
+            let limit = if o.menu_proxy { f32::INFINITY } else { limit };
             for (k, (side, center, _)) in o.beside(Some(m)).into_iter().enumerate().filter_map(|(k, s)| Some((k, s?))) {
                 if let Some((d, on)) = o.body.beside(at, center, side.half_m(), self.eye).filter(|h| h.0 <= limit) {
                     let part = side.part_at(on).map_or(Part::Blank, if k == 0 { Part::Item } else { Part::Answer });
@@ -1831,7 +1845,9 @@ impl Files {
         o.note = None;
         let name = (o.about.name.clone(), o.about.kind == Kind::Folder);
         self.writing = None;
-        self.menu = Some((id, Menu::new(self.menu_items(id), name, self.now)));
+        let mut menu = Menu::new(self.menu_items(id), name, self.now);
+        menu.hand = hand;
+        self.menu = Some((id, menu));
         self.ask_offers(id);
         self.feel.push(Feel::Click(hand));
         log::info!("[files] menu of object {id} opened");
@@ -1863,7 +1879,7 @@ impl Files {
         if !o.moved.is_empty() {
             items.insert(at, menu::undo(o.moved.len()));
         }
-        if o.holds_files() {
+        if o.holds_files() && !o.menu_proxy {
             items.insert(at, menu::contents(o.only_files));
         }
         items
@@ -2063,7 +2079,14 @@ impl Files {
 
     /// The trigger went down with the hand at a menu or a three-dot button; true if it was.
     pub fn press(&mut self, hand: usize) -> bool {
-        let Some((id, part)) = self.on_part[hand] else { return false };
+        self.clicked = hand;
+        let on = self.on_part[hand];
+        // Anywhere else it closes the menu of a file in the file manager, and does what it does there.
+        // A name is typed on a keyboard that is pressed too.
+        if self.menu.as_ref().is_some_and(|(id, m)| m.text.is_none() && on.is_none_or(|p| p.0 != *id) && self.objects.get(id).is_some_and(|o| o.menu_proxy)) {
+            self.close_menu();
+        }
+        let Some((id, part)) = on else { return false };
         let now = self.now;
         if let Some((_, menu)) = self.menu.as_mut().filter(|m| m.0 == id) {
             menu.interacted = now;
@@ -2162,6 +2185,12 @@ impl Files {
         }
         if item == menu::UNDO {
             return self.move_back(id);
+        }
+        if item == menu::OPEN
+            && let Some((from, folder)) = self.objects.get(&id).filter(|o| o.menu_proxy && o.is_folder()).and_then(|o| o.source.clone())
+        {
+            // Where it was pressed, like a click.
+            return if from == browser::PAGE { self.browser.visit_here(folder, now) } else { self.browse_folder(from, folder) };
         }
         let Some(o) = self.objects.get_mut(&id) else { return };
         let (job, text) = match item {
@@ -2330,7 +2359,7 @@ impl Files {
             let Some(entry) = o.open_folder().and_then(|f| f.files.get(tile)).map(|f| f.entry.clone()) else { return false };
             let Some(origin) = o.page(None, &[]).and_then(|p| p.center(tile)) else { return false };
             let start = self.tile_aim[hand].unwrap_or(origin);
-            self.tile_drag = Some(TileDrag { hand, folder, entry, origin, start, at: start, moved: false });
+            self.tile_drag = Some(TileDrag { hand, folder, entry, origin, start, at: start, moved: false, since: self.now });
             return true;
         }
         self.on_node[hand].is_some_and(|(id, node)| self.drag_node(hand, id, node))
@@ -2380,9 +2409,34 @@ impl Files {
         } else {
             let at = o.body.place(drag.origin.extend(0.02), self.eye);
             let path = drag.entry.path;
-            let id = self.add(vec![path.clone()], at, Some(self.eye), State::Resting, self.now, Some((drag.folder, path)));
-            self.objects.get_mut(&id).unwrap().menu_proxy = true;
-            self.open_menu(drag.hand, id);
+            self.open_proxy(drag.hand, path, drag.entry.kind, at, drag.folder);
+        }
+    }
+
+    /// The menu of a file or folder that is no object itself, but in the page or an open folder.
+    fn open_proxy(&mut self, hand: usize, path: PathBuf, kind: Kind, at: Vec3, from: u32) {
+        let id = self.add(vec![path.clone()], at, Some(self.eye), State::Resting, self.now, Some((from, path)));
+        let o = self.objects.get_mut(&id).unwrap();
+        o.menu_proxy = true;
+        if kind == Kind::Folder {
+            // A click opens it, so the disk may not have said yet that it is one.
+            (o.about.kind, o.about.label) = (kind, "Folder".into());
+            o.reshape();
+        }
+        self.open_menu(hand, id);
+    }
+
+    /// The trigger is held on a folder and doesn't drag it: its menu opens. Letting go does nothing
+    /// then.
+    fn hold_folder(&mut self) {
+        let now = self.now;
+        if let Some((hand, path, at)) = self.held_on_page(now - FOLDER_HOLD) {
+            return self.open_proxy(hand, path, Kind::Folder, at, browser::PAGE);
+        }
+        let Some(d) = self.tile_drag.take_if(|d| !d.moved && d.entry.kind == Kind::Folder && now - d.since >= FOLDER_HOLD) else { return };
+        if let Some(o) = self.objects.get(&d.folder).filter(|o| o.body.real() && o.expanded) {
+            let at = o.body.place(d.origin.extend(0.02), self.eye);
+            self.open_proxy(d.hand, d.entry.path, Kind::Folder, at, d.folder);
         }
     }
 
