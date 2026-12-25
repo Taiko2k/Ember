@@ -121,6 +121,26 @@ fn converter_gizmo_pictures() {
     shot(&mut r, "run", Vec2::new(780.0, 640.0), Vec2::new(200.0, 400.0));
 }
 
+#[test]
+#[ignore = "needs a GPU, and writes pictures"]
+fn folder_gizmo_pictures() {
+    let out = from("HALCYON_GIZMO_OUT");
+    let (mut r, dir) = super::tests::open_folder("folder-pictures", 14);
+    let icons = r.files.icons.clone();
+    let mut prims = vec![ground(Vec2::new(1000.0, 560.0))];
+    r.files.node = None;
+    r.files.on_node = [None; 2];
+    let open = r.body(1).half / EM * PX;
+    put(&mut r, 1, Vec2::new(60.0, 60.0) + open, &mut prims);
+    r.files.objects.get_mut(&1).unwrap().expanded = false;
+    r.files.objects.get_mut(&1).unwrap().reshape();
+    put(&mut r, 1, Vec2::new(780.0, 180.0), &mut prims);
+    r.files.on_node[0] = Some((1, Node::Contents));
+    put(&mut r, 1, Vec2::new(780.0, 420.0), &mut prims);
+    save(prims, Vec2::new(1000.0, 560.0), &icons, &out.join("folder.png"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A made-up view over hills: bright and dark parts, and something to see everywhere.
 pub(super) fn hills(w: u32, h: u32) -> image::RgbImage {
     let (wf, hf) = (w as f32, h as f32);

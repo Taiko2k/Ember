@@ -161,6 +161,7 @@ impl Files {
                 Some(i) => Fit::No(i.design.wants()),
                 None => no("That doesn't go there"),
             },
+            (Node::Contents, Stuff::Gizmo(_)) => no("Use the copy node"),
             (Node::Move, Stuff::Gizmo(g)) if node != Some(Node::Output) && !g.shown().iter().any(|i| g.inputs[*i].design.moves && node.is_none_or(|n| n == Node::Input(*i))) => no("Use the copy node"),
             (_, Stuff::Gizmo(g)) => match node {
                 Some(Node::Input(i)) if takes(&g.inputs[i], a) => Fit::Yes,

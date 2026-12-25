@@ -341,6 +341,38 @@ fn a_tool_is_used_and_its_result_goes_back_to_the_model() {
     assert!(matches!(turn(&rx).last(), Some(Ev::Result { text, .. }) if text == "Result: Error: no"));
 }
 
+/// Ollama's words for a call that was cut off.
+fn cut_off() -> String {
+    json!({ "error": "invalid arguments in call to tool \"add\": invalid character '<' looking for beginning of value\nrepair failed to produce valid JSON arguments" }).to_string()
+}
+
+#[test]
+fn a_call_that_ollama_cannot_read_is_asked_for_again() {
+    fn once(path: &str, v: &Value) -> Vec<String> {
+        let last = v["messages"].as_array().and_then(|m| m.last()).map(|m| m["content"].as_str().unwrap_or_default().to_string());
+        match last {
+            Some(t) if path == "/api/chat" && t.starts_with("[Halcyon]") => vec![part("Done.", true)],
+            Some(_) if path == "/api/chat" => vec![cut_off()],
+            _ => usual_replies(path, v),
+        }
+    }
+    let (address, _asked) = ollama(once, Duration::ZERO);
+    let (tx, rx, _) = start(address);
+    tx.send(Session.send_user("add them").remove(0)).unwrap();
+    let evs = turn(&rx);
+    assert!(matches!(evs.last(), Some(Ev::Result { ok: true, text, .. }) if text == "Done."), "{evs:?}");
+
+    fn never(path: &str, v: &Value) -> Vec<String> {
+        if path == "/api/chat" { vec![cut_off()] } else { usual_replies(path, v) }
+    }
+    let (address, asked) = ollama(never, Duration::ZERO);
+    let (tx, rx, _) = start(address);
+    tx.send(Session.send_user("add them").remove(0)).unwrap();
+    let evs = turn(&rx);
+    assert!(matches!(evs.last(), Some(Ev::Result { ok: false, text, .. }) if !text.contains("JSON")), "{evs:?}");
+    assert_eq!(asked.try_iter().filter(|a| a.0 == "/api/chat" && a.1["messages"].as_array().is_some_and(|m| !m.is_empty())).count(), 1 + AGAIN);
+}
+
 #[test]
 fn a_real_file_is_only_written_after_the_user_has_allowed_it() {
     let (address, _asked) = ollama(uses_a_tool, Duration::ZERO);

@@ -1161,7 +1161,7 @@ impl Files {
         if let Some(n) = self.node.as_ref().filter(|n| n.hand == hand) {
             return Some(match n.out {
                 Some(id) => (id, Action::Move),
-                None => (n.object, if n.node == Node::Move { Action::Move } else { Action::Copy }),
+                None => (n.object, if matches!(n.node, Node::Move | Node::Contents) { Action::Move } else { Action::Copy }),
             });
         }
         let pull = self.pull.as_ref().filter(|p| p.hand == hand && p.folder.is_none())?;
@@ -1180,7 +1180,7 @@ impl Files {
         let wire = self.node.as_ref().filter(|n| n.hand == hand && n.out.is_none());
         let fits = match (&o.stuff, wire) {
             (Stuff::Files, Some(_)) if action == Action::Copy => !o.busy,
-            (Stuff::Files, Some(_)) => !o.busy && !o.files.iter().any(|f| folder.starts_with(f) || !o.only_files && f.parent() == Some(&folder)),
+            (Stuff::Files, Some(n)) => !o.busy && !o.files.iter().any(|f| folder.starts_with(f) || !o.only_files && n.node != Node::Contents && f.parent() == Some(&folder)),
             (Stuff::Files, None) => self.may_move(id, &folder),
             (Stuff::Folder(_) | Stuff::Text(_), Some(_)) => !o.busy,
             (Stuff::Gizmo(_), Some(n)) => n.node == Node::Output,
@@ -1226,6 +1226,7 @@ impl Files {
     /// A wire was let go over the page: like over a folder object.
     pub(super) fn wire_to_page(&mut self, id: u32, node: Node, folder: PathBuf) {
         match self.objects.get(&id).map(|o| &o.stuff) {
+            _ if node == Node::Contents => self.empty_into(id, folder),
             Some(Stuff::Files) => self.put_files(id, folder, node == Node::Move, false),
             Some(Stuff::Folder(_) | Stuff::Text(_)) => self.write_into(id, folder, node == Node::Move),
             Some(Stuff::Gizmo(_)) => self.set_goal(id, Goal::Folder(folder)),

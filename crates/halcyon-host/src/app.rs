@@ -4198,7 +4198,7 @@ fn wall_clock() -> (i64, i32) {
 fn wire_color(node: crate::files::Node) -> Vec3 {
     match node {
         crate::files::Node::Copy => LASER_AMBER_HIT.truncate(),
-        crate::files::Node::Move => WIRE_RED,
+        crate::files::Node::Move | crate::files::Node::Contents => WIRE_RED,
         crate::files::Node::Input(_) | crate::files::Node::Output | crate::files::Node::Shot => WIRE_CYAN,
     }
 }
@@ -4227,7 +4227,7 @@ enum Aim {
 }
 
 fn parse_aim(t: &str) -> Result<Aim, String> {
-    let bad = || format!("bad aim target {t:?} (dock:X,Y | panel:P,X,Y | win:N,X,Y | at:X,Y,Z | file:N[,TILE] | node:N | move:N | in:N,INPUT | out:N | button:N,BUTTON | crop:N,X,Y | bar:N,BAR | dots:N | settings:N | menu:N,ITEM | answer:N,BUTTON | default)");
+    let bad = || format!("bad aim target {t:?} (dock:X,Y | panel:P,X,Y | win:N,X,Y | at:X,Y,Z | file:N[,TILE] | node:N | move:N | contents:N | in:N,INPUT | out:N | button:N,BUTTON | crop:N,X,Y | bar:N,BAR | dots:N | settings:N | menu:N,ITEM | answer:N,BUTTON | default)");
     let (kind, rest) = t.split_once(':').ok_or_else(bad)?;
     let n: Vec<f64> = rest.split(',').map(|v| v.trim().parse::<f64>()).collect::<Result<_, _>>().map_err(|_| bad())?;
     match (kind, n.as_slice()) {
@@ -4238,6 +4238,7 @@ fn parse_aim(t: &str) -> Result<Aim, String> {
         ("file", [n, t]) if *n >= 0.0 && *t >= 0.0 => Ok(Aim::File(*n as usize, Some(*t as usize))),
         ("node", [n]) if *n >= 0.0 => Ok(Aim::Node(*n as usize, crate::files::Node::Copy)),
         ("move", [n]) if *n >= 0.0 => Ok(Aim::Node(*n as usize, crate::files::Node::Move)),
+        ("contents", [n]) if *n >= 0.0 => Ok(Aim::Node(*n as usize, crate::files::Node::Contents)),
         ("in", [n, i]) if *n >= 0.0 && *i >= 0.0 => Ok(Aim::Node(*n as usize, crate::files::Node::Input(*i as usize))),
         ("out", [n]) if *n >= 0.0 => Ok(Aim::Node(*n as usize, crate::files::Node::Output)),
         ("button", [n, i]) if *n >= 0.0 && *i >= 0.0 => Ok(Aim::Button(*n as usize, *i as usize)),

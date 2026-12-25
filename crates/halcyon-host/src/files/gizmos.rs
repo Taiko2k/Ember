@@ -154,6 +154,11 @@ impl Files {
             Node::Output => self.set_goal(from, Goal::Object(to)),
             Node::Input(i) => self.give(to, from, i, false, node == Some(Node::Move)),
             Node::Shot => {}
+            Node::Contents => {
+                if let Some(folder) = self.objects.get(&to).filter(|b| b.is_folder()).map(|b| b.files[0].clone()) {
+                    self.empty_into(from, folder);
+                }
+            }
             Node::Copy | Node::Move => {
                 let (Some(a), Some(b)) = (self.objects.get(&from), self.objects.get(&to)) else { return };
                 match &b.stuff {

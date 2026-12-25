@@ -30,7 +30,12 @@ const FULL: u64 = 5000;
 /// So often a request may go on after tools.
 const ROUNDS: usize = 10;
 const REFUSED: &str = "the user said no. Nothing was written";
-const LONGEST_REPLY: u32 = 700;
+/// Also of a tool call: one that is cut off can't be read.
+const LONGEST_REPLY: u32 = 1200;
+/// So often it may write a call again that Ollama couldn't read.
+const AGAIN: usize = 2;
+const GARBLED: &str = "[Halcyon] Your last tool call was too long or not valid JSON, and nothing was done. Call the tool again, shorter. \
+For many files of one folder give patterns in place of the names, such as /the/folder/*.mp4.";
 /// What a model takes on the graphics card besides its file: 1.45 GiB were measured with gemma4:26b.
 const BESIDES: u64 = 3 << 29;
 /// How long the model stays on the graphics card after a request.
@@ -290,6 +295,11 @@ impl Ollama {
     }
 }
 
+/// Ollama could not make out the tool call that the model wrote.
+fn unreadable(error: &str) -> bool {
+    ["in call to tool", "tool call", "valid JSON arguments"].iter().any(|t| error.contains(t))
+}
+
 /// Ollama also lists models that run on its makers' computers.
 fn on_this_computer(m: &Value) -> bool {
     let name = m["name"].as_str().unwrap_or_default();
@@ -444,12 +454,25 @@ impl Worker {
         }
         let start = self.past.len();
         self.past.push(question);
-        let (mut said, mut round) = (false, 0);
+        let (mut said, mut round, mut garbled) = (false, 0, 0);
         loop {
             round += 1;
             // The last round has to end in words.
-            let (reply, calls, end) = match self.sit(&chosen).and_then(|()| self.round(&model, acts && round < ROUNDS, began, lines)) {
-                Ok(r) => r,
+            let (reply, calls, end) = match self.sit(&chosen).and_then(|()| self.round(&model, acts && round < ROUNDS, garbled > 0, began, lines)) {
+                Ok(r) => {
+                    garbled = 0;
+                    r
+                }
+                Err(e) if unreadable(&e) && garbled < AGAIN => {
+                    garbled += 1;
+                    log::warn!("[agent] local: a tool call could not be read; asked for again ({garbled})");
+                    continue;
+                }
+                Err(e) if unreadable(&e) => {
+                    self.past.truncate(start);
+                    log::warn!("[agent] local: {e}");
+                    return Err("I couldn't put that into a valid request. Try it with fewer files, or in other words.".into());
+                }
                 Err(e) => {
                     self.past.truncate(start);
                     return Err(e);
@@ -595,9 +618,13 @@ impl Worker {
     }
 
     /// The model writes until it is done or wants tools: what it said, and which.
-    fn round(&mut self, model: &str, acts: bool, began: Instant, lines: &Receiver<String>) -> Result<(String, Vec<Value>, End), String> {
+    /// `garbled`: its last call could not be read.
+    fn round(&mut self, model: &str, acts: bool, garbled: bool, began: Instant, lines: &Receiver<String>) -> Result<(String, Vec<Value>, End), String> {
         let mut messages = vec![json!({ "role": "system", "content": instructions(model) })];
         messages.extend(self.past.iter().cloned());
+        if garbled {
+            messages.push(json!({ "role": "user", "content": GARBLED }));
+        }
         let mut body = json!({
             "model": model, "messages": messages, "stream": true, "think": false, "keep_alive": KEEP,
             "options": { "num_ctx": CONTEXT, "num_predict": LONGEST_REPLY, "temperature": 0.3 },

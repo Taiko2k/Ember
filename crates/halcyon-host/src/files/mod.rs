@@ -332,6 +332,22 @@ struct Object {
 impl Object {
     /// What its nodes do with it, or what one of them does.
     fn places(&self, moved: Option<bool>) -> String {
+        let (files, count) = self.counted();
+        let what = if self.only_files { format!("{files}, without the folder") } else if count { format!("the folder with {files}") } else { "the folder".into() };
+        match moved {
+            Some(true) => format!("Moves {what}"),
+            Some(false) => format!("Copies {what}"),
+            None => format!("Copy and Move take {what}"),
+        }
+    }
+
+    /// The same for the node of what is in it.
+    fn places_contents(&self) -> String {
+        format!("Moves {}, without the folder", self.counted().0)
+    }
+
+    /// "3 files", and whether that is known.
+    fn counted(&self) -> (String, bool) {
         let count = match &self.stuff {
             Stuff::Folder(f) => Some(f.len()),
             _ => self.folder.as_ref().map(|f| f.total),
@@ -341,12 +357,7 @@ impl Object {
             Some(n) => format!("{n} files"),
             None => "the files".into(),
         };
-        let what = if self.only_files { format!("{files}, without the folder") } else if count.is_some() { format!("the folder with {files}") } else { "the folder".into() };
-        match moved {
-            Some(true) => format!("Moves {what}"),
-            Some(false) => format!("Copies {what}"),
-            None => format!("Copy and Move take {what}"),
-        }
+        (files, count.is_some())
     }
 
     /// It is a folder that is open and read.
@@ -465,6 +476,7 @@ impl Object {
             page,
             lit,
             node_lit,
+            contents: self.has_contents().then_some(Glow::Idle),
             node: self.body.real() && self.body.shot.is_none(),
             dots: (self.body.real() && self.body.shot.is_none()).then_some(dots),
             settings: None,
@@ -478,11 +490,17 @@ impl Object {
         }
     }
 
+    /// It has a node for what is in it.
+    fn has_contents(&self) -> bool {
+        self.is_folder() || matches!(&self.stuff, Stuff::Folder(f) if !f.is_empty())
+    }
+
     fn reshape(&mut self) {
         self.describe();
         let mut view = self.view(false, [Glow::Idle; 2], Dots::Idle, self.page(None, &[]));
         view.face = self.face(0.0, &|_| Glow::Idle, None);
         self.body.ports = view.face.as_ref().map(Face::ports);
+        self.body.contents = self.has_contents();
         self.body.settings = view.face.as_ref().and_then(Face::settings_up);
         self.body.half = view.half_m();
         self.body.dots = view.face.as_ref().and_then(Face::dots).unwrap_or(Vec2::new(0.0, object::DOTS_UP_EM));
@@ -2578,12 +2596,16 @@ impl Files {
         // Files of folders whose objects are in a hand.
         let held: Vec<(u32, PathBuf)> = self.objects.values().filter(|o| matches!(o.body.state, State::Held { .. } | State::Transient { .. })).filter_map(|o| o.source.clone()).collect();
         let handles: Vec<Vec<crop::Handle>> = self.objects.keys().map(|id| self.lit_handles(*id)).collect();
+        let emptied = (0..2).filter_map(|h| self.wire_source(h)).find(|(_, n)| *n == Node::Contents).map(|(id, _)| id);
         for (((&id, o), glows), handles) in self.objects.iter_mut().zip(glows).zip(handles) {
             let glow = |node| glows.iter().find(|g| g.0 == node).map_or(Glow::Idle, |g| g.1);
             let mut node_lit = [Node::Copy, Node::Move].map(glow);
+            let mut contents = glow(Node::Contents);
             let mut drop_glow = None;
             for &(item, folder, action) in &drops {
-                if item == Some(id) {
+                if item == Some(id) && emptied == Some(id) {
+                    contents = Glow::Pulse(pulse);
+                } else if item == Some(id) {
                     node_lit[if action == Action::Copy { 0 } else { 1 }] = Glow::Pulse(pulse);
                 }
                 if item == Some(id) || folder == id {
@@ -2601,6 +2623,7 @@ impl Files {
                 p.drag = self.tile_drag.as_ref().filter(|d| d.folder == id).map(|d| d.at);
             }
             let mut view = o.view(lit, node_lit, dots, page);
+            view.contents = view.contents.map(|_| contents);
             if !o.files.is_empty() && o.files.iter().all(|f| self.temp.holds(f)) {
                 view.mark = Some(Mark::Temporary);
             }
@@ -3602,6 +3625,55 @@ mod tests {
         r.drop_probe(folder, Node::Move, &from.join("inner"));
         r.until(|f| !f.objects[&folder].busy);
         assert_eq!(names(&from).len(), 101);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_contents_node_empties_a_folder_and_the_folder_stays() {
+        let (mut r, dir) = (Rig::new(), place("contents-node"));
+        r.run(&[], 1);
+        let (from, to) = (dir.join("from"), dir.join("to"));
+        std::fs::create_dir_all(from.join("inner")).unwrap();
+        for f in ["1.txt", "2.txt"] {
+            std::fs::write(from.join(f), f).unwrap();
+        }
+        let folder = r.real(vec![from.clone()], Vec3::new(0.0, 1.2, -1.0));
+        let file = r.real(vec![dir.join("a.txt")], LEFT);
+        let has = |r: &Rig, id| r.body(id).ports().iter().any(|p| p.0 == Node::Contents);
+        assert!(has(&r, folder) && !has(&r, file));
+        let (node, b) = (r.at_node(folder, Node::Contents), r.body(folder));
+        assert!(node.y > b.pos.y && node.distance(b.pos) > b.half.x, "beside it, near the top");
+        // Into a window.
+        r.drop_probe(folder, Node::Contents, &to);
+        r.until(|f| !f.objects[&folder].busy);
+        assert_eq!((names(&from), names(&to)), (vec![], vec!["1.txt".to_string(), "2.txt".into(), "inner".into()]));
+        assert!(from.is_dir() && r.body(folder).real() && !r.files.objects[&folder].only_files);
+        r.files.carry_out(0, folder, menu::UNDO);
+        r.until(|f| !f.objects[&folder].busy);
+        assert_eq!((names(&from).len(), names(&to).len()), (3, 0));
+        // Onto the object of another folder, but not into a gizmo, a file or a folder in memory.
+        let other = r.real(vec![to.clone()], FAR);
+        assert_eq!(r.files.fits(folder, Node::Contents, other, None), wire::Fit::Yes);
+        assert!(matches!(r.files.fits(folder, Node::Contents, file, None), wire::Fit::No(_)));
+        r.files.connect_wire(folder, Node::Contents, other, None);
+        r.until(|f| !f.objects[&folder].busy);
+        assert_eq!((names(&from).len(), names(&to).len()), (0, 3));
+        // Out into the folder that it is in, on the page of the file manager.
+        r.files.wire_to_page(other, Node::Contents, dir.clone());
+        r.until(|f| !f.objects[&other].busy);
+        assert!(names(&dir).contains(&"1.txt".to_string()) && names(&to).is_empty() && to.is_dir());
+        // The move node still takes all of it.
+        r.files.connect_wire(folder, Node::Move, other, None);
+        r.until(|f| !f.objects[&folder].busy);
+        assert_eq!(names(&to), ["from"]);
+        // A folder in memory has it as soon as there is something in it.
+        let loose = r.taken(gizmos::FOLDER, Vec3::new(0.0, 1.2, -1.0));
+        assert!(!has(&r, loose));
+        r.files.remember(loose, file);
+        assert!(has(&r, loose));
+        r.files.connect_wire(loose, Node::Contents, other, None);
+        r.until(|f| !f.objects[&loose].busy);
+        assert_eq!(names(&to), ["a.txt", "from"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

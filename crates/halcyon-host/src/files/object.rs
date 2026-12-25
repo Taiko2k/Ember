@@ -14,6 +14,8 @@ pub const NODE_DROP_EM: f32 = 1.9;
 pub const NODE_RADIUS_EM: f32 = 0.75;
 /// The nodes are this far left and right of the middle, em: copy, move.
 pub const NODE_SIDE_EM: f32 = 2.4;
+/// The node for what is in a folder: beyond the right edge, and below the upper one.
+pub const CONTENTS_EM: Vec2 = Vec2::new(1.9, 1.3);
 
 /// The three-dot button on the right edge: its radius, and its centre above the lower edge, em.
 pub const DOTS_RADIUS_EM: f32 = 1.3;
@@ -25,6 +27,8 @@ pub enum Node {
     /// Of a file: what is dragged from here is copied, or moved.
     Copy,
     Move,
+    /// Of a folder: what is in it is moved, without the folder.
+    Contents,
     /// Of a gizmo; its place among the inputs.
     Input(usize),
     Output,
@@ -124,6 +128,8 @@ pub struct Body {
     pub gap: f32,
     /// The nodes of a gizmo, from the centre, m. Without them it has the two of a file.
     pub ports: Option<Vec<(Node, Vec2)>>,
+    /// It is a folder, with a node for what is in it.
+    pub contents: bool,
     /// The settings button of a gizmo, on the right edge like the three dots: its centre above the
     /// lower edge, em.
     pub settings: Option<f32>,
@@ -197,7 +203,7 @@ pub fn facing(pos: Vec3, head: Vec3) -> Quat {
 
 impl Body {
     pub fn new(pos: Vec3, rot: Quat, half: Vec2, state: State) -> Self {
-        Self { pos, rot, half, state, gap: GAP_EM * EM, ports: None, settings: None, dots: Vec2::new(0.0, DOTS_UP_EM), around: None, leaves: None, solid: None, fields: Vec::new(), shot: None, scale: 1.0, turning: false, lag: Vec3::ZERO, turn: Quat::IDENTITY, stopped: None, trail: VecDeque::new() }
+        Self { pos, rot, half, state, gap: GAP_EM * EM, ports: None, contents: false, settings: None, dots: Vec2::new(0.0, DOTS_UP_EM), around: None, leaves: None, solid: None, fields: Vec::new(), shot: None, scale: 1.0, turning: false, lag: Vec3::ZERO, turn: Quat::IDENTITY, stopped: None, trail: VecDeque::new() }
     }
 
     /// Can be gripped and its node dragged.
@@ -442,7 +448,7 @@ impl Body {
         let sheet = self.around.map_or(edge, |(a, b)| (edge.0.max(-a.x).max(b.x), edge.1.min(a.y)));
         match &self.ports {
             Some(ports) => ports.iter().fold(sheet, |(side, low), (_, at)| (side.max(at.x.abs() + radius), low.min(at.y - radius))),
-            None => (sheet.0, sheet.1 - NODE_DROP_EM * EM - radius),
+            None => (if self.contents { sheet.0.max(self.half.x + CONTENTS_EM.x * EM + radius) } else { sheet.0 }, sheet.1 - NODE_DROP_EM * EM - radius),
         }
     }
 
@@ -464,10 +470,17 @@ impl Body {
         }
     }
 
-    /// Its nodes, from the centre. Of a file: copy left, move right.
+    /// Its nodes, from the centre. Of a file: copy left, move right. A folder has one more, up on the
+    /// right side.
     pub fn ports(&self) -> Vec<(Node, Vec2)> {
         let file = |(node, side)| (node, Vec2::new(side * EM, -self.half.y - NODE_DROP_EM * EM));
-        self.ports.clone().unwrap_or_else(|| [(Node::Copy, -NODE_SIDE_EM), (Node::Move, NODE_SIDE_EM)].map(file).into())
+        self.ports.clone().unwrap_or_else(|| {
+            let mut ports: Vec<_> = [(Node::Copy, -NODE_SIDE_EM), (Node::Move, NODE_SIDE_EM)].map(file).into();
+            if self.contents {
+                ports.push((Node::Contents, self.half + Vec2::new(CONTENTS_EM.x, -CONTENTS_EM.y) * EM));
+            }
+            ports
+        })
     }
 
     /// Where a node is, as the viewer at `eye` sees it; its centre, if it doesn't have that one.

@@ -32,7 +32,7 @@ pub fn list() -> Value {
     let tool = |name: &str, what: &str, args: Value, needs: &[&str]| json!({ "type": "function", "function": { "name": name, "description": what, "parameters": { "type": "object", "properties": args, "required": needs } } });
     let s = |what: &str| json!({ "type": "string", "description": what });
     let id = |what: &str| json!({ "type": "integer", "description": what });
-    let files = json!({ "type": "array", "items": { "type": "string" }, "description": "Paths of files" });
+    let files = json!({ "type": "array", "items": { "type": "string" }, "description": "Paths of files. For many files of one folder give patterns, not each name: [\"~/Videos/*.mp4\", \"~/Videos/*.mkv\"]" });
     json!([
         tool("find", "Searches for files and folders by words in their path, also hidden ones, the nearest first.", json!({ "words": s("Such as: ollama models"), "in": s("Only in this folder, such as ~/Documents. Without it: in the home folder, then in the system") }), &["words"]),
         tool("read", "Reads a text file, or the names in a folder.", json!({ "path": s("The path") }), &["path"]),
@@ -75,7 +75,9 @@ pub fn summary(name: &str, a: &Value) -> String {
 pub fn files(a: &Value) -> Vec<PathBuf> {
     let Ok(home) = home() else { return Vec::new() };
     let named = [&a["path"], &a["in"]].into_iter().chain(a["files"].as_array().into_iter().flatten());
-    named.filter_map(Value::as_str).filter_map(|t| path(t, &home).ok()).collect()
+    let mut all: Vec<PathBuf> = named.filter_map(Value::as_str).filter_map(|t| path(t, &home).ok()).map(|p| pattern(&p).map(|f| f.0.to_path_buf()).unwrap_or(p)).collect();
+    all.dedup();
+    all
 }
 
 /// And the objects.
@@ -125,6 +127,41 @@ pub fn here(name: &str, a: &Value) -> Option<Result<String, String>> {
     }
 }
 
+/// A folder, and a pattern for the names in it.
+fn pattern(p: &Path) -> Option<(&Path, &str)> {
+    let names = p.file_name()?.to_str().filter(|n| n.contains('*'))?;
+    Some((p.parent()?, names))
+}
+
+/// The files in a folder with such names, hidden ones only if it asks for them.
+fn matching(folder: &Path, names: &str) -> Result<Vec<PathBuf>, String> {
+    let wanted: Vec<String> = match names.split_once('{').and_then(|(a, rest)| Some((a, rest.split_once('}')?))) {
+        Some((a, (any, b))) => any.split(',').map(|x| format!("{a}{}{b}", x.trim())).collect(),
+        None => vec![names.into()],
+    };
+    let wanted: Vec<String> = wanted.iter().map(|w| w.to_lowercase()).collect();
+    let dir = fs::read_dir(folder).map_err(|_| format!("{} can't be read. Use find", folder.display()))?;
+    let mut found: Vec<PathBuf> = dir.flatten().filter(|e| {
+        let name = e.file_name().to_string_lossy().to_lowercase();
+        name.starts_with('.') == names.starts_with('.') && wanted.iter().any(|w| fits(w, &name))
+    }).map(|e| e.path()).collect();
+    found.sort();
+    if found.is_empty() { Err(format!("nothing in {} is called {names}", folder.display())) } else { Ok(found) }
+}
+
+/// `*` stands for any part of a name.
+fn fits(pattern: &str, name: &str) -> bool {
+    let Some((start, rest)) = pattern.split_once('*') else { return pattern == name };
+    let Some(mut name) = name.strip_prefix(start) else { return false };
+    let mut parts: Vec<&str> = rest.split('*').collect();
+    let end = parts.pop().unwrap_or_default();
+    for p in parts {
+        let Some(at) = name.find(p) else { return false };
+        name = &name[at + p.len()..];
+    }
+    name.ends_with(end)
+}
+
 /// Paths are made whole, and have to exist, before the frame loop gets them: it can't look at the
 /// disk.
 pub fn check(name: &str, a: &mut Value) -> Result<(), String> {
@@ -139,8 +176,25 @@ pub fn check(name: &str, a: &mut Value) -> Result<(), String> {
         a["path"] = json!(folder);
     }
     if let Some(files) = a["files"].as_array() {
-        let files: Vec<PathBuf> = files.iter().filter_map(Value::as_str).map(real).collect::<Result<_, _>>()?;
-        a["files"] = json!(files);
+        let mut all: Vec<PathBuf> = Vec::new();
+        // Of several patterns one may match nothing.
+        let mut none = None;
+        for t in files.iter().filter_map(Value::as_str) {
+            let p = path(t, &home)?;
+            match pattern(&p).filter(|_| !p.exists()) {
+                Some((folder, names)) => match matching(folder, names) {
+                    Ok(found) => all.extend(found),
+                    Err(e) => none = Some(e),
+                },
+                None => all.push(real(t)?),
+            }
+        }
+        if let Some(e) = none.filter(|_| all.is_empty()) {
+            return Err(e);
+        }
+        let mut seen = std::collections::HashSet::new();
+        all.retain(|p| seen.insert(p.clone()));
+        a["files"] = json!(all);
     }
     Ok(())
 }
@@ -333,6 +387,27 @@ mod tests {
         assert_eq!(objects(&a), [4, 5]);
         assert!(objects(&json!({ "to": "left" })).is_empty());
         assert_eq!(files(&json!({ "path": "~/x" })), [home().unwrap().join("x")]);
+    }
+
+    #[test]
+    fn a_pattern_stands_for_many_files() {
+        let d = dir("pattern");
+        for f in ["b.MP4", "a <|x|> \"1\".mp4", "c.mkv", "d.txt", ".e.mp4"] {
+            fs::write(d.join(f), "").unwrap();
+        }
+        let get = |files: Value| {
+            let mut a = json!({ "files": files });
+            check("add", &mut a).map(|()| a["files"].as_array().unwrap().iter().map(|p| Path::new(p.as_str().unwrap()).file_name().unwrap().to_str().unwrap().to_string()).collect::<Vec<_>>())
+        };
+        let at = |n: &str| d.join(n).display().to_string();
+        assert_eq!(get(json!([at("*.mp4"), at("*.avi"), at("b.MP4")])).unwrap(), ["a <|x|> \"1\".mp4", "b.MP4"]);
+        assert_eq!(get(json!([at("*.{mkv, txt}")])).unwrap(), ["c.mkv", "d.txt"]);
+        assert_eq!(get(json!([at("*")])).unwrap().len(), 4);
+        assert!(get(json!([at("*.avi")])).unwrap_err().contains("nothing in"));
+        assert!(get(json!([at("*.mp4"), at("gone.mp4")])).is_err(), "a name has to be right");
+        assert_eq!(files(&json!({ "files": [at("*.mp4"), at("*.mkv")] })), std::slice::from_ref(&d), "the laser is on the folder");
+        assert!(fits("a*b*c", "a-b-c") && !fits("a*b*c", "a-c") && !fits("ab*ba", "aba") && fits("*", ""));
+        fs::remove_dir_all(d).unwrap();
     }
 
     #[test]

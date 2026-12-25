@@ -15,6 +15,7 @@ impl Node {
         match self {
             Node::Copy => "Drag copy",
             Node::Move => "Drag to move",
+            Node::Contents => "Move contents",
             Node::Output => "Set target",
             Node::Input(_) => "Connect",
             // No hand drags from it.
@@ -209,7 +210,7 @@ impl Files {
         match (&to.stuff, &self.node) {
             (Stuff::Gizmo(_), _) => Some("Connect"),
             (Stuff::Folder(_), _) => Some("Add to folder"),
-            (_, Some(n)) if to.is_folder() => Some(into_folder(if n.out.is_some() || n.node == Node::Move { Action::Move } else { Action::Copy })),
+            (_, Some(n)) if to.is_folder() => Some(into_folder(if n.out.is_some() || matches!(n.node, Node::Move | Node::Contents) { Action::Move } else { Action::Copy })),
             _ => Some("Connect"),
         }
     }

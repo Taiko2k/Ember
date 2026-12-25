@@ -104,14 +104,14 @@ impl Files {
         self.end_pull(0.0);
         let o = self.objects.get_mut(&id).unwrap();
         let files = o.files.clone();
-        if o.holds_files() && matches!(node, Node::Copy | Node::Move) {
-            let text = o.places(Some(node == Node::Move));
+        if o.holds_files() && matches!(node, Node::Copy | Node::Move | Node::Contents) {
+            let text = if node == Node::Contents { o.places_contents() } else { o.places(Some(node == Node::Move)) };
             o.tell(&text, false, self.now, NOTE_S);
         }
         let o = &mut *o;
         match (&o.stuff, node) {
             // No app is told of them: Halcyon finds the folder, and puts them there itself.
-            (Stuff::Files, _) if o.only_files => n.carry = self.probe(),
+            (Stuff::Files, node) if o.only_files || node == Node::Contents => n.carry = self.probe(),
             (Stuff::Files, Node::Copy) => {
                 n = n.offers();
                 self.arm(files.clone(), Action::Copy);
@@ -136,7 +136,11 @@ impl Files {
             self.close_menu();
         }
         self.feel.push(Feel::Click(hand));
-        log::info!("[files] dragging from object {id}{}", if node == Node::Move { ", to move" } else { "" });
+        log::info!("[files] dragging from object {id}{}", match node {
+            Node::Move => ", to move",
+            Node::Contents => ", to move what is in it",
+            _ => "",
+        });
         true
     }
 
@@ -475,6 +479,7 @@ impl Files {
                     self.set_goal(id, Goal::Folder(folder));
                 }
                 (Ok(folder), Node::Input(i)) => self.set_input(id, i, Value::Files(vec![folder]), None),
+                (Ok(folder), Node::Contents) => self.empty_into(id, folder),
                 (Ok(folder), _) => self.write_into(id, folder, node == Node::Move),
             }
         }
@@ -525,11 +530,21 @@ impl Files {
 
     /// The files of a folder go into that one without it. False: it is to go as a whole.
     pub(super) fn place_contents(&mut self, id: u32, folder: &std::path::Path, moved: bool) -> bool {
-        let now = self.now;
-        let Some(o) = self.objects.get_mut(&id).filter(|o| o.only_files && o.holds_files()) else { return false };
-        if o.busy {
-            return true;
+        if !self.objects.get(&id).is_some_and(|o| o.only_files && o.holds_files()) {
+            return false;
         }
+        self.send_contents(id, folder, moved);
+        true
+    }
+
+    /// The Contents node: all that is in a folder moves into that one, and the folder stays.
+    pub(super) fn empty_into(&mut self, id: u32, folder: PathBuf) {
+        self.send_contents(id, &folder, true);
+    }
+
+    fn send_contents(&mut self, id: u32, folder: &std::path::Path, moved: bool) {
+        let now = self.now;
+        let Some(o) = self.objects.get_mut(&id).filter(|o| o.holds_files() && !o.busy && o.moving.is_none()) else { return };
         let (folder, from, some) = (folder.to_path_buf(), o.files.first().cloned(), match &o.stuff {
             Stuff::Folder(f) => f.iter().map(|e| e.path.clone()).collect(),
             _ => Vec::new(),
@@ -551,7 +566,6 @@ impl Files {
                 Err(e) => Did::Placed(Vec::new(), Some(e)),
             }
         });
-        true
     }
 
     /// What was moved last goes back.

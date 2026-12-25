@@ -25,7 +25,7 @@ use halcyon_ui::{Fonts, TextStyle};
 use glam::Vec2;
 
 use super::name::TextBox;
-use super::object::{Body, DOTS_RADIUS_EM, EM, NODE_DROP_EM, NODE_RADIUS_EM, NODE_SIDE_EM, State};
+use super::object::{Body, CONTENTS_EM, DOTS_RADIUS_EM, EM, NODE_DROP_EM, NODE_RADIUS_EM, NODE_SIDE_EM, State};
 pub use board::Stack;
 pub use crop::CropFace;
 pub use folder::Page;
@@ -260,6 +260,8 @@ pub struct View {
     pub lit: bool,
     /// A press would drag from this node, or does: copy, move.
     pub node_lit: [Glow; 2],
+    /// The same for the node of what is in a folder, if it is one.
+    pub contents: Option<Glow>,
     /// The nodes: not while the object is only passing through.
     pub node: bool,
     /// The three-dot button, if it is there.
@@ -499,18 +501,23 @@ impl Look {
             line.w = line.w.max(40.0);
             self.caption(v, line, out);
         }
-        if v.node || v.node_lit.iter().any(|glow| matches!(glow, Glow::Pulse(_))) {
-            let y = sheet.bottom() + NODE_DROP_EM * PX;
+        if v.node || v.node_lit.iter().chain(&v.contents).any(|glow| matches!(glow, Glow::Pulse(_))) {
             let r = NODE_RADIUS_EM * PX;
-            for (side, color, icon, glow) in [(-1.0, AMBER, "file:copy", v.node_lit[0]), (1.0, RED, "file:move", v.node_lit[1])] {
+            // Each with where its line begins.
+            let below = |side: f32| ([cx + side * NODE_SIDE_EM * PX, sheet.bottom()], [0.0, NODE_DROP_EM * PX]);
+            let beside = ([sheet.right(), sheet.y + CONTENTS_EM.y * PX], [CONTENTS_EM.x * PX, 0.0]);
+            let nodes = [(below(-1.0), AMBER, "file:copy", Some(v.node_lit[0])), (below(1.0), RED, "file:move", Some(v.node_lit[1])), (beside, RED, "file:out", v.contents)];
+            for ((from, way), color, icon, glow) in nodes {
+                let Some(glow) = glow else { continue };
                 if !v.node && !matches!(glow, Glow::Pulse(_)) {
                     continue;
                 }
                 let pulse = if let Glow::Pulse(n) = glow { f32::from(n) / 8.0 } else { 1.0 };
                 let lit = matches!(glow, Glow::Lit | Glow::Pulse(_));
                 let (color, pale) = if glow == Glow::Dim { (color.with_alpha(0.3), PALE.with_alpha(0.3)) } else { (color, PALE) };
-                let x = cx + side * NODE_SIDE_EM * PX;
-                out.push(Primitive::Line { from: [x, sheet.bottom()], to: [x, y - r], width: 1.4, color: Rgba::new(223, 230, 240, 170) });
+                let (x, y) = (from[0] + way[0], from[1] + way[1]);
+                let short = 1.0 - r / way[0].max(way[1]);
+                out.push(Primitive::Line { from, to: [from[0] + way[0] * short, from[1] + way[1] * short], width: 1.4, color: Rgba::new(223, 230, 240, 170) });
                 let glow = Shadow { offset: [0.0, 0.0], blur: if lit { 8.0 } else { 4.0 }, spread: 1.0, color: color.with_alpha(match glow { Glow::Lit => 0.8, Glow::Pulse(_) => 0.4 + 0.4 * pulse, Glow::Idle => 0.4, Glow::Dim => 0.0 }) };
                 out.push(disc(x, y, if lit { r * 1.25 } else { r }, if lit { color.with_alpha(0.4 + 0.6 * pulse) } else { DARK }, Some(Border { width: 2.2, color }), Some(glow)));
                 let (half, at) = (NODE_ICON * PX * 0.5, y + NODE_ICON_DROP * PX);
@@ -597,6 +604,7 @@ mod tests {
             card: None,
             lit: false,
             node_lit: [Glow::Idle, Glow::Dim],
+            contents: None,
             node: true,
             dots: Some(Dots::Idle),
             settings: None,
