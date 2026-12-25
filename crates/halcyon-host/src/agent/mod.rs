@@ -18,10 +18,13 @@ pub mod acp;
 pub mod codex;
 pub mod event;
 pub mod local;
+pub mod page;
+pub mod pull;
 pub mod parse;
 pub mod proc;
 pub mod sight;
 pub mod team;
+pub mod tools;
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -109,6 +112,8 @@ pub struct Agent {
     /// For the local agent: what the next request points at, and what its worker has yet to take.
     sight: Option<std::sync::Arc<sight::Sight>>,
     sights: local::Sights,
+    /// What the local agent asks of the objects.
+    pub desk: tools::Desk,
 }
 
 /// Key of the agent's notice in [`crate::panels::notice::Notices`].
@@ -186,6 +191,7 @@ impl Agent {
             growing: None,
             sight: None,
             sights: Default::default(),
+            desk: Default::default(),
         }
     }
 
@@ -200,12 +206,17 @@ impl Agent {
         }
     }
 
+    /// The bubble that says which address was sent.
+    pub fn note_address(&mut self, address: &str) {
+        self.push(BubbleKind::Note, format!("With the page {}", event::clip(address, 120)));
+    }
+
     /// What the next request points at. Only the local agent is shown anything.
     pub fn show(&mut self, sight: Option<std::sync::Arc<sight::Sight>>) {
         self.sight = sight.filter(|_| self.is_local());
     }
 
-    fn is_local(&self) -> bool {
+    pub fn is_local(&self) -> bool {
         self.cfg.backend == Backend::Local && self.cfg.fake.is_none()
     }
 
@@ -272,7 +283,7 @@ impl Agent {
         self.proc = None;
         if self.is_local() {
             self.sights = Default::default();
-            self.proc = Some(proc::local(self.cfg.model.clone(), self.sights.clone())?);
+            self.proc = Some(proc::local(self.cfg.model.clone(), self.sights.clone(), self.desk.to.clone())?);
             return Ok(());
         }
         self.proc = Some(proc::spawn(&self.cfg, self.session_id.clone().as_deref())?);
@@ -442,6 +453,8 @@ impl Agent {
                 }
             },
             Ev::Tool { id, summary, .. } => {
+                // What is said after it is a new bubble.
+                self.growing = None;
                 let b = self.push(BubbleKind::Tool, summary);
                 self.tools.push((id, b));
                 if self.tools.len() > 40 {

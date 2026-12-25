@@ -97,13 +97,15 @@ pub struct Job {
     pub agent: Option<crate::agent::Backend>,
     /// What the local agent gets to see.
     pub sight: Option<std::sync::Arc<crate::agent::sight::Sight>>,
+    /// The web page in the window that the laser was on.
+    pub page: Option<crate::agent::page::Reading>,
     stopped: Option<Instant>,
 }
 
 impl Job {
     pub fn new(mode: Mode, target: Target, window_id: Option<String>, snapshot: u64, label: String) -> Self {
         let start = window_id.clone().map(|id| (target, id, label.clone()));
-        Self { mode, target, window_id, snapshot, label, start, agent: None, sight: None, stopped: None }
+        Self { mode, target, window_id, snapshot, label, start, agent: None, sight: None, page: None, stopped: None }
     }
 }
 

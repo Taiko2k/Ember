@@ -73,7 +73,9 @@ Point at a window with either controller's laser.
 | `B` on object | Dismiss object |
 | Trigger, or `A` while holding object | Activate/Preview object |
 
-The **Local** agent runs on your own computer, with [Ollama](https://ollama.com) and a model that can see pictures. Point at a window, a file or a folder in the file manager and ask about it. Choose its model on the settings page. What it sees and hears stays on your computer.
+The **Local** agent runs on your own computer, with [Ollama](https://ollama.com) and a model that can see pictures. Point at a window, a file or a folder in the file manager and ask about it. Choose its model on the settings page, which also suggests models to download. It can search your files and show a folder in the file manager, make temporary notes and folders, move objects and use gizmos. It writes a real file only after you press **Allow**. What it sees and hears stays on your computer.
+
+Point at a browser window while you ask any agent, and it gets the page's address; the bubbles show which one. Only the Local agent also reads the page's text. For this, Halcyon switches on the desktop's accessibility service while an agent is on. A browser that was already open has to be restarted once. Firefox is tested; Chrome is not yet.
 
 ### File tutorial
 
@@ -84,6 +86,7 @@ The **Local** agent runs on your own computer, with [Ollama](https://ollama.com)
  - Grab object using grip
  - Push thumb stick ⬆ to send to another surface
  - **OR** drag copy or move nodes to target location
+ - For a folder, **Place only the files** in its menu makes the nodes take all that is in it, without the folder. **Undo move** is in the same menu
  - For floating objects you want to dismiss, aim pointer and press **Y**
 
 

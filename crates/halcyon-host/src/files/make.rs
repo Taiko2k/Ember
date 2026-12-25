@@ -75,7 +75,7 @@ fn named(f: &Path) -> &OsStr {
     f.file_name().unwrap_or(OsStr::new("files"))
 }
 
-fn shown(f: &Path) -> String {
+pub fn shown(f: &Path) -> String {
     named(f).to_string_lossy().into_owned()
 }
 
@@ -92,6 +92,44 @@ pub fn put(folder: &Path, files: &[PathBuf], moved: bool) -> (Vec<(PathBuf, Path
         };
         match r {
             Ok(to) => done.push((f.clone(), to)),
+            Err(e) => problem = Some(e),
+        }
+    }
+    (done, problem)
+}
+
+/// All that is in a folder, hidden files, too.
+pub fn all_in(folder: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut all = fs::read_dir(folder).and_then(|d| d.map(|e| e.map(|e| e.path())).collect::<io::Result<Vec<_>>>()).map_err(|e| why(&e))?;
+    all.sort();
+    Ok(all)
+}
+
+/// Like [`put`]; what is moved goes to other drives, too.
+pub fn place(folder: &Path, files: &[PathBuf], moved: bool) -> (Vec<(PathBuf, PathBuf)>, Option<String>) {
+    if !moved {
+        return put(folder, files, false);
+    }
+    let (mut done, mut problem) = (Vec::new(), None);
+    // What is there already stays as it is.
+    for f in files.iter().filter(|f| f.parent() != Some(folder)) {
+        match if within(folder, f) { Err("It can't go into itself".into()) } else { send(folder, f) } {
+            Ok(to) => done.push((f.clone(), to)),
+            Err(e) => problem = Some(e),
+        }
+    }
+    (done, problem)
+}
+
+/// Each file back to where it was; a folder that is gone by now is not made again.
+pub fn back(moved: &[(PathBuf, PathBuf)]) -> (Vec<(PathBuf, PathBuf)>, Option<String>) {
+    let (mut done, mut problem) = (Vec::new(), None);
+    for (from, to) in moved {
+        // The name may be another one because its own was taken.
+        let was = from.parent().ok_or("It was in no folder".to_string()).and_then(|p| send(p, to));
+        match was {
+            Ok(now) if now != *from && !from.exists() && fs::rename(&now, from).is_ok() => done.push((to.clone(), from.clone())),
+            Ok(now) => done.push((to.clone(), now)),
             Err(e) => problem = Some(e),
         }
     }

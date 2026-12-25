@@ -578,7 +578,7 @@ enum LaserDrag {
 
 impl Object {
     /// A folder, on the disk or in memory.
-    fn holds_files(&self) -> bool {
+    pub(super) fn holds_files(&self) -> bool {
         self.is_folder() || matches!(self.stuff, Stuff::Folder(_))
     }
 }

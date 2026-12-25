@@ -139,6 +139,12 @@ fn file(p: &Path) -> Seen {
     Seen::only(format!("The file \"{n}\", which says:\n{}", cut(text)))
 }
 
+/// A file that nobody points at, for a model that asked for it.
+pub fn text_of(p: &Path) -> String {
+    let seen = file(p);
+    if seen.picture.is_some() { format!("The picture \"{}\". You only see it if the user points at it.", name(p)) } else { seen.text }
+}
+
 fn cut(t: &str) -> String {
     match t.char_indices().nth(LONGEST_TEXT) {
         Some((i, _)) => format!("{}\n[It goes on, but you can't see the rest.]", &t[..i]),
@@ -178,6 +184,17 @@ pub fn window(title: Option<&str>, at: (f32, f32), p: &Pixels) -> Seen {
     let picture = RgbImage::from_raw(w, h, rgb).and_then(|i| encode(DynamicImage::ImageRgb8(i)));
     let pct = |v: f32| (v.clamp(0.0, 1.0) * 100.0).round();
     Seen { text: format!("The window \"{title}\". Its picture is attached. The laser is on the spot {} % from its left edge and {} % from its top edge.", pct(at.0), pct(at.1)), picture }
+}
+
+/// The page in that window, once it is read.
+pub fn with_page(mut seen: Seen, page: Option<super::page::Page>) -> Seen {
+    if let Some(p) = page {
+        seen.text.push_str(&format!("\nIt shows the web page {}", p.address));
+        if let Some(t) = p.text.filter(|t| !t.is_empty()) {
+            seen.text.push_str(&format!(", which says, with what is scrolled out of view:\n{t}"));
+        }
+    }
+    seen
 }
 
 pub fn hidden(title: Option<&str>) -> Seen {

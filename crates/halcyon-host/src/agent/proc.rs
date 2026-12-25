@@ -259,9 +259,9 @@ pub fn spawn(cfg: &AgentCfg, resume: Option<&str>) -> Result<Proc> {
 }
 
 /// The local agent: a worker thread instead of a process.
-pub fn local(model: Option<String>, sights: super::local::Sights) -> Result<Proc> {
+pub fn local(model: Option<String>, sights: super::local::Sights, calls: super::tools::Calls) -> Result<Proc> {
     let alive = Arc::new(AtomicBool::new(true));
-    let (tx, rx) = super::local::spawn(model, sights, alive.clone())?;
+    let (tx, rx) = super::local::spawn(model, sights, calls, alive.clone())?;
     Ok(Proc { tx, rx, alive, child: None, stderr: Arc::default() })
 }
 

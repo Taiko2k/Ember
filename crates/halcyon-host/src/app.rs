@@ -25,6 +25,7 @@ use halcyon_env::{Env, EnvConfig, EnvMode};
 use halcyon_proto::windows::WindowLayout;
 use halcyon_proto::{Button as PButton, Capability, CommandKind, CommandResult, Event, Hand, PointerKind, Poses, Topic};
 
+use crate::agent::page;
 use crate::agent::sight::{self, Sight};
 use crate::agent::{Agent, AgentCfg, Backend, Team};
 use crate::bridge::fake::{FakeBridge, test_texture};
@@ -462,6 +463,8 @@ fn run_inner(
         settings.local_model_given = args.agent_model.clone();
     }
     let mut local_models = crate::agent::local::Models::default();
+    let mut listening = page::Listening::default();
+    let mut local_pulls = crate::agent::pull::Pulls::default();
     let mut team = Team::default();
     team.sync(settings.effective().agents_on, start_backend, |b| make_agent(args, b, b == start_backend, settings.local_model()));
     if let Some(o) = orbs.as_mut() {
@@ -768,7 +771,8 @@ fn run_inner(
                             Some(PointTarget::Window { x, y, .. }) => Some((x, y)),
                             _ => None,
                         };
-                        a.show(look_at(&files, 1, px, &mut sight_want));
+                        let page = link.as_ref().and_then(|l| page_at(&files, 1, px, &l.state().layout.lock().unwrap(), a.is_local()));
+                        a.show(look_at(&files, 1, px, page, &mut sight_want));
                     }
                     let r = dev_voice(&action, &arg, &mut dev_actions, &mut voice, &mut team, &ctx, &haptics, orbs.as_ref());
                     reply.send(r);
@@ -2413,11 +2417,14 @@ fn run_inner(
                             let label = talking_to.map_or(label, |b| b.label().to_string());
                             let mut job = Job::new(mode, target, wid, snap, label);
                             job.agent = talking_to;
-                            // Only the local agent sees anything; the others get names.
+                            let px = if let Target::Window { x, y } = target { Some((x, y)) } else { None };
+                            if talking_to.is_some() && on_orb.is_none() && !args.fake_agent {
+                                job.page = page_at(&files, hand, px, &layout_json, talking_to == Some(Backend::Local));
+                            }
+                            // Only the local agent sees anything; the others get names, and a web page's address.
                             if talking_to == Some(Backend::Local) {
-                                let px = if let Target::Window { x, y } = target { Some((x, y)) } else { None };
                                 // The laser on its orb means the orb.
-                                job.sight = if on_orb.is_some() { None } else { look_at(&files, hand, px, &mut sight_want) };
+                                job.sight = if on_orb.is_some() { None } else { look_at(&files, hand, px, job.page.clone(), &mut sight_want) };
                                 if let Some(a) = team.current() {
                                     a.prepare();
                                 }
@@ -2496,7 +2503,16 @@ fn run_inner(
                         if let Some(a) = team.get_mut(b) {
                             a.show(job.sight.clone());
                         }
-                        team.ask(b, &text, &ctx.compact_snapshot(job.snapshot).unwrap_or_default())
+                        let address = job.page.as_ref().and_then(|p| p.page()).and_then(|p| page::public_address(&p.address));
+                        let mut context = ctx.compact_snapshot(job.snapshot).unwrap_or_default();
+                        if let Some(address) = &address {
+                            context.push_str(&format!("\nAddress of the web page pointed at: {address}"));
+                        }
+                        let asked = team.ask(b, &text, &context);
+                        if let (Some(a), Some(address)) = (team.get_mut(b), &address) {
+                            a.note_address(address);
+                        }
+                        asked
                     } {
                         Ok(()) => format!("Sent to {}", b.label()),
                         Err(Some(other)) => format!("{} waits until {} is done", b.label(), other.label()),
@@ -2546,11 +2562,19 @@ fn run_inner(
             notices.set_for(crate::input::voice::NOTICE_KEY, n, Instant::now() + NOTICE_SECS);
             haptics.pulse(1, Haptic::Hover);
         }
-        if visible && !args.fake_agent && team.get(Backend::Local).is_some()
-            && let Some(list) = local_models.poll().map(Some)
-            && settings.local_models != list
-        {
-            settings.local_models = list;
+        if !team.is_empty() && !args.fake_agent && !args.fake_bridge && !args.headless {
+            listening.begin();
+        }
+        // A download goes on while Halcyon is hidden.
+        let pulled = local_pulls.poll();
+        if pulled {
+            local_models.again();
+        }
+        let list = if visible && !args.fake_agent && team.get(Backend::Local).is_some() { local_models.poll() } else { None };
+        let offers = local_pulls.offers(list.as_deref().or(settings.local_models.as_deref()).unwrap_or_default());
+        if list.is_some() && settings.local_models != list || pulled || settings.local_models.is_some() && settings.local_offers != offers {
+            settings.local_models = list.or(settings.local_models.take());
+            settings.local_offers = offers;
             modules.broadcast(Topic::Bridge, Event::BusSignal { name: crate::panels::settings::SIGNAL.into(), body: settings.to_json() });
         }
         team.poll(now_i, |_, a, p| {
@@ -2562,6 +2586,12 @@ fn run_inner(
             }
         });
         files.tend_agent(&mut team);
+        if let Some(a) = team.get_mut(Backend::Local) {
+            for c in a.desk.calls.try_iter() {
+                let done = if c.name == "keep" { files.agent_keeps().map(|p| p.display().to_string()) } else { files.agent_call(&c.name, &c.args, head) };
+                let _ = c.reply.send(done);
+            }
+        }
         if let Some(j) = keymap_rx.try_iter().last() {
             name_keys.set_keymap(&j);
             last_keymap_json = j.clone();
@@ -2809,6 +2839,12 @@ fn run_inner(
                                     media.call(name, args_json)
                                 } else if name == "games.quit" {
                                     games.as_ref().zip(rt.as_ref()).ok_or_else(|| "no games watcher in this mode".to_string()).and_then(|(g, r)| r.quit_game(g, args_json))
+                                } else if name == "agent.download_model" {
+                                    let v: serde_json::Value = serde_json::from_str(args_json).unwrap_or_default();
+                                    v["name"].as_str().ok_or("missing name".to_string()).and_then(|n| local_pulls.start(n)).map(|()| String::new())
+                                } else if name == "agent.stop_download" {
+                                    local_pulls.stop();
+                                    Ok(String::new())
                                 } else {
                                     host_call(name, args_json, &mut team)
                                 };
@@ -3700,14 +3736,20 @@ fn picture_of(p: &WinPanel, stage: &Stage, feeds: Option<&Feeds>, fake: Option<&
     feeds?.source(&capture, size, monitor_px, ui_scale)
 }
 
+/// Begins to read the web page in the window at `px`, if `hand` points at no file object.
+fn page_at(files: &crate::files::Files, hand: usize, px: Option<(f64, f64)>, layout: &serde_json::Value, text: bool) -> Option<page::Reading> {
+    let title = context::window_at(layout, px?)?.1?;
+    files.subject(hand).is_none().then(|| page::Reading::begin(&title, text))
+}
+
 /// What the local agent gets to see of what `hand` points at: a file object, or the window at
 /// `px`, whose picture is taken with this frame.
-fn look_at(files: &crate::files::Files, hand: usize, px: Option<(f64, f64)>, want: &mut Option<SightWant>) -> Option<Arc<Sight>> {
+fn look_at(files: &crate::files::Files, hand: usize, px: Option<(f64, f64)>, page: Option<page::Reading>, want: &mut Option<SightWant>) -> Option<Arc<Sight>> {
     let sight = Arc::new(Sight::default());
     if let Some(subject) = files.subject(hand) {
         sight::look(subject, sight.clone());
     } else {
-        *want = Some(SightWant { px: px?, sight: sight.clone() });
+        *want = Some(SightWant { px: px?, page, sight: sight.clone() });
     }
     Some(sight)
 }
@@ -3722,6 +3764,7 @@ fn sight_buffer(vkc: &VkContext, p: &Picture) -> Option<HostBuffer> {
 
 struct SightWant {
     px: (f64, f64),
+    page: Option<page::Reading>,
     sight: Arc<Sight>,
 }
 
@@ -3731,6 +3774,7 @@ struct SightShot {
     picture: Picture,
     title: Option<String>,
     at: (f32, f32),
+    page: Option<page::Reading>,
     sight: Arc<Sight>,
 }
 
@@ -3754,11 +3798,12 @@ impl SightWant {
             Some((buffer, picture, (((self.px.0 - x) / w.max(1.0)) as f32, ((self.px.1 - y) / h.max(1.0)) as f32)))
         });
         let Some((buffer, picture, at)) = shot else {
-            self.sight.set(sight::hidden(title.as_deref()));
+            let (page, sight) = (self.page, self.sight);
+            std::thread::spawn(move || sight.set(sight::with_page(sight::hidden(title.as_deref()), page.and_then(|p| p.wait()))));
             return None;
         };
         unsafe { crate::gfx::image::record_readback(&vkc.device, cmd, picture.image, 1, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL, picture.extent, buffer.buffer) };
-        Some(SightShot { buffer, picture, title, at, sight: self.sight })
+        Some(SightShot { buffer, picture, title, at, page: self.page, sight: self.sight })
     }
 }
 
@@ -3766,11 +3811,12 @@ impl SightShot {
     /// The copy is there: a thread makes the agent's picture of it. The buffer has to stay until
     /// that thread is done.
     fn read(self) -> (std::thread::JoinHandle<()>, HostBuffer) {
-        let SightShot { buffer, picture, title, at, sight } = self;
+        let SightShot { buffer, picture, title, at, page, sight } = self;
         let (from, length) = (buffer.ptr as usize, sight_bytes(&picture) as usize);
         let thread = std::thread::spawn(move || {
             let bytes = unsafe { std::slice::from_raw_parts(from as *const u8, length) };
-            sight.set(sight::window(title.as_deref(), at, &sight::Pixels { bytes, width: picture.extent.width, height: picture.extent.height, bgr: picture.bgr, rect: picture.rect }));
+            let seen = sight::window(title.as_deref(), at, &sight::Pixels { bytes, width: picture.extent.width, height: picture.extent.height, bgr: picture.bgr, rect: picture.rect });
+            sight.set(sight::with_page(seen, page.and_then(|p| p.wait())));
         });
         (thread, buffer)
     }

@@ -1133,7 +1133,7 @@ impl Files {
         let wire = self.node.as_ref().filter(|n| n.hand == hand && n.out.is_none());
         let fits = match (&o.stuff, wire) {
             (Stuff::Files, Some(_)) if action == Action::Copy => !o.busy,
-            (Stuff::Files, Some(_)) => !o.busy && !o.files.iter().any(|f| folder.starts_with(f) || f.parent() == Some(&folder)),
+            (Stuff::Files, Some(_)) => !o.busy && !o.files.iter().any(|f| folder.starts_with(f) || !o.only_files && f.parent() == Some(&folder)),
             (Stuff::Files, None) => self.may_move(id, &folder),
             (Stuff::Folder(_) | Stuff::Text(_), Some(_)) => !o.busy,
             (Stuff::Gizmo(_), Some(n)) => n.node == Node::Output,

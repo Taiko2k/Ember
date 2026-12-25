@@ -178,6 +178,9 @@ impl Files {
     }
 
     pub(super) fn put_files(&mut self, item: u32, folder: PathBuf, moved: bool, dismiss: bool) {
+        if self.place_contents(item, &folder, moved) {
+            return;
+        }
         let Some(o) = self.objects.get_mut(&item).filter(|o| !o.busy && !o.saving_text && o.moving.is_none()) else { return };
         let files = o.files.clone();
         let ours = files.iter().all(|f| self.temp.holds(f));
@@ -199,7 +202,7 @@ impl Files {
     pub(super) fn may_move(&self, item: u32, folder: &Path) -> bool {
         self.objects.get(&item).is_some_and(|a| {
             matches!(a.stuff, Stuff::Files) && !a.files.is_empty() && !a.busy && !a.saving_text && !a.text_dirty() && a.moving.is_none()
-                && !a.files.iter().any(|f| folder.starts_with(f) || f.parent() == Some(folder))
+                && !a.files.iter().any(|f| folder.starts_with(f) || !a.only_files && f.parent() == Some(folder))
         })
     }
 
