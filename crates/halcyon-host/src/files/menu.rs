@@ -39,12 +39,18 @@ pub struct Applies {
     pub extensions: Vec<String>,
     /// Not for several files at once.
     pub single: bool,
+    /// The kind or the extension is enough.
+    pub either: bool,
+    /// Whoever added it is asked first.
+    pub asks: bool,
 }
 
 impl Applies {
     pub fn to(&self, files: &[PathBuf], about: &About) -> bool {
         let extension = |f: &PathBuf| f.extension().is_some_and(|e| self.extensions.contains(&e.to_string_lossy().to_lowercase()));
-        (self.kinds.is_empty() || self.kinds.contains(&about.kind)) && (self.extensions.is_empty() || files.iter().all(extension)) && !(self.single && files.len() > 1)
+        let named = files.iter().all(extension);
+        let fits = if self.either { self.kinds.contains(&about.kind) || named } else { (self.kinds.is_empty() || self.kinds.contains(&about.kind)) && (self.extensions.is_empty() || named) };
+        fits && !(self.single && files.len() > 1)
     }
 }
 
@@ -61,8 +67,9 @@ pub enum Detail {
 pub enum Panel {
     /// A question above the file's name, with Cancel, which is preselected, and Confirm.
     Confirm { title: String, detail: Option<Detail> },
-    /// A text box that holds the file's name, with Cancel, and `confirm`, which is preselected.
-    Text { title: String, confirm: String },
+    /// A text box that holds the file's name, or `start`, which may have several lines, with
+    /// Cancel, and `confirm`, which is preselected.
+    Text { title: String, confirm: String, start: Option<String> },
     Choices { title: String, choices: Vec<Choice>, picks: Picks },
 }
 
@@ -125,9 +132,9 @@ pub fn own() -> Vec<Item> {
     vec![
         item(OPEN, "Open", "file:open", None),
         item(SHOW, "Show in Files", "file:folder-small", None),
-        Item { applies: Applies { single: true, ..Applies::default() }, ..item(RENAME, "Rename", "file:rename", Some(Panel::Text { title: "Rename".into(), confirm: "Rename".into() })) },
+        Item { applies: Applies { single: true, ..Applies::default() }, ..item(RENAME, "Rename", "file:rename", Some(Panel::Text { title: "Rename".into(), confirm: "Rename".into(), start: None })) },
         Item {
-            applies: Applies { kinds: vec![Kind::Image], extensions: super::crop::EXTENSIONS.map(String::from).to_vec(), single: true },
+            applies: Applies { kinds: vec![Kind::Image], extensions: super::crop::EXTENSIONS.map(String::from).to_vec(), single: true, ..Applies::default() },
             ..item(CROP, "Crop", "file:crop", None)
         },
         item(PUT_AWAY, "Dismiss", "file:away", None),
@@ -266,6 +273,22 @@ impl Menu {
         self.settings = Some(settings);
     }
 
+    /// More or fewer items; what is selected stays selected, and open.
+    pub fn replace(&mut self, items: Vec<Item>) {
+        let at = self.items.get(self.place.at).map(|i| i.id.clone());
+        self.items = items;
+        match self.items.iter().position(|i| Some(&i.id) == at.as_ref()) {
+            Some(at) => {
+                let (count, scrolled) = (self.items.len(), self.scrolled());
+                self.place.go(at, count, scrolled, ROWS);
+            }
+            None => {
+                self.back();
+                self.place = Place::default();
+            }
+        }
+    }
+
     /// They are different now; what is selected stays selected.
     pub fn renew(&mut self, settings: Vec<Setting>) {
         if self.settings.as_ref().is_none_or(|s| *s == settings) {
@@ -373,8 +396,8 @@ impl Menu {
             Key::Down => moved(self.place.go(down, count, scrolled, ROWS)),
             Key::Left => Outcome::Close,
             Key::Right | Key::Select if answers > 0 => {
-                if let Some(Panel::Text { .. }) = self.panel() {
-                    self.text = Some(TextBox::new(&self.name.0, self.name.1));
+                if let Some(Panel::Text { start, .. }) = self.panel() {
+                    self.text = Some(start.as_ref().map_or_else(|| TextBox::new(&self.name.0, self.name.1), |s| TextBox::prose(s, false)));
                 }
                 // Cancel first where something could be lost.
                 self.second = Some(Place { at: usize::from(self.text.is_some()), first: 0 });

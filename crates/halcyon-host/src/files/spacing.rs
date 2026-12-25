@@ -329,7 +329,7 @@ impl Files {
             let role = if self.spacing.rested(id, targeted) || role != Role::Free { role } else { Role::Still };
             let (pos, rot) = end.unwrap_or((o.body.pos, o.body.rot));
             // With the bars that it works on.
-            let top = o.stack_above(None).map_or(o.body.half.y, |(stack, at)| at.y + stack.half_m().y).max(o.body.around.map_or(0.0, |a| a.1.y));
+            let top = o.top();
             let (half, lift) = extent(&o.body, top);
             items.push(Item { id, pos, rot, half, lift, inner: o.body.half.min_element(), role, group: id });
         }

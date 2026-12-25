@@ -12,6 +12,16 @@ icon = "printer.svg"
 speak = true
 output = true
 run = "Print"
+body = "photo-printer"             # Halcyon's own 3D model
+# Advice for an agent on typical uses. It is no call of its own: the inputs and actions are the ones below.
+guide = """
+Makes pictures from a description, with the ComfyUI on this computer.
+To make one, write a description, set it as Prompt, then run Print. It prints at once and needs no confirmation. The description says what is in the picture, where, and in what style and light, in one or a few English sentences; it is not a request.
+For several pictures, set the prompt and run Print again for each: they wait in the printer's queue. Every print has a new seed, so running it again with the same prompt gives a variation.
+Model and Shape have sensible defaults. Change them only if the user asks.
+To make more like an existing picture, connect a PNG made with ComfyUI to Picture: its workflow, model and prompt are used, and Prompt can still be changed.
+Results are PNG files with their prompt on them.
+If it says that it is not set up, it needs the folder of a ComfyUI in ComfyUI environment. Ask the user before setting one up or downloading anything."""
 
 [[gizmo.input]]
 id = "model"
@@ -25,6 +35,12 @@ label = "Prompt"
 type = "text"
 extensions = ["txt", "md"]
 
+[[gizmo.input]]                    # one made with ComfyUI: prints like that one
+id = "picture"
+label = "Picture"
+type = "file"
+extensions = ["png"]
+
 [[gizmo.input]]                    # asked for with `needs` while there is no ComfyUI
 id = "environment"
 label = "ComfyUI environment"
@@ -35,12 +51,30 @@ id = "open-folder"
 label = "Open folder"
 icon = "open-folder.svg"
 
+[[gizmo.menu]]
+id = "open-models"
+label = "Open models"
+icon = "open-folder.svg"
+
+[[gizmo.menu]]
+id = "open-outputs"
+label = "Open outputs"
+icon = "open-folder.svg"
+
 [[menu]]
 id = "regenerate"
 label = "Regenerate"
 icon = "regenerate.svg"
 extensions = ["png"]
 ask = true
+
+[[menu]]                           # its text box starts with the picture's prompt
+id = "change-prompt"
+label = "Change prompt"
+icon = "regenerate.svg"
+extensions = ["png"]
+ask = true
+text = "Print again"
 
 [[menu]]
 id = "create-printer"

@@ -260,6 +260,12 @@ impl Pages {
         self.rebuild = true;
     }
 
+    pub fn open(&mut self, page: Page) {
+        if self.page != Some(page) {
+            self.toggle(page);
+        }
+    }
+
     pub fn close(&mut self) {
         if self.page.take().is_some() {
             self.rebuild = true;

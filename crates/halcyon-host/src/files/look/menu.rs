@@ -103,7 +103,7 @@ impl Side {
                 });
                 Content::Confirm { title: title.clone(), line: shown::plain(line), detail, lit: place.at }
             }
-            Panel::Text { title, confirm } => Content::Text { title: title.clone(), confirm: confirm.clone(), text: m.text.clone()?, lit: place.at },
+            Panel::Text { title, confirm, .. } => Content::Text { title: title.clone(), confirm: confirm.clone(), text: m.text.clone()?, lit: place.at },
             Panel::Choices { title, choices, picks } => {
                 let all = choices.iter().map(|c| Row { label: c.label.clone(), icon: None, danger: false, more: false }).collect();
                 let ids = choices.iter().map(|c| c.id.clone()).collect();

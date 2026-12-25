@@ -1,5 +1,6 @@
-//! Halcyon's hand tools as 3D models, built from code. So far: the Sort Gun, which
-//! holds one file, shows it, and sends it to the folder it points at. It is made of glass.
+//! Halcyon's hand tools as 3D models, built from code: the Sort Gun, which holds one file, shows
+//! it, and sends it to the folder it points at, and is made of glass; and the body of the photo
+//! printer, which has frames of its own ([`photo_printer`]).
 //!
 //! Metres, +Y up, the tool points towards -Z, the origin is the middle of the grip. Triangles are
 //! counter-clockwise from outside and every part is a closed shell.
@@ -29,12 +30,14 @@
 //! out.a   = a < 1 ? min(a + (1 - a) * 0.75 * F + S, 1) : 1
 //! ```
 
+mod photo_printer;
 mod solid;
 mod sort_gun;
 
 use solid::{Frame, Solid, V3, add, scale};
 use std::ops::Range;
 
+pub use photo_printer::{PhotoPrinter, SHEET as PRINTER_SHEET, photo_printer};
 pub use sort_gun::sort_gun;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -210,8 +213,36 @@ mod tests {
     const COPY: [f32; 4] = [0.94, 0.38, 0.09, 1.0];
     const MOVE: [f32; 4] = [0.92, 0.07, 0.05, 1.0];
 
+    /// What holds for every model.
+    fn all(check: impl Fn(&str, &Model)) {
+        each(&check);
+        let p = photo_printer([0.1, 0.6, 0.8, 1.0]);
+        [("printer body", &p.body), ("printer hood", &p.hood), ("printer light", &p.light)].iter().for_each(|(name, m)| check(name, m));
+    }
+
+    /// Tools for the hand.
     fn each(check: impl Fn(&str, &Model)) {
         check("sort gun", &sort_gun(MODE));
+    }
+
+    #[test]
+    fn the_printer_fits_together() {
+        let p = photo_printer([0.1, 0.6, 0.8, 1.0]);
+        let side = |m: &Model, k: usize| {
+            let v = m.vertices.iter().map(|v| v.pos[k]);
+            (v.clone().fold(f32::MAX, f32::min), v.fold(f32::MIN, f32::max))
+        };
+        // The body stays behind the sheets, which reach a centimetre back, and shows around them.
+        assert!(side(&p.body, 2).1 < -0.009 && side(&p.body, 2).0 > -0.08);
+        assert!(side(&p.body, 0).1 > PRINTER_SHEET[0] && side(&p.body, 1).1 > PRINTER_SHEET[1]);
+        // The hood stands on the upper edge, within its stated height.
+        assert!(side(&p.hood, 1).0 < 0.005 && side(&p.hood, 1).1 <= p.rise);
+        assert!(side(&p.hood, 1).1 > p.rise - 0.012, "{:?}", side(&p.hood, 1));
+        // The light is within the tube.
+        let (from, long) = p.tube;
+        assert!((side(&p.light, 0).1 - long).abs() < 0.006 && from[0] + long < side(&p.hood, 0).1);
+        assert!(p.hood.muzzle[1] > 0.01 && !p.hood.loaded.is_empty());
+        assert_eq!(p.light.solid_indices, p.light.indices.len());
     }
 
     #[test]
@@ -237,7 +268,7 @@ mod tests {
 
     #[test]
     fn values_are_finite_and_normals_have_length_one() {
-        each(|name, m| {
+        all(|name, m| {
             for v in &m.vertices {
                 assert!(v.pos.iter().chain(&v.color).all(|x| x.is_finite()), "{name}");
                 assert!((dot(v.normal, v.normal) - 1.0).abs() < 1e-3, "{name}: {:?}", v);
@@ -249,7 +280,7 @@ mod tests {
     /// Every edge is used once in each direction, so there are no holes and no flipped faces.
     #[test]
     fn surfaces_are_closed_and_consistently_wound() {
-        each(|name, m| {
+        all(|name, m| {
             let key = |i: u32| m.vertices[i as usize].pos.map(f32::to_bits);
             let mut edges: HashMap<_, i32> = HashMap::new();
             for t in m.indices.chunks(3) {
@@ -266,7 +297,7 @@ mod tests {
 
     #[test]
     fn normals_point_the_way_the_triangles_face() {
-        each(|name, m| {
+        all(|name, m| {
             for t in m.indices.chunks(3) {
                 let v = [0, 1, 2].map(|k| m.vertices[t[k] as usize]);
                 let p = v.map(|v| scale(v.pos, 100.0));
@@ -287,7 +318,7 @@ mod tests {
             }
             i
         }
-        each(|name, m| {
+        all(|name, m| {
             // Parts hang together by their positions; vertices are split by normal.
             let mut parent: Vec<usize> = (0..m.vertices.len()).collect();
             let mut seen = HashMap::new();

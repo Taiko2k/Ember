@@ -10,7 +10,11 @@ A small photo printer to hold. Give it a prompt, by voice, by typing or from a t
 - While it works, the printer shows the place in the queue, then the steps.
 - There can be several printers, each with a model and prompt of its own. Putting a printer away cancels its pictures that aren't finished.
 - Cancelling takes the picture out of ComfyUI's queue, or stops it if it is being made right now. Other people's and programs' jobs are never touched.
-- **Open folder,** in the printer's menu, shows the folder ComfyUI is in, if that is certain.
+- **Picture:** connect a PNG made with ComfyUI, and the printer uses its workflow, model and prompt, each time with a new seed. Prompt and model can still be changed. Without the picture the printer has its own settings again.
+- **Shape,** in the printer's settings: square, portrait or landscape, in a size that suits the model. A new printer has the one chosen last. A connected picture keeps its own size.
+- **The queue** stands above the printer, each picture with its prompt, how far it is and a button that takes it out. The flag on top shows how many are left, and the glass tube how far the current one is.
+- **The prompt stays on the print,** above it. **Change prompt** in the print's menu opens it in a text box, and **Print again** prints the new one with the same workflow.
+- **Open folder, Open models** and **Open outputs,** in the printer's menu, show ComfyUI's folders in Files on the dashboard, if it is certain where they are.
 
 ## Models
 
@@ -29,7 +33,9 @@ The printer looks for the ComfyUI it knows, then for one on port 8188 of this co
 
 If there is none, it shows a question mark and asks for the **ComfyUI environment**. Connect the folder ComfyUI is in; one just above or inside it also works. The printer remembers it and starts ComfyUI, reachable from this computer only, with the installation's own virtual environment if it has one. It changes nothing in the installation, except for model links you agreed to.
 
-**Agent setup** is for when there is no ComfyUI yet: Halcyon's agent then sets one up, and asks before it downloads anything. When it is done, it leaves the place in `environment.json` in the scaffold's data folder, where the printer finds it. Apart from that button, the agent is only suggested when ComfyUI doesn't start, and not again after you said no, unless it has worked in between.
+**Ask the agent** is for when there is no ComfyUI yet: the chosen agent looks for one on this computer, then asks whether to use that or set up a new one, and asks again before it downloads anything. When it is done, it leaves the place in `environment.json` in the scaffold's data folder, where the printer finds it. The local agent can't do this yet; choose another one.
+
+If ComfyUI doesn't start, or a print fails, the printer says so and offers to ask the agent. Nothing goes to the agent before you press the button. After you said no to a failed start it isn't offered again, unless ComfyUI has worked in between.
 
 A ComfyUI that the printer started ends with it. One that was already running is left alone.
 
@@ -41,9 +47,10 @@ Prompts then go to that computer, without encryption unless the address starts w
 
 ## Pictures made with ComfyUI
 
-PNGs with a ComfyUI workflow in them get two more items in their menu:
+PNGs with a ComfyUI workflow in them get up to three more items in their menu:
 
 - **Regenerate** makes the picture again with the same workflow and new seeds, on the printer that made it, or else on the one used last. It works without a printer, too.
+- **Change prompt** makes it again with another prompt, if the workflow shows for certain where the prompt is.
 - **Create printer** makes a new printer with the picture's workflow, model and prompt. The prompt can be changed if the workflow shows for certain where it is; otherwise the printer says so. Another model of the same kind is put into the same workflow; one of another kind gets the printer's own graph.
 
 A workflow can come from anyone. If it uses add-ons (custom nodes, or nodes that call paid services), the printer asks before it runs them. Outputs of the workflow other than saved pictures are left out.
@@ -51,7 +58,7 @@ A workflow can come from anyone. If it uses add-ons (custom nodes, or nodes that
 ## Good to know
 
 - ComfyUI also keeps each picture in its own output folder, named `Halcyon_…`. Prompts are stored inside the pictures.
-- The printer keeps `settings.json` in its data folder: the installation's folder, the last model, and types chosen for models. The workflow of a printer made from a picture is kept there too, in `printers/`, readable only by you, until that printer is put away. Leftovers are deleted after a week.
+- The printer keeps `settings.json` in its data folder: the installation's folder, the last model and shape, and types chosen for models. The workflow of a printer made from a picture is kept there too, in `printers/`, readable only by you, until that printer is put away. Leftovers are deleted after a week.
 
 ## Files
 

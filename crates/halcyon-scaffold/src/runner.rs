@@ -30,6 +30,8 @@ const MAX_FILES: usize = 1000;
 const MAX_SET: usize = 64 * 1024;
 /// Longest tag of a `make`, in bytes.
 const MAX_TAG: usize = 4 * 1024;
+/// Longest caption of a result, and text for a text box, in characters.
+const MAX_CAPTION: usize = 16 * 1024;
 /// Most buttons of a `needs`.
 const MAX_ACTIONS: usize = 4;
 
@@ -89,15 +91,16 @@ pub struct Folders {
 /// `Cancelled`. Objects are the ids the caller gave them.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
-    /// The answer to [`Runner::applies`]; always comes, at the latest after half a second.
-    Applies { ask: AskId, yes: bool },
-    /// `fraction` is from 0 to 1, or `None` if not known.
-    Progress { scaffold: String, job: JobId, object: Option<String>, fraction: Option<f32>, text: String },
+    /// The answer to [`Runner::applies`]; always comes, at the latest after half a second. `text` is what the text
+    /// box of the item starts with, if it has one.
+    Applies { ask: AskId, yes: bool, text: String },
+    /// `fraction` is from 0 to 1, or `None` if not known. `label` says what is made; it may be empty.
+    Progress { scaffold: String, job: JobId, object: Option<String>, fraction: Option<f32>, text: String, label: String },
     /// The gizmo itself is busy, such as with starting a server. An empty `text` ends that.
     Busy { scaffold: String, object: String, fraction: Option<f32>, text: String },
     /// The files are checked: they exist and are in the temporary folder. `text` is a remark for the user, and
-    /// mostly empty.
-    Result { scaffold: String, job: JobId, object: Option<String>, files: Vec<PathBuf>, text: String },
+    /// mostly empty. `caption` is what they were made from, to be shown with them; it may be empty, too.
+    Result { scaffold: String, job: JobId, object: Option<String>, files: Vec<PathBuf>, text: String, caption: String },
     /// Put a new gizmo of this scaffold into the space, and call [`Runner::gizmo_taken`] with the tag.
     Make { scaffold: String, job: JobId, gizmo: String, tag: String },
     /// Show this folder in the file manager. It exists, but can be anywhere.
@@ -619,7 +622,7 @@ impl Manager {
         let now = Instant::now();
         let late: Vec<_> = self.asks.iter().filter(|(_, by)| **by <= now).map(|(ask, _)| *ask).collect();
         for ask in late {
-            self.answer_ask(ask, false);
+            self.answer_ask(ask, false, String::new());
         }
         for (id, unit) in &mut self.units {
             let Some(p) = &mut unit.process else { continue };
@@ -796,7 +799,7 @@ impl Manager {
     /// Tells the caller that a call can't be carried out.
     fn refuse(&mut self, id: &str, call: Call, why: Refusal) {
         let (job, object) = match call {
-            Call::Applies { ask, .. } => return self.emit(Event::Applies { ask, yes: false }),
+            Call::Applies { ask, .. } => return self.emit(Event::Applies { ask, yes: false, text: String::new() }),
             Call::Menu { job, .. } => (Some(job), None),
             Call::Run { job, object } | Call::Spoken { job, object, .. } | Call::GizmoMenu { job, object, .. } => (Some(job), Some(object)),
             Call::Taken { object, .. } | Call::Choose { object, .. } | Call::Input { object, .. } => (None, Some(object)),
@@ -937,9 +940,9 @@ impl Manager {
         self.emit(event);
     }
 
-    fn answer_ask(&mut self, ask: AskId, yes: bool) {
+    fn answer_ask(&mut self, ask: AskId, yes: bool, text: String) {
         if self.asks.remove(&ask).is_some() {
-            self.emit(Event::Applies { ask, yes });
+            self.emit(Event::Applies { ask, yes, text });
         }
     }
 
@@ -1056,18 +1059,18 @@ impl Manager {
                 unit.queue.drain(..).for_each(|(_, line)| p.send_line(line));
                 self.emit(Event::Started { scaffold });
             }
-            FromScaffold::Applies { ask, yes } => {
+            FromScaffold::Applies { ask, yes, text } => {
                 if let Some(ask) = number(&ask, "ask-").map(AskId) {
                     let in_time = self.asks.get(&ask).is_some_and(|by| Instant::now() <= *by);
-                    self.answer_ask(ask, yes && in_time);
+                    self.answer_ask(ask, yes && in_time, tidy(&text, MAX_CAPTION));
                 }
             }
-            FromScaffold::Progress { job, object, fraction, text } => {
+            FromScaffold::Progress { job, object, fraction, text, label } => {
                 let (fraction, text) = (fraction.map(|f| f.clamp(0.0, 1.0) as f32), tidy(&text, 300));
                 match (job, object) {
                     (Some(job), object) => {
                         if let Some((job, own)) = self.known(generation, &job) {
-                            self.emit(Event::Progress { scaffold, job, object: object.or(own), fraction, text });
+                            self.emit(Event::Progress { scaffold, job, object: object.or(own), fraction, text, label: tidy(&label, 200) });
                         }
                     }
                     (None, Some(object)) => {
@@ -1079,7 +1082,7 @@ impl Manager {
                     (None, _) => {}
                 }
             }
-            FromScaffold::Result { job, object, files, text } => {
+            FromScaffold::Result { job, object, files, text, caption } => {
                 let Some(temp) = unit.process.as_ref().map(|p| p.temp.clone()) else { return };
                 if self.tidy_forgotten(&job) {
                     return;
@@ -1087,7 +1090,7 @@ impl Manager {
                 let Some((job, own)) = self.known(generation, &job) else { return };
                 let object = object.or(own);
                 let event = match check_files(&temp, &files) {
-                    Ok(files) => Event::Result { scaffold, job, object, files, text: tidy(&text, 300) },
+                    Ok(files) => Event::Result { scaffold, job, object, files, text: tidy(&text, 300), caption: tidy(&caption, MAX_CAPTION) },
                     Err(detail) => {
                         log::warn!("scaffold {id}: refused a result");
                         failed(id, Some(job), object, ("The result can't be used.".into(), detail))

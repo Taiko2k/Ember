@@ -41,6 +41,8 @@ pub const PANEL: PanelId = PanelId(22);
 pub const PREVIEW: PanelId = PanelId(33);
 pub const SIGNAL: &str = "Files";
 pub const PREVIEW_SIGNAL: &str = "Preview";
+/// The dashboard is to open the page.
+pub const OPEN_SIGNAL: &str = "OpenFiles";
 /// Stands for the page where an object's number is asked for: no object has it.
 pub(super) const PAGE: u32 = 0;
 /// So far in front of the page stands the menu of a file, m.
@@ -319,6 +321,8 @@ type Stop = (PathBuf, usize);
 pub(super) struct Browser {
     /// The page is there.
     open: bool,
+    /// The dashboard is to be asked to open the page.
+    called: bool,
     folder: PathBuf,
     home: Option<PathBuf>,
     places: Vec<Place>,
@@ -389,6 +393,7 @@ impl Browser {
         let home = std::env::var_os("HOME").map(PathBuf::from).filter(|h| h.is_absolute());
         Self {
             open: false,
+            called: false,
             folder: PathBuf::new(),
             home,
             places: Vec::new(),
@@ -488,6 +493,21 @@ impl Browser {
         self.back.push(was);
         self.forward.clear();
         self.show(folder, 0, now);
+    }
+
+    /// Shows this folder, and has the dashboard open the page if it is not there.
+    pub(super) fn visit(&mut self, folder: PathBuf, now: f64) {
+        if self.open {
+            self.go(folder, now);
+        } else if folder != self.folder {
+            if !self.folder.as_os_str().is_empty() {
+                self.back.push((std::mem::replace(&mut self.folder, folder), 0));
+                self.forward.clear();
+            } else {
+                self.folder = folder;
+            }
+        }
+        self.called = true;
     }
 
     fn step(&mut self, back: bool, now: f64) {
@@ -872,6 +892,9 @@ impl Files {
         let b = &mut self.browser;
         let [page, large] = std::mem::take(&mut b.news);
         let mut out = Vec::new();
+        if std::mem::take(&mut b.called) {
+            out.push((OPEN_SIGNAL, String::new()));
+        }
         if page && b.open {
             out.push((SIGNAL, b.page_json(self.now).to_string()));
         }

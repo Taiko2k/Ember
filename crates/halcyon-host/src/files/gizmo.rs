@@ -2,16 +2,13 @@
 //! there, and how Halcyon talks with whoever makes it work ([`Maker`]). The messages are those of the
 //! contract in CONCEPT/SCAFFOLDS.md; nothing here knows what a gizmo is for.
 
-// Until scaffolds are loaded, only the gizmos of the tests use all of it.
-#![cfg_attr(not(any(test, feature = "test-gizmo")), allow(dead_code))]
-
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::crop;
 use super::look::Kind;
 pub use super::menu::Setting;
-use super::menu::Choice;
+use super::menu::{Choice, Item};
 use crate::input::hints::{Button, Hints, Way};
 
 /// How long a node flashes, s.
@@ -97,6 +94,15 @@ pub struct Design {
     pub menu: Vec<MenuDesign>,
 }
 
+/// What only some gizmos have.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Extra {
+    /// What is said while pointing at it or holding it is for it: [`Ask::Spoken`].
+    pub speak: bool,
+    /// It is a 3D model: [`super::printer`].
+    pub printer: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Value {
     #[default]
@@ -160,10 +166,28 @@ pub enum Ask {
     Run { job: u64, object: u32 },
     Action { object: u32, action: String },
     Menu { job: u64, object: u32, item: String },
+    /// This is its new text, and it is to begin.
+    Spoken { job: u64, object: u32, text: String },
+    /// Whether an item of [`Maker::items`] that `asks` is for these files.
+    Offers { number: u64, item: String, files: Vec<PathBuf> },
+    /// Such an item was chosen for files, with what was chosen or entered in its second panel.
+    Item { job: u64, item: String, choice: Option<String>, files: Vec<PathBuf> },
+    /// What became of a [`Say::Task`].
+    Task { object: u32, state: Told },
     /// What is to be done with this picture now.
     Crop { object: u32, number: u64, wish: crop::Wish },
     /// What would come of it, only to be looked at. `fine`: with all that can be seen.
     Live { object: u32, number: u64, wish: crop::Wish, fine: bool },
+}
+
+/// What became of something that an agent was asked to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Told {
+    /// It has it now.
+    Started,
+    /// It has ended its turn. That may have been a question.
+    Done,
+    Failed,
 }
 
 /// The maker says. Every job ends with one of `Result`, `Failed`, `Open` and `Make`.
@@ -173,6 +197,17 @@ pub enum Say {
     Options { object: u32, input: String, choices: Vec<Choice>, chosen: Option<String> },
     /// It can't work before this input is set. Without one it is ready.
     Needs { object: u32, input: Option<String>, text: String, actions: Vec<Choice> },
+    /// It asks something, and nothing else can be done with it before that. The answer is one of the
+    /// actions; [`Say::Needs`] ends it.
+    Question { object: u32, text: String, actions: Vec<Choice> },
+    /// What can be set on it, for one without a board.
+    Settings { object: u32, settings: Vec<Setting> },
+    /// The answer to [`Ask::Offers`], and what the text box of the item starts with.
+    Offers { number: u64, yes: bool, text: String },
+    /// The user wants an agent to do this for the gizmo.
+    Task { object: u32, task: String },
+    /// The job of an [`Ask::Item`] is one of this gizmo from now on.
+    Adopt { job: u64, object: u32 },
     Set { object: u32, input: String, value: Value },
     /// An empty text ends it.
     Progress { object: u32, fraction: Option<f32>, text: String },
@@ -184,8 +219,8 @@ pub enum Say {
     Queue { object: u32, bars: Vec<Bar> },
     /// Temporary files, which become objects.
     Result { job: u64, files: Vec<PathBuf>, text: String },
-    /// The same, of a job that goes on.
-    Made { job: u64, files: Vec<PathBuf> },
+    /// The same, of a job that goes on. `caption`: what they were made from, which stays with them.
+    Made { job: u64, files: Vec<PathBuf>, caption: String },
     /// `inputs`: these are not set. Without a text, it is said elsewhere.
     Failed { job: Option<u64>, object: u32, text: String, inputs: Vec<String> },
     Open { job: u64, folder: PathBuf },
@@ -201,6 +236,15 @@ pub trait Maker {
     fn designs(&self) -> Vec<Design>;
     fn ask(&mut self, ask: Ask);
     fn poll(&mut self) -> Option<Say>;
+
+    fn extra(&self, _gizmo: &str) -> Extra {
+        Extra::default()
+    }
+
+    /// What it adds to the menu of files. The ids are unique among all makers.
+    fn items(&self) -> Vec<Item> {
+        Vec::new()
+    }
 
     /// For the control legend: what the buttons do with one of its gizmos, where that differs from
     /// what its design says ([`Gizmo::hints`]). What is claimed here comes first. Only asked while
@@ -263,7 +307,8 @@ pub enum Goal {
 }
 
 pub struct Needs {
-    pub input: usize,
+    /// None: it is a question, and no input would answer it.
+    pub input: Option<usize>,
     pub text: String,
     pub actions: Vec<Choice>,
 }
@@ -272,6 +317,7 @@ pub struct Gizmo {
     /// In [`super::Files::makers`].
     pub maker: usize,
     pub design: Design,
+    pub extra: Extra,
     pub inputs: Vec<Input>,
     pub goal: Goal,
     pub needs: Option<Needs>,
@@ -295,13 +341,17 @@ pub struct Gizmo {
     /// Image id and size, px.
     pub picture: Option<(String, (u32, u32))>,
     pub bars: Vec<Bar>,
+    /// What can be set on one without a board.
+    pub options: Vec<Setting>,
+    /// When the last picture has left it, for a printer.
+    pub printed: f64,
 }
 
 impl Gizmo {
-    pub fn new(maker: usize, design: Design) -> Self {
+    pub fn new(maker: usize, design: Design, extra: Extra) -> Self {
         let inputs = design.inputs.iter().map(|d| Input { design: d.clone(), value: Value::None, choices: Vec::new(), chosen: None, from: None, moves: false, flash: 0.0 }).collect();
         let pane = (design.id == crop::CROP).then(crop::Pane::default);
-        Self { maker, design, inputs, pane, goal: Goal::Middle, needs: None, busy: None, jobs: Vec::new(), results: 0, last: Vec::new(), crop: None, gun: None, legend: Default::default(), board: None, picture: None, bars: Vec::new() }
+        Self { maker, design, extra, inputs, pane, goal: Goal::Middle, needs: None, busy: None, jobs: Vec::new(), results: 0, last: Vec::new(), crop: None, gun: None, legend: Default::default(), board: None, picture: None, bars: Vec::new(), options: Vec::new(), printed: f64::NEG_INFINITY }
     }
 
     /// What its design says about the buttons.
@@ -319,7 +369,7 @@ impl Gizmo {
 
     /// The inputs that show, by their place.
     pub fn shown(&self) -> Vec<usize> {
-        self.needs.as_ref().map_or_else(|| (0..self.inputs.len()).collect(), |n| vec![n.input])
+        self.needs.as_ref().map_or_else(|| (0..self.inputs.len()).collect(), |n| n.input.into_iter().collect())
     }
 
     /// What its button says.
@@ -334,7 +384,10 @@ impl Gizmo {
         if let Some(c) = &self.crop {
             return c.settings();
         }
-        self.board.as_ref().filter(|_| self.needs.is_none()).map_or(&[], |b| &b.settings)
+        if self.needs.is_some() {
+            return &[];
+        }
+        self.board.as_ref().map_or(&self.options, |b| &b.settings)
     }
 
     /// Something in the stack isn't done.

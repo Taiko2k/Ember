@@ -311,6 +311,25 @@ In the headset:
       it stay free for as long as the wire is out. No object comes of it, and cropping works.
 - [ ] The result looks like the preview, in each format, and the original is as it was.
 
+### The photo printer
+
+Without a headset: `python3 -B -m unittest discover -s scaffolds/comfy-printer/tests` and `cargo test -p halcyon-host
+scaffolds_tests` use a stand-in for ComfyUI. `cargo run -p halcyon-models --example preview -- DIR` draws the body.
+
+- [ ] Take the photo printer from the drawer on a profile without ComfyUI: "?" on the flag, and "Ask the agent".
+- [ ] Press it with a cloud agent chosen: it looks for an installation, then asks whether to use one or set one up. Answer by voice.
+- [ ] Drag ComfyUI's folder onto the environment node: the printer starts it and shows its models.
+- [ ] The body looks right from the front, the side and above, in the hand too. Text is sharp, and frames aren't late.
+- [ ] Print by button, and by holding A and speaking to it. A text file on the prompt node works too.
+- [ ] The tube fills, the flag counts down, and each picture rises out of the slot and flies to its place.
+- [ ] Choose another Shape with the settings button: the next print has it.
+- [ ] Queue several and take one out above the printer.
+- [ ] The prompt above a print is readable. "Change prompt" opens it; "Print again" prints the new one.
+- [ ] Drag a print onto the Picture node: the same settings, another seed.
+- [ ] Open models and Open outputs open Files on the dashboard.
+- [ ] Make a print fail (stop ComfyUI in the middle): the agent is offered, and hears of it only after a press.
+- [ ] On SteamVR, which has no 3D body: the flag, controls and queue still show.
+
 ## SteamVR headset checks
 
 These checks need a headset and an already running SteamVR session. Build from

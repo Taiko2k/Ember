@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use glam::Vec3;
 
+use super::printer::{NEXT_S, RISE_S};
 use super::desk::{After, Did};
 use super::drag::resting;
 use super::gizmo::{Ask, Design, FLASH_S, Gizmo, Goal, Maker, Needs, STOP, Say, Setting, Takes, Value};
@@ -49,7 +50,7 @@ impl Meet {
 }
 
 impl Files {
-    /// Halcyon's own ones that work, and later those of scaffolds.
+    /// Halcyon's own ones that work, and those of scaffolds.
     pub fn add_maker(&mut self, maker: Box<dyn Maker>) {
         self.makers.push(maker);
     }
@@ -72,7 +73,8 @@ impl Files {
             TEXT => Stuff::Text(TextBox::prose("", true)),
             _ => {
                 let (maker, design) = self.design(id).ok_or("no such gizmo")?;
-                let mut gizmo = Gizmo::new(maker, design);
+                let extra = self.makers[maker].extra(&design.id);
+                let mut gizmo = Gizmo::new(maker, design, extra);
                 gizmo.gun = (id == super::gun::ID).then(|| Box::new(super::gun::Gun::new()));
                 Stuff::Gizmo(Box::new(gizmo))
             }
@@ -244,7 +246,7 @@ impl Files {
         let menu = match input.design.takes {
             Takes::Text => {
                 let text = if let Value::Text(t) = &input.value { t.clone() } else { String::new() };
-                Some(Menu::alone(i, Panel::Text { title, confirm: "Set".into() }, Some(TextBox::prose(&text, false)), 1, now))
+                Some(Menu::alone(i, Panel::Text { title, confirm: "Set".into(), start: None }, Some(TextBox::prose(&text, false)), 1, now))
             }
             Takes::Choice if !input.choices.is_empty() => {
                 let at = input.choices.iter().position(|c| Some(&c.id) == input.chosen.as_ref()).unwrap_or(0);
@@ -399,7 +401,9 @@ impl Files {
         let (job, until) = (self.jobs, self.now + FLASH_S);
         let Some(g) = self.gizmo(id) else { return };
         if let Some(n) = &g.needs {
-            g.inputs[n.input].flash = until;
+            if let Some(i) = n.input {
+                g.inputs[i].flash = until;
+            }
             return self.feel.push(Feel::Refuse(hand));
         }
         if g.design.run.is_none() {
@@ -467,8 +471,13 @@ impl Files {
         }
     }
 
-    /// The gizmo that a job is of, if it is this maker's; the job is over.
+    /// The gizmo that a job is of, or the files, if it is this maker's; the job is over.
     fn finish(&mut self, maker: usize, job: u64) -> Option<(u32, usize)> {
+        if let Some(at) = self.errands.iter().position(|e| e.job == job && e.maker == maker) {
+            let e = self.errands.remove(at);
+            // What it was for may be gone.
+            return self.objects.contains_key(&e.object).then_some((e.object, e.hand));
+        }
         self.objects.iter_mut().find_map(|(id, o)| {
             let Stuff::Gizmo(g) = &mut o.stuff else { return None };
             let at = g.jobs.iter().position(|j| j.0 == job).filter(|_| g.maker == maker)?;
@@ -481,8 +490,14 @@ impl Files {
         let about = match &say {
             Say::Options { object, .. } | Say::Needs { object, .. } | Say::Set { object, .. } | Say::Progress { object, .. } | Say::Failed { object, .. }
             | Say::Crop { object, .. } | Say::Live { object, .. } | Say::Board { object, .. } | Say::Picture { object, .. } | Say::Queue { object, .. } => Some(*object),
-            Say::Result { .. } | Say::Made { .. } | Say::Open { .. } | Say::Make { .. } => None,
+            Say::Question { object, .. } | Say::Settings { object, .. } | Say::Task { object, .. } | Say::Adopt { object, .. } => Some(*object),
+            Say::Result { .. } | Say::Made { .. } | Say::Open { .. } | Say::Make { .. } | Say::Offers { .. } => None,
         };
+        if let Say::Failed { job: Some(job), text, .. } = &say
+            && let Some(errand) = self.errands.iter().position(|e| e.job == *job && e.maker == maker)
+        {
+            return self.errand_failed(errand, text);
+        }
         // It may be gone, and nobody speaks for the gizmo of another one.
         if about.is_some_and(|id| self.gizmo(id).is_none_or(|g| g.maker != maker)) {
             return;
@@ -500,7 +515,17 @@ impl Files {
             }
             Say::Needs { object, input, text, actions } => {
                 let g = self.gizmo(object).unwrap();
-                g.needs = input.and_then(|i| g.input(&i)).map(|input| Needs { input, text, actions });
+                g.needs = input.and_then(|i| g.input(&i)).map(|input| Needs { input: Some(input), text, actions });
+            }
+            Say::Question { object, text, actions } => self.gizmo(object).unwrap().needs = Some(Needs { input: None, text, actions }),
+            Say::Settings { object, settings } => self.gizmo(object).unwrap().options = settings,
+            Say::Offers { number, yes, text } => return self.offered(number, yes, text),
+            Say::Task { object, task } => self.tasks.push(super::errands::Task { maker, object, task }),
+            Say::Adopt { job, object } => {
+                if let Some(at) = self.errands.iter().position(|e| e.job == job && e.maker == maker) {
+                    let hand = self.errands.remove(at).hand;
+                    self.gizmo(object).unwrap().jobs.push((job, hand));
+                }
             }
             Say::Set { object, input, value } => {
                 let g = self.gizmo(object).unwrap();
@@ -529,24 +554,23 @@ impl Files {
             }
             Say::Result { job, files, text } => {
                 let Some((id, hand)) = self.finish(maker, job) else { return };
-                let g = self.gizmo(id).unwrap();
-                if g.jobs.is_empty() {
+                if let Some(g) = self.gizmo(id).filter(|g| g.jobs.is_empty()) {
                     g.busy = None;
                 }
                 if !text.is_empty() {
                     self.objects.get_mut(&id).unwrap().tell(&text, false, now, NOTE_S);
                 }
                 if !files.is_empty() {
-                    self.come_out(id, hand, files);
+                    self.come_out(id, hand, files, "");
                 }
             }
-            Say::Made { job, files } => {
+            Say::Made { job, files, caption } => {
                 let of = self.objects.iter().find_map(|(id, o)| match &o.stuff {
                     Stuff::Gizmo(g) if g.maker == maker => g.jobs.iter().find(|j| j.0 == job).map(|j| (*id, j.1)),
                     _ => None,
                 });
-                if let Some((id, hand)) = of {
-                    self.come_out(id, hand, files);
+                if let Some((id, hand)) = of.or_else(|| self.errands.iter().find(|e| e.job == job && e.maker == maker).map(|e| (e.object, e.hand))) {
+                    self.come_out(id, hand, files, &caption);
                 }
             }
             Say::Board { object, board } => self.gizmo(object).unwrap().board = Some(*board),
@@ -562,14 +586,14 @@ impl Files {
             Say::Live { object, number, pixels } => return self.live_came(object, number, pixels),
             Say::Open { job, folder } => {
                 let Some((id, _)) = self.finish(maker, job) else { return };
-                self.objects.get_mut(&id).unwrap().tell("Opening Files", false, now, NOTE_S);
-                self.actions.start(id, super::Job::ShowFolder, vec![folder]);
+                self.show_folder(id, folder);
             }
             Say::Make { job, gizmo, tag } => {
                 let Some((id, hand)) = self.finish(maker, job) else { return };
                 let Some((k, design)) = self.design(&gizmo).filter(|d| d.0 == maker) else { return };
                 let (from, to) = (self.objects[&id].body.pos, self.beside(id, hand, 0));
-                let new = self.bring(Stuff::Gizmo(Box::new(Gizmo::new(k, design))), from, Some(tag));
+                let extra = self.makers[k].extra(&design.id);
+                let new = self.bring(Stuff::Gizmo(Box::new(Gizmo::new(k, design, extra))), from, Some(tag));
                 self.objects.get_mut(&new).unwrap().body.state = State::Arriving { to };
             }
         }
@@ -602,22 +626,31 @@ impl Files {
         b.pos + way * (b.half.x + BESIDE + (n % 4) as f32 * LINE).min(REACH * 0.6) + Vec3::Y * (n / 4 % 3) as f32 * LINE
     }
 
-    fn come_out(&mut self, id: u32, hand: usize, files: Vec<PathBuf>) {
-        let (from, now, eye) = (self.objects[&id].body.pos, self.now, self.eye);
+    fn come_out(&mut self, id: u32, hand: usize, files: Vec<PathBuf>, caption: &str) {
+        let (now, eye) = (self.now, self.eye);
+        let Some((from, rot, slot)) = self.objects.get(&id).map(|o| (o.body.pos, o.body.shown_rot(eye), super::printer::slot(o).map(|s| o.body.place(s, eye)))) else { return };
         let mut new = Vec::new();
         for f in files {
-            let g = self.gizmo(id).unwrap();
-            let n = g.results;
-            g.results += 1;
+            // Those that come out of files lie beside them, one over the other.
+            let n = self.gizmo(id).map_or(0, |g| (g.results, g.results += 1).0);
             let object = self.add(vec![f], from, Some(eye), State::Resting, now, None);
             // It may be needed for itself, should the way to its goal be closed.
             let to = self.beside(id, hand, n);
-            self.objects.get_mut(&object).unwrap().body.state = State::Arriving { to };
+            let o = self.objects.get_mut(&object).unwrap();
+            o.body.state = State::Arriving { to };
+            if let Some(slot) = slot {
+                (o.body.pos, o.body.rot) = (slot - Vec3::Y * o.body.half.y, rot);
+                o.body.rising = Some((now + new.len() as f64 * NEXT_S, RISE_S, slot));
+            }
+            o.caption = (!caption.trim().is_empty()).then(|| caption.trim().to_owned());
             new.push(object);
         }
         log::info!("[files] {} results came out of object {id}", new.len());
-        self.gizmo(id).unwrap().last = new.clone();
-        self.deliver(id, &new, true);
+        if let Some(g) = self.gizmo(id) {
+            g.printed = now + RISE_S + new.len().saturating_sub(1) as f64 * NEXT_S;
+            g.last = new.clone();
+            self.deliver(id, &new, true);
+        }
     }
 
     pub(super) fn set_goal(&mut self, id: u32, goal: Goal) {
@@ -664,7 +697,7 @@ impl Files {
                         if new {
                             let b = &mut self.objects.get_mut(r).unwrap().body;
                             b.state = State::Arriving { to: at };
-                            b.leave(now + 0.35);
+                            b.leave(b.rising.map_or(now, |(from, long, _)| from + long) + 0.35);
                         }
                     }
                 }

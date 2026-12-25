@@ -41,6 +41,7 @@ mod convert;
 mod crop;
 mod desk;
 mod drag;
+mod errands;
 #[cfg(any(test, feature = "test-gizmo"))]
 mod fake;
 mod folder;
@@ -58,6 +59,8 @@ pub mod name;
 pub mod object;
 pub mod player;
 mod playing;
+mod printer;
+mod scaffolds;
 mod preview;
 mod shown;
 mod spacing;
@@ -93,6 +96,7 @@ use look::{Dots, Face, Glow, Kind, Look, Mark, Page, Side, Stack, View};
 use menu::{Chosen, Item, Key, Menu, Outcome, Source};
 use name::{TextBox, Typed};
 pub use handoff::Surface;
+pub use printer::meshes;
 pub use object::Node;
 use object::{Body, DOTS_RADIUS_EM, EM, GAP_EM, Round, State};
 use preview::{About, Entry, Found, Listing, Loader, What};
@@ -105,7 +109,11 @@ pub const MODULE: ModuleId = ModuleId(u32::MAX - 3);
 const SHEETS: u32 = 3;
 const STACK: u32 = SHEETS + 2;
 const STRIP: u32 = STACK + 1;
-const PANELS: u32 = STRIP + 1;
+/// The flag of a printer.
+const NUMBER: u32 = STRIP + 1;
+const PANELS: u32 = NUMBER + 1;
+/// In place of the number of an editor: what is said is for a gizmo.
+const SPOKEN: u64 = u64::MAX;
 /// The reason beside a wire that is refused: no object has the number 0.
 const TAG: PanelId = PanelId(0);
 /// Each object is three layers for the runtime; with more objects the oldest one leaves.
@@ -257,6 +265,8 @@ struct Object {
     given: Option<String>,
     body: Body,
     about: About,
+    /// What it was made from, such as a prompt. It stands above it.
+    caption: Option<String>,
     /// Image id and size, px.
     small: Option<(String, (u32, u32))>,
     full: Option<(String, (u32, u32))>,
@@ -287,6 +297,8 @@ struct Object {
     drawn: Option<View>,
     beside: [Option<Side>; 2],
     stack: Option<Stack>,
+    /// The flag as it was last drawn.
+    flag: Option<printer::Flag>,
     /// Its kind as the disk has it.
     asked_kind: Option<Kind>,
     /// An app was asked to move its files.
@@ -327,11 +339,20 @@ impl Object {
         Some(Face::new(g, now, glow, lit))
     }
 
-    /// What a gizmo works on, and where the middle of that is for [`Body::place`].
+    /// The upper end of what is above it, from its middle, m.
+    fn top(&self) -> f32 {
+        let sheet = self.body.half.y + printer::rise(self);
+        self.stack_above(None).map_or(sheet, |(stack, at)| at.y + stack.half_m().y).max(self.body.around.map_or(0.0, |a| a.1.y))
+    }
+
+    /// What a gizmo works on, or what files were made from, and where the middle of that is for [`Body::place`].
     fn stack_above(&self, lit: Option<u64>) -> Option<(Stack, Vec3)> {
-        let Stuff::Gizmo(g) = &self.stuff else { return None };
-        let stack = Stack::new(&g.bars, lit)?;
-        let at = stack.center(self.body.half).extend(0.0);
+        let stack = match (&self.stuff, &self.caption) {
+            (Stuff::Gizmo(g), _) => Stack::new(&g.bars, lit)?,
+            (_, Some(text)) if !self.menu_proxy => Stack::caption(text, self.expanded),
+            _ => return None,
+        };
+        let at = stack.center(self.body.half + Vec2::Y * printer::rise(self)).extend(0.0);
         Some((stack, at))
     }
 
@@ -559,8 +580,14 @@ pub struct Files {
     writing: Option<u32>,
     /// What players play with, and the bar that a hand drags.
     stage: playing::Stage,
-    /// Items that others have added to the menu: nobody can yet.
+    /// Items that others have added to the menu, besides those of the makers: only tests do.
     added: Vec<Item>,
+    offers: errands::Offers,
+    /// Jobs that items of the file menu began, and what an agent is to do for gizmos.
+    errands: Vec<errands::Errand>,
+    tasks: Vec<errands::Task>,
+    /// The agent works for this gizmo of a maker.
+    with_agent: Option<(usize, u32, crate::agent::Backend)>,
     actions: Actions,
     desk: Desk,
     /// Halcyon's own folder for what can be made again, and in it the temporary files.
@@ -596,6 +623,9 @@ impl Files {
         files.add_maker(Box::new(crop::Cropper::new(files.temp.clone(), crate::panels::dashboard_settings::folder().ok())));
         files.add_maker(Box::new(convert::Converter::new(files.temp.clone(), convert::config())));
         files.add_maker(Box::new(gun::Maker));
+        if let Some(s) = scaffolds::Scaffolds::new(files.icons.clone(), files.cache.join("temporary")) {
+            files.add_maker(Box::new(s));
+        }
         #[cfg(feature = "test-gizmo")]
         {
             let fake = Box::new(fake::Fake::new(files.temp.clone()).0);
@@ -654,6 +684,10 @@ impl Files {
             writing: None,
             stage: Default::default(),
             added: Vec::new(),
+            offers: Default::default(),
+            errands: Vec::new(),
+            tasks: Vec::new(),
+            with_agent: None,
             actions: Actions::new(),
             desk: Desk::new(),
             temp: Temp::spawn(cache.join("temporary")),
@@ -888,6 +922,7 @@ impl Files {
             given: None,
             body,
             about,
+            caption: None,
             small: None,
             full: None,
             expanded: false,
@@ -909,6 +944,7 @@ impl Files {
             drawn: None,
             beside: [None, None],
             stack: None,
+            flag: None,
             asked_kind: None,
             moving: None,
             show: None,
@@ -1724,12 +1760,23 @@ impl Files {
     // ---- the menu
 
     fn open_menu(&mut self, hand: usize, id: u32) {
-        let moving = self.moves(id);
         let Some(o) = self.objects.get_mut(&id).filter(|o| !o.busy) else { return };
         o.note = None;
-        let items = match &o.stuff {
+        let name = (o.about.name.clone(), o.about.kind == Kind::Folder);
+        self.writing = None;
+        self.menu = Some((id, Menu::new(self.menu_items(id), name, self.now)));
+        self.ask_offers(id);
+        self.feel.push(Feel::Click(hand));
+        log::info!("[files] menu of object {id} opened");
+    }
+
+    /// What can be done with it now.
+    fn menu_items(&self, id: u32) -> Vec<Item> {
+        let moving = self.moves(id);
+        let Some(o) = self.objects.get(&id) else { return Vec::new() };
+        match &o.stuff {
             Stuff::Files => {
-                let mut items = menu::items_for(&self.added, &o.files, &o.about);
+                let mut items = self.file_items(id);
                 // An app may be about to move it: the trail would end at the other name.
                 items.retain(|i| i.id != menu::RENAME || !moving && o.files.first().is_some_and(|f| f.file_name().is_some()));
                 if let Some(warning) = o.precious()
@@ -1750,11 +1797,7 @@ impl Files {
                 }
                 items
             }
-        };
-        self.writing = None;
-        self.menu = Some((id, Menu::new(items, (o.about.name.clone(), o.about.kind == Kind::Folder), self.now)));
-        self.feel.push(Feel::Click(hand));
-        log::info!("[files] menu of object {id} opened");
+        }
     }
 
     /// The list of a gizmo's settings, in place of its menu. `at_more`: back from that.
@@ -1811,12 +1854,24 @@ impl Files {
             return None;
         }
         let id = self.over[hand]?;
+        if self.listener(hand) == Some(id) {
+            return Some((id, SPOKEN));
+        }
         let o = self.objects.get(&id).filter(|o| o.body.real() && o.can_edit() && !o.busy)?;
         Some((id, o.text_box()?.id))
     }
 
     /// Deliver to the same editor even if the laser has moved during transcription.
     pub fn said_to_sheet(&mut self, id: u32, editor: u64, text: &str) -> bool {
+        if editor == SPOKEN {
+            return match self.tell_gizmo(id, 1, text) {
+                Ok(()) => true,
+                Err(why) => {
+                    self.tell(id, &why);
+                    false
+                }
+            };
+        }
         let Some(o) = self.objects.get_mut(&id).filter(|o| o.body.real() && o.can_edit() && !o.busy) else { return false };
         let sheet = match &mut o.stuff {
             Stuff::Text(sheet) => Some(sheet),
@@ -1984,8 +2039,7 @@ impl Files {
                         }
                     }
                     Source::Added(_) if self.gizmo(id).is_some() => self.gizmo_item(id, &chosen.item),
-                    // Theirs to do: this is where it would be handed on.
-                    Source::Added(_) => log::info!("[files] an added item was chosen for object {id}"),
+                    Source::Added(_) => self.begin_errand(hand, id, chosen),
                 }
             }
         }
@@ -2029,7 +2083,7 @@ impl Files {
                 match done.job {
                     Job::Trash => (o.busy, o.note) = (false, None),
                     Job::Rename => o.busy = false,
-                    Job::Open | Job::Show | Job::ShowFolder => {}
+                    Job::Open | Job::Show => {}
                 }
                 let text = self.menu.as_mut().filter(|m| m.0 == done.object && done.job == Job::Rename).and_then(|(_, m)| m.text.as_mut());
                 match (&done.problem, text) {
@@ -2439,6 +2493,20 @@ impl Files {
                 });
                 o.beside[k] = Some(side);
             }
+            if let Some((flag, center, half)) = printer::flag(o) {
+                let panel = PanelId(id * PANELS + NUMBER);
+                if alpha < 1.0 {
+                    opacity.insert(panel, alpha);
+                }
+                let placement = Placement::Stage(proto_pose(o.body.pos + rot * center, rot));
+                out.panels.push(if o.flag == Some(flag) {
+                    PanelUpdate::Place { id: panel, placement }
+                } else {
+                    let display = self.look.flag(flag, half);
+                    PanelUpdate::Set { id: panel, desc: PanelDesc { width_m: half.x * 2.0, placement, display, interactive: false, accepts: Vec::new() } }
+                });
+                o.flag = Some(flag);
+            }
             let panel = PanelId(id * PANELS + STACK);
             let bar = self.on_part.iter().flatten().find_map(|p| if let (at, Part::Bar(b)) = p { (*at == id).then_some(*b) } else { None });
             let Some((stack, center)) = o.stack_above(bar) else {
@@ -2505,6 +2573,8 @@ pub fn family(panel: PanelId) -> u64 {
 mod pictures;
 #[cfg(test)]
 mod settings_tests;
+#[cfg(test)]
+mod scaffolds_tests;
 
 #[cfg(test)]
 mod tests {
@@ -4016,7 +4086,7 @@ mod tests {
             r.files.objects.clear();
         }
         // Locked to a hand, as the design says it.
-        let g = Gizmo::new(0, gizmo::Maker::designs(&Kites).remove(0));
+        let g = Gizmo::new(0, gizmo::Maker::designs(&Kites).remove(0), Default::default());
         assert_eq!(crate::input::hints::tests::of(|h| g.hints(gizmo::At::Locked, h)), ["Grip Press Put down", "Trigger Press Fly it", "A Press Fly it"]);
     }
 

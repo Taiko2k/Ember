@@ -31,7 +31,7 @@ fn put(r: &mut Rig, id: u32, middle: Vec2, out: &mut Vec<Primitive>) {
     let mut retained = Retained::default();
     let eye = r.files.eye;
     for o in r.files.objects.values_mut() {
-        (o.drawn, o.beside, o.stack) = (None, [None, None], None);
+        (o.drawn, o.beside, o.stack, o.flag) = (None, [None, None], None, None);
     }
     r.files.sync(&mut retained, eye, r.now + 1.0);
     let body = r.body(id).clone();

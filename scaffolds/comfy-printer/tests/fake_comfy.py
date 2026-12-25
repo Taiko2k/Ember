@@ -42,6 +42,7 @@ class FakeComfy:
         self.metadata = {}
         self.types = {}              # further node types
         self.lacks = set()
+        self.argv = []
         self.step, self.steps = step, steps
         self.ws_works = True
         self.own_ids = False         # like servers that choose the prompt id
@@ -135,7 +136,7 @@ class FakeComfy:
         if parts[0] == "ws":
             self.socket(request, query["clientId"])
         elif parts[0] == "system_stats":
-            self.reply(request, {"system": {"os": "posix"}, "devices": []})
+            self.reply(request, {"system": {"os": "posix", "argv": self.argv}, "devices": []})
         elif parts[0] == "object_info":
             found = self.node(parts[1])
             self.reply(request, {parts[1]: found} if found else {})

@@ -263,7 +263,7 @@ impl Keeper {
                 }
                 self.bars(object);
             }
-            Ask::Crop { .. } | Ask::Live { .. } => {}
+            Ask::Crop { .. } | Ask::Live { .. } | Ask::Spoken { .. } | Ask::Offers { .. } | Ask::Item { .. } | Ask::Task { .. } => {}
             Ask::Menu { job, .. } => self.tell(Say::Result { job, files: Vec::new(), text: String::new() }),
         }
     }
@@ -395,7 +395,7 @@ impl Keeper {
         if !self.queue.open(run) {
             self.tell(Say::Result { job: run, files, text: String::new() });
         } else if !files.is_empty() {
-            self.tell(Say::Made { job: run, files });
+            self.tell(Say::Made { job: run, files, caption: String::new() });
         }
     }
 

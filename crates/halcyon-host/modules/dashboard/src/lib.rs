@@ -1030,6 +1030,13 @@ impl Module for Dashboard {
                         log_string(LOG_WARN, format!("dashboard: {e}"));
                     }
                 }
+                Event::BusSignal { name, .. } if name == files::OPEN_SIGNAL => {
+                    if self.extra.page.is_open() {
+                        self.extra.page.toggle();
+                    }
+                    self.pages.open(pages::Page::Files);
+                    self.rebuild = true;
+                }
                 Event::BusSignal { name, body } if name == files::PREVIEW_SIGNAL => {
                     if let Err(e) = self.preview.set_file(body) {
                         log_string(LOG_WARN, format!("dashboard: {e}"));

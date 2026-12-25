@@ -44,6 +44,19 @@ FAMILIES = {
 # What a checkpoint of unknown kind can be set to, first the one assumed.
 CHOICES = ("sdxl", "sd15", "sd3", "flux-dev", "flux-schnell")
 
+# The shapes a picture can have, first the usual one.
+SHAPES = (("square", "Square"), ("portrait", "Portrait"), ("landscape", "Landscape"))
+# The short and long side of one that isn't square, by the side of the square
+# one: common sizes, with not many more pixels, as the models do best with those.
+SIDES = {512: (512, 768), 768: (640, 960), 1024: (832, 1216), 1328: (1056, 1584)}
+
+
+def sides(size, shape):
+    """Width and height of a picture."""
+    short, long = SIDES[size]
+    return {"portrait": (short, long), "landscape": (long, short)}.get(shape, (size, size))
+
+
 _AE = r"^ae\b|flux.*vae|vae.*flux"
 # The further files a graph needs: title in the graph, input, node that lists
 # them, what the name looks like, and what to call it.

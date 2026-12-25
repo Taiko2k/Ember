@@ -11,6 +11,7 @@ use glam::Vec2;
 
 use super::super::gizmo::{Bar, Board, Doing};
 use super::super::object::EM;
+use super::super::printer::Flag;
 use super::{AMBER, CYAN, DARK, Look, PALE, PX, RADIUS, RED, WHITE, disc, plate, vertical};
 
 pub(super) const SIZE: Vec2 = Vec2::new(300.0, 285.0);
@@ -34,6 +35,9 @@ const BAR_GAP: f32 = 6.0;
 const MORE: f32 = 20.0;
 /// Between the gizmo and the lowest bar.
 const ABOVE: f32 = 18.0;
+const CAPTION_LINE: f32 = 15.0;
+/// So many letters are sure to fit in a line of a caption.
+const CAPTION_CHARS: usize = 42;
 
 /// The height of the `k`th of `n` input nodes: beside the picture.
 pub(super) fn port(k: usize, n: usize) -> f32 {
@@ -60,14 +64,25 @@ pub struct Stack {
     more: usize,
     /// The one whose button a press would meet.
     lit: Option<u64>,
+    /// In place of bars: what the thing below was made from, and how many lines that gets.
+    caption: Option<(String, usize)>,
 }
 
 impl Stack {
     pub fn new(bars: &[Bar], lit: Option<u64>) -> Option<Self> {
-        (!bars.is_empty()).then(|| Self { shown: bars.iter().take(BARS).cloned().collect(), more: bars.len().saturating_sub(BARS), lit })
+        (!bars.is_empty()).then(|| Self { shown: bars.iter().take(BARS).cloned().collect(), more: bars.len().saturating_sub(BARS), lit, caption: None })
+    }
+
+    /// Words above something. `all`: with room for more of them.
+    pub fn caption(text: &str, all: bool) -> Self {
+        let lines = text.lines().map(|l| l.chars().count().div_ceil(CAPTION_CHARS).max(1)).sum::<usize>();
+        Self { shown: Vec::new(), more: 0, lit: None, caption: Some((text.to_owned(), lines.clamp(1, if all { 8 } else { 2 }))) }
     }
 
     fn size(&self) -> Vec2 {
+        if let Some((_, lines)) = &self.caption {
+            return Vec2::new(SIZE.x, *lines as f32 * CAPTION_LINE + 13.0);
+        }
         let more = if self.more > 0 { MORE + BAR_GAP } else { 0.0 };
         Vec2::new(SIZE.x, self.shown.len() as f32 * (BAR + BAR_GAP) - BAR_GAP + more)
     }
@@ -197,10 +212,34 @@ impl Look {
         self.on_line(run, 15.5, 700, ink, r.x + (r.w - used) * 0.5, r.y + r.h * 0.5 + 0.364 * 15.5, r.w - 15.0, out);
     }
 
+    /// The flag of a printer, half as large as this, m.
+    pub fn flag(&mut self, flag: Flag, half: Vec2) -> DisplayList {
+        // The number is as large as in the queue below it would be, twice.
+        let size = Vec2::new(66.0, 66.0 * half.y / half.x);
+        let mut list = DisplayList::new([size.x, size.y], 3.0);
+        let (text, tone) = match flag {
+            Flag::Asks => ("?".to_owned(), AMBER),
+            Flag::Failed => ("!".to_owned(), RED),
+            Flag::Queue(0) => ("0".to_owned(), PALE.with_alpha(0.45)),
+            Flag::Queue(n @ 1..100) => (n.to_string(), CYAN),
+            Flag::Queue(_) => ("99+".to_owned(), CYAN),
+        };
+        list.prims.push(rounded(Rect::new(0.0, 0.0, size.x, size.y), 9.0, Rgba::new(10, 13, 19, 255), None));
+        self.centered(&text, 30.0, 700, tone, 0.0, size.y * 0.5 - 18.5, size.x, &mut list.prims);
+        list.font_table_hash = Some(self.fonts.table_info().hash);
+        list
+    }
+
     pub fn stack(&mut self, s: &Stack) -> DisplayList {
         let size = s.size();
         let mut list = DisplayList::new([size.x, size.y], 2.0);
         let out = &mut list.prims;
+        if let Some((text, lines)) = &s.caption {
+            out.push(rounded(Rect::new(1.0, 1.0, size.x - 2.0, size.y - 2.0), 9.0, Rgba::new(18, 22, 30, 255), Some((1.0, CYAN.with_alpha(0.2)))));
+            for (i, line) in self.wrap(text, 11.5, size.x - 24.0, *lines).iter().enumerate() {
+                self.text(line, 11.5, 500, WHITE, 12.0, 5.5 + i as f32 * CAPTION_LINE, size.x - 23.0, out);
+            }
+        }
         for (i, b) in s.shown.iter().enumerate() {
             let r = s.bar(i);
             // A border is drawn on the edge.

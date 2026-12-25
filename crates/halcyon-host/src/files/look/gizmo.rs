@@ -54,6 +54,8 @@ pub struct Face {
     pub legend: Option<Arc<crate::legend::Sheet>>,
     /// In place of its name and rows, with its picture.
     pub board: Option<(Board, Option<(String, (u32, u32))>)>,
+    /// There is something to set, for one without a board.
+    pub options: bool,
     pub lit: Option<usize>,
 }
 
@@ -81,6 +83,7 @@ impl Face {
             crop,
             legend: (g.design.id == super::super::legend::LEGEND).then(|| g.legend.clone()),
             board: g.board.clone().filter(|_| g.needs.is_none()).map(|b| (b, g.picture.clone())),
+            options: g.board.is_none() && g.crop.is_none() && !g.settings().is_empty(),
             lit,
         }
     }
@@ -143,7 +146,7 @@ impl Face {
         if let Some(c) = &self.crop {
             return c.loaded().then_some(super::crop::SETTINGS_UP);
         }
-        self.board.as_ref().filter(|(b, _)| !b.settings.is_empty()).map(|_| board::SETTINGS_UP)
+        (self.options || self.board.as_ref().is_some_and(|(b, _)| !b.settings.is_empty())).then_some(board::SETTINGS_UP)
     }
 
     /// The panels that float beside it: they are at the depth of its front sheet, on which they are

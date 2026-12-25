@@ -1,8 +1,8 @@
-//! Draws the Sort Gun to a PNG file, with exactly the shading that the crate's docs describe:
+//! Draws the Sort Gun and the photo printer to PNG files, with exactly the shading that the crate's docs describe:
 //! `cargo run -p halcyon-models --example preview -- <folder>`
 
 use ab_glyph::{Font, FontRef, ScaleFont};
-use halcyon_models::{Model, Screen, sort_gun};
+use halcyon_models::{Model, PRINTER_SHEET, Screen, photo_printer, sort_gun};
 
 type V3 = [f32; 3];
 const SAMPLES: usize = 3;
@@ -413,4 +413,63 @@ fn main() {
         }
     }
     sheet.save(&folder.join("final.png"));
+    printer(&font, &folder);
+}
+
+/// A model moved and stretched, for this picture only.
+fn moved(m: &Model, at: V3, size: V3) -> Vec<Point> {
+    let put = |p: V3| std::array::from_fn(|k| p[k] * size[k] + at[k]);
+    m.vertices.iter().map(|v| Point { pos: put(v.pos), normal: unit(std::array::from_fn(|k| v.normal[k] / size[k])), color: v.color, glow: v.emissive }).collect()
+}
+
+/// The printer at work, with a grey sheet in place of its controls and a picture on its way out.
+fn printer(font: &FontRef, folder: &std::path::Path) {
+    const W: usize = 760;
+    const H: usize = 700;
+    let p = photo_printer([0.13, 0.62, 0.82, 1.0]);
+    println!("printer: {} triangles", [&p.body, &p.hood, &p.light].iter().map(|m| m.indices.len() / 3).sum::<usize>());
+    let mut sheet = Sheet::new(W * 3, H);
+    let views = [([0.0, 0.16, 0.62], 0.36), ([0.36, 0.30, 0.42], 0.36), ([-0.55, 0.10, 0.22], 0.36)];
+    for (k, (eye, tall)) in views.into_iter().enumerate() {
+        let cam = Camera::new(eye, [0.0, 0.03, -0.02], tall);
+        let mut canvas = Canvas::new(W, H);
+        let done = [0.0, 0.6, 1.0][k];
+        let top = [0.0, PRINTER_SHEET[1], 0.0];
+        let parts = [
+            (&p.body, moved(&p.body, [0.0; 3], [1.0; 3])),
+            (&p.hood, moved(&p.hood, top, [1.0; 3])),
+            (&p.light, moved(&p.light, add(top, p.tube.0), [f32::max(done, 0.001), 1.0, 1.0])),
+        ];
+        let of = |v: &[Point], t: &[u32]| [0, 1, 2].map(|k| v[t[k] as usize]);
+        for (m, v) in &parts {
+            for t in m.indices[..m.solid_indices].chunks(3).filter(|t| done > 0.0 || !m.loaded.contains(&(t[0] as usize))) {
+                canvas.triangle(&cam, of(v, t), Cull::Back, true, &|p, f| shade(p, f, cam.eye, true));
+            }
+        }
+        let flat = |center: V3, half: [f32; 2]| Screen { center, right: [1.0, 0.0, 0.0], up: [0.0, 1.0, 0.0], half };
+        draw_screen(&mut canvas, &cam, &flat([0.0; 3], PRINTER_SHEET), &|_, v, _| [0.016, 0.022 - v * 0.004, 0.034 - v * 0.008, 1.0]);
+        if done > 0.0 {
+            let slot = add(top, p.hood.muzzle);
+            draw_screen(&mut canvas, &cam, &flat(add(slot, [0.0, 0.055 * done - 0.03, 0.0]), [0.06, 0.045]), &|u, v, r| {
+                let c = cat(u, v, r);
+                [c[0], c[1], c[2], 1.0]
+            });
+        }
+        for (m, v) in &parts {
+            for cull in [Cull::Front, Cull::Back] {
+                for t in m.indices[m.solid_indices..].chunks(3) {
+                    canvas.triangle(&cam, of(v, t), cull, false, &|p, f| shade(p, f, cam.eye, false));
+                }
+            }
+        }
+        let text = Text::new(font, ["?", "3", "1"][k], 200.0);
+        let s = p.hood.name_screen;
+        draw_screen(&mut canvas, &cam, &Screen { center: add(s.center, top), ..s }, &|u, v, ratio| {
+            let k = text.h as f32 / 1.9;
+            [0.6, 0.9, 1.0, text.at(u * ratio * k + text.w as f32 / 2.0, v * k + text.h as f32 / 2.0)]
+        });
+        canvas.copy_to(&mut sheet, [W * k, 0]);
+        sheet.write(font, ["not set up", "at 60 %", "from the side"][k], 24.0, [W * k + 30, H - 42], [0.26, 0.29, 0.34]);
+    }
+    sheet.save(&folder.join("printer.png"));
 }

@@ -18,6 +18,7 @@ import threading
 import time
 import uuid
 
+import install
 import modelfile
 import models
 import png
@@ -49,9 +50,11 @@ class Printer:
         self.id = object_id
         self.model = None        # None: the default one
         self.prompt = None       # ("text", text), ("file", path) or None
-        self.origin = None
+        self.origin = None       # the picture whose workflow it uses
+        self.own = None          # the one it was made from, which `origin` goes back to
         self.tag = None          # with which Halcyon made it, if from a picture
         self.kinds = {}          # families the user chose, by model
+        self.shape = None        # one of models.SHAPES; None: the one chosen last
         self.used = 0            # higher is more recent
         self.needs = False       # what Halcyon was told it needs; None: nothing, False: not told yet
         self.starting = False    # whether Halcyon shows that ComfyUI is starting
@@ -67,6 +70,8 @@ class Task:
         self.id = job_id
         self.object = object_id
         self.over = False
+        self.label = ""          # its line in the queue
+        self.caption = ""        # the prompt, which stays with the picture
         self.said = None         # the last progress, so as not to repeat it
         self.server = None
         self.job = None
@@ -111,7 +116,15 @@ class App(Finder):
             if task.over or task.said == (fraction, text):
                 return
             task.said = (fraction, text)
-            self.send("progress", task.object, job=task.id, fraction=fraction, text=text)
+            self.send("progress", task.object, job=task.id, fraction=fraction, text=text,
+                      **({"label": task.label} if task.label else {}))
+
+    @staticmethod
+    def describe(task, text, stem=""):
+        """What the queue and the print say about a job."""
+        task.caption = text or ""
+        line = " ".join(task.caption.split()) or stem
+        task.label = line if len(line) <= 80 else line[:79] + "…"
 
     def end(self, task, kind, **fields):
         """The last message of a job. Later ones are dropped."""
@@ -229,15 +242,20 @@ class App(Finder):
 
     def applies(self, message):
         files = message.get("files")
-        yes = False
-        if message.get("item") in ("regenerate", "create-printer") \
+        yes, more = False, {}
+        if message.get("item") in ("regenerate", "change-prompt", "create-printer") \
                 and isinstance(files, list) and len(files) == 1:
             try:
-                workflow.check(png.read_workflow(files[0]))
+                graph = workflow.check(png.read_workflow(files[0]))
                 yes = True
+                if message["item"] == "change-prompt":
+                    # Only if it is certain where the prompt is. The text box starts with it.
+                    places = workflow.prompt_places(workflow.only_pictures(graph))
+                    yes = bool(places)
+                    more = {"text": places[0][0][places[0][1]][:MAX_PROMPT]} if places else {}
             except (png.PngError, workflow.WorkflowError):
                 pass
-        self.send("applies", ask=message.get("ask"), yes=yes)
+        self.send("applies", ask=message.get("ask"), yes=yes, **more)
 
     def printer(self, object_id):
         """The printer with this id, which is now the one last used."""
@@ -262,7 +280,8 @@ class App(Finder):
             printer = self.printer(object_id)
             origin = self.origins.load(message.get("tag"))
             if origin:
-                printer.origin, printer.model, printer.tag = origin, origin.model, message["tag"]
+                printer.origin = printer.own = origin
+                printer.model, printer.tag = origin.model, message["tag"]
                 if origin.text:
                     printer.prompt = ("text", origin.text)
                 if not origin.told:
@@ -313,8 +332,32 @@ class App(Finder):
             else:
                 printer.model = None
                 self.spawn(self.show_options, printer.id)
+        elif name == "picture":
+            self.use_picture(printer, path)
         elif name == "environment" and path:
             self.search(path)
+
+    def use_picture(self, printer, path):
+        """Prints like this picture from now on, or as before if there is none."""
+        try:
+            origin = Origin.of_picture(path) if path else printer.own
+        except (png.PngError, workflow.WorkflowError) as error:
+            self.complain(printer.id, str(error))
+            self.send("set", printer.id, input="picture", files=[])
+            origin = printer.own
+            path = None
+        with self.lock:
+            if origin is printer.origin:
+                return
+            printer.origin = origin
+            printer.connecting += 1   # a model file still being looked at doesn't count any more
+            printer.busy = False
+            printer.model = origin.model if origin else None
+            printer.shown = None
+        if path and origin.text:
+            printer.prompt = ("text", origin.text)
+            self.send("set", printer.id, input="prompt", text=origin.text)
+        self.spawn(self.show_options, printer.id)
 
     def show_input(self, printer, name):
         """Tells Halcyon what an input really holds, after something didn't fit."""
@@ -377,9 +420,11 @@ class App(Finder):
         except PromptError as error:
             self.fail(task, str(error), inputs=["prompt"])
             return
-        model, turn = printer.model, printer.connecting
+        model, turn, origin = printer.model, printer.connecting, printer.origin
+        shape = self.shape_of(printer)
+        self.describe(task, text, origin.stem if origin else "")
         self.progress(task, None, "Sending")
-        self.to_submit.put((task, lambda server: self.prepare(server, task, printer, text, model, turn)))
+        self.to_submit.put((task, lambda server: self.prepare(server, task, printer, origin, text, model, turn, shape)))
 
     def spoken(self, message):
         text = str(message.get("text") or "").strip()
@@ -399,8 +444,15 @@ class App(Finder):
         task = self.new_task(message, message.get("object"))
         if task is None:
             return
-        if message.get("item") == "open-folder":
-            self.spawn(self.open_folder, task)
+        if message.get("item") in ("open-folder", "open-models", "open-outputs"):
+            self.spawn(self.open_folder, task, message["item"][5:])
+            return
+        if message.get("item") == "change-prompt" and isinstance(files, list) and len(files) == 1:
+            text = str(message.get("choice") or "").strip()
+            if text and len(text.encode("utf-8", "replace")) <= MAX_PROMPT:
+                self.spawn(self.regenerate, task, files[0], text)
+            else:
+                self.fail(task, "The prompt is too long." if text else "There is no prompt.")
             return
         work = {"regenerate": self.regenerate, "create-printer": self.create_printer}.get(message.get("item"))
         if work is None or not isinstance(files, list) or len(files) != 1:
@@ -422,6 +474,9 @@ class App(Finder):
             elif option == "kind" and choice in models.CHOICES and printer.model:
                 printer.kinds[printer.model] = choice
                 self.save(**{"kind:" + printer.model: choice})
+            elif option == "shape" and choice in dict(models.SHAPES):
+                printer.shape = choice
+                self.save(shape=choice)
             self.lock.notify_all()
         self.spawn(self.show_options, printer.id)
 
@@ -494,6 +549,12 @@ class App(Finder):
                 return model
         return None
 
+    def shape_of(self, printer):
+        if printer.origin:
+            return "square"
+        shape = printer.shape or self.settings.get("shape")
+        return shape if shape in dict(models.SHAPES) else "square"
+
     def show_options(self, object_id):
         """Sends the models a printer can be set to."""
         server = self.server
@@ -528,6 +589,12 @@ class App(Finder):
                         })
                 except models.Unfit:
                     pass   # said when it is asked to print
+            if printer.origin is None:   # a picture's workflow has its own size
+                options.append({
+                    "id": "shape", "label": "Shape",
+                    "choices": [{"id": i, "label": l} for i, l in models.SHAPES],
+                    "chosen": self.shape_of(printer),
+                })
             first = printer.shown is None and printer.origin is not None
             with self.lock:
                 if object_id not in self.printers:
@@ -653,7 +720,7 @@ class App(Finder):
         if late and server.forget(job):   # cancelled while it was being sent
             self.cancel_on_server(server, job)
 
-    def prepare(self, server, task, printer, text, model, turn):
+    def prepare(self, server, task, printer, origin, text, model, turn, shape):
         """The graph for a print, from the inputs as they were."""
         with self.lock:
             if printer.busy and printer.connecting == turn:
@@ -664,7 +731,6 @@ class App(Finder):
                         raise ComfyError("Answer the question about the model file first.")
                     self.lock.wait(0.5)
                 model = printer.model
-        origin = printer.origin
         if origin:
             found = self.prepare_from_picture(server, printer, origin, text, model)
             if found:
@@ -680,7 +746,7 @@ class App(Finder):
         if model not in listed:
             raise ComfyError(f"ComfyUI doesn't have {models.label(model)}. Choose another model.")
         settings = models.settings(model, self.kind_of(server, printer, model)[0])
-        graph = workflow.build(text, model, settings, self.parts_for(server, settings))
+        graph = workflow.build(text, model, settings, self.parts_for(server, settings), shape)
         types = self.check_graph(server, graph)
         return graph, workflow.reseed(graph, types), workflow.file_stem(text), 1
 
@@ -768,10 +834,16 @@ class App(Finder):
         else:
             self.fail(task, "Not printed, because its workflow uses add-ons.")
 
-    def open_folder(self, task):
-        """Shows the folder that ComfyUI is in."""
+    def open_folder(self, task, which):
+        """Shows the folder that ComfyUI is in, or the one with its models or pictures."""
         folder = self.certain_installation()
-        if folder:
+        if folder and which != "folder":
+            words = self.server.arguments() if self.server else []
+            folder = install.part(folder, which, words)
+        if folder and not os.path.isdir(folder):
+            self.fail(task, "There are no pictures yet." if which == "outputs"
+                      else "The models folder isn't there.")
+        elif folder:
             self.end(task, "open", folder=folder)
         elif not (self.server and self.server.is_comfy()):
             self.fail(task, "The printer has no ComfyUI yet, so there is no folder to open.")
@@ -780,12 +852,23 @@ class App(Finder):
         else:
             self.fail(task, "This ComfyUI is on another computer, so its folder can't be opened here.")
 
-    def regenerate(self, task, path):
+    def regenerate(self, task, path, text=None):
+        """Makes a picture again, with `text` as its prompt if there is one."""
         try:
             origin = Origin.of_picture(path)
         except (png.PngError, workflow.WorkflowError) as error:
             self.fail(task, str(error))
             return
+        stem, number = origin.stem, origin.number
+        if text and text != origin.text:
+            places = workflow.prompt_places(origin.graph)
+            if not places:
+                self.fail(task, "This picture's workflow doesn't show for certain where its prompt is.")
+                return
+            for inputs, name in places:
+                inputs[name] = text
+            stem, number = workflow.file_stem(text), 1
+        self.describe(task, text or origin.text, origin.stem)
         with self.lock:
             makers = [self.made_by.get(seed) for seed in workflow.seeds(origin.graph)]
             maker = next((m for m in makers if m in self.printers), None)
@@ -796,7 +879,7 @@ class App(Finder):
                 self.printer(maker)
         self.progress(task, None, "Sending")
         self.to_submit.put((task, lambda server: self.from_picture(
-            server, copy.deepcopy(origin.graph), origin.stem, origin.number)))
+            server, copy.deepcopy(origin.graph), stem, number)))
 
     def create_printer(self, task, path):
         try:
@@ -824,7 +907,7 @@ class App(Finder):
             self.progress(task, 1.0, "Fetching the picture")
             for query in wanted:
                 files.append(self.store(task.server, query, stem, number))
-            if self.end(task, "result", files=files):
+            if self.end(task, "result", files=files, **({"caption": task.caption} if task.caption else {})):
                 return
         except ComfyError as problem:
             self.fail(task, problem.text, problem.detail)

@@ -39,6 +39,7 @@ halcyon-models = { path = "../halcyon-models" }
 halcyon-dnd = { path = "../halcyon-dnd" }
 halcyon-proto = { path = "../halcyon-proto" }
 halcyon-ui = { path = "../halcyon-ui", features = ["render"] }
+halcyon-scaffold = { path = "../halcyon-scaffold" }
 halcyon-layout = { path = "../halcyon-layout" }
 halcyon-l10n = { path = "../halcyon-l10n" }
 # Whisper backend is picked by this crate's features: `voice-hip` (default, ROCm; needs /opt/rocm/bin on

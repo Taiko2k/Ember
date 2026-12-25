@@ -133,6 +133,15 @@ class Server:
             return False
         return isinstance(stats, dict) and "system" in stats and "devices" in stats
 
+    def arguments(self):
+        """What it was started with, if it says so."""
+        try:
+            system = self.get("/system_stats", 3).get("system")
+            words = system.get("argv")
+        except (ComfyError, AttributeError):
+            return []
+        return [w for w in words if isinstance(w, str)] if isinstance(words, list) else []
+
     # What it has
 
     def node_type(self, name):

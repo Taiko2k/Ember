@@ -130,6 +130,8 @@ pub struct Body {
     pub around: Option<(Vec2, Vec2)>,
     /// It vanishes at this time.
     leaves: Option<f64>,
+    /// It comes out of a slot first: from when on, how long, and where that is.
+    pub rising: Option<(f64, f64, Vec3)>,
     /// On its way to the hand that has just taken it: this far off, in the hand's frame.
     lag: Vec3,
     /// The same for how it is turned.
@@ -161,7 +163,7 @@ pub fn facing(pos: Vec3, head: Vec3) -> Quat {
 
 impl Body {
     pub fn new(pos: Vec3, rot: Quat, half: Vec2, state: State) -> Self {
-        Self { pos, rot, half, state, gap: GAP_EM * EM, ports: None, settings: None, dots: Vec2::new(0.0, DOTS_UP_EM), around: None, leaves: None, lag: Vec3::ZERO, turn: Quat::IDENTITY, stopped: None, trail: VecDeque::new() }
+        Self { pos, rot, half, state, gap: GAP_EM * EM, ports: None, settings: None, dots: Vec2::new(0.0, DOTS_UP_EM), around: None, leaves: None, rising: None, lag: Vec3::ZERO, turn: Quat::IDENTITY, stopped: None, trail: VecDeque::new() }
     }
 
     /// Can be gripped and its node dragged.
@@ -190,6 +192,7 @@ impl Body {
         self.state = State::Held { hand, pos: inv * (self.pos - at.0), rot: (inv * self.rot).normalize(), push: 0.0, pushed: 0.0 };
         (self.lag, self.turn, self.stopped) = (Vec3::ZERO, Quat::IDENTITY, None);
         self.trail.clear();
+        self.rising = None;
     }
 
     /// Into the hand, to this pose in its aim frame, wherever it was gripped.
@@ -308,7 +311,15 @@ impl Body {
                     }
                 }
             }
+            State::Arriving { .. } if self.rising.is_some_and(|(from, long, _)| now < from + long) => {
+                let (from, long, slot) = self.rising.unwrap();
+                let t = ((now - from) / long).clamp(0.0, 1.0) as f32;
+                // Pushed out evenly, and shot off at the end. Before that it is behind the front.
+                let out = 0.6 * t + 0.4 * t.powi(6);
+                self.pos = slot + Vec3::Y * (out * (self.half.y * 2.0 + 0.03) - self.half.y);
+            }
             State::Arriving { to } => {
+                self.rising = None;
                 self.pos = to.lerp(self.pos, (-dt / FLY_TAU).exp());
                 if self.pos.distance(to) < 0.003 {
                     self.state = State::Resting;
