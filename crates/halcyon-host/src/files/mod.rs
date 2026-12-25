@@ -184,6 +184,9 @@ impl Pull {
     }
 }
 
+/// A press on a file of an open folder that moves this far is no click any more, m.
+const TILE_DRAG: f32 = 0.036;
+
 /// A drag from a node by the hand that holds the object, or held it: no button is down for it.
 struct TileDrag {
     hand: usize,
@@ -2348,7 +2351,7 @@ impl Files {
         };
         if let Some((_, at)) = o.body.beside(aim, Vec3::ZERO, o.body.half, self.eye) {
             drag.at = at;
-            drag.moved |= at.distance(drag.start) > 0.018;
+            drag.moved |= at.distance(drag.start) > TILE_DRAG;
             return;
         }
         let drag = self.tile_drag.take().unwrap();

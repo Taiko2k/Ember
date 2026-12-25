@@ -54,8 +54,9 @@ const MOST: usize = 200;
 const FIRST: usize = 48;
 /// Pictures are kept for this many files before and after those in view.
 const KEEP: usize = 150;
-/// A press that moves this far on the page drags, px.
-const DRAG_PX: f32 = 16.0;
+/// A press that moves this far on the page drags, px: about a quarter of a file's cell, as a laser
+/// is not still while the trigger is pulled.
+const DRAG_PX: f32 = 40.0;
 /// A held object no further ahead than this is at the hand, and not out on its laser, m.
 const IN_HAND: f32 = 0.3;
 /// Pictures that have come in are shown this often, s, and so many at once: each costs a frame a little.
@@ -1544,6 +1545,17 @@ mod tests {
         r.release();
         r.until(|f| f.objects.is_empty());
         assert!(r.home("Music/old.txt").exists());
+    }
+
+    #[test]
+    fn a_laser_that_shakes_still_clicks() {
+        let mut r = Rig::new("shakes");
+        r.press("Music");
+        r.px += 30.0;
+        r.frame();
+        assert!(r.files.objects.is_empty(), "not a drag yet");
+        r.release();
+        r.until(|f| f.browser.folder.ends_with("Music"));
     }
 
     #[test]
