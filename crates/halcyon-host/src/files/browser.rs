@@ -1695,6 +1695,44 @@ mod tests {
     }
 
     #[test]
+    fn a_crumb_takes_files_and_folders_from_the_page_and_from_the_room() {
+        let mut r = Rig::new("crumb");
+        for f in ["one.txt", "two.txt"] {
+            write(&r.home("Music").join(f), 5);
+        }
+        let home = |r: &Rig| Some(format!("files:c:{}:0", r.files.browser.visit));
+        r.files.browser.go(r.home("Music"), r.now);
+        r.until(|f| f.browser.lists("two.txt"));
+        // Dragged within the page: a file, and a folder.
+        for name in ["one.txt", "Live"] {
+            r.press(name);
+            r.px += 60.0;
+            r.point(home(&r));
+            assert_eq!((r.page()["target"].clone(), r.page()["moves"].clone()), (json!("c0"), json!(true)), "{name}: it glows");
+            r.release();
+            r.until(|f| f.objects.is_empty());
+            assert!(r.home(name).exists() && !r.home("Music").join(name).exists(), "{name}");
+        }
+        // Out in the room first, then sent to the page.
+        r.until(|f| f.browser.lists("two.txt") && !f.browser.lists("Live"));
+        r.press("two.txt");
+        r.point(None);
+        r.release();
+        r.until(|f| f.objects.values().all(|o| o.body.state == State::Resting));
+        let id = *r.files.objects.keys().next().unwrap();
+        r.files.grip[1] = Some(id);
+        assert!(r.files.grip_down(1, Some(HAND)));
+        r.point(home(&r));
+        assert!(r.files.aim_held(1, HAND, Some((1.2, Some(super::super::Surface::Page)))).is_some());
+        assert!(r.files.stick(1, (0.0, 1.0)) && r.files.sent(1));
+        r.point(home(&r));
+        assert_eq!(r.page()["target"], json!("c0"));
+        r.files.grip_up(1);
+        r.until(|f| f.objects.is_empty());
+        assert!(r.home("two.txt").exists() && !r.home("Music/two.txt").exists());
+    }
+
+    #[test]
     fn a_laser_that_shakes_still_clicks() {
         let mut r = Rig::new("shakes");
         r.press("Music");
