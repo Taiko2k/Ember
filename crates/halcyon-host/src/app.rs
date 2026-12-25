@@ -2411,6 +2411,11 @@ fn run_inner(
                             let _ = v;
                             log::warn!("[voice] no agent is on");
                         }
+                        Some(v) if let Some(n) = v.no_room() => {
+                            log::warn!("[voice] not started: {}", n.body);
+                            notices.set_for(crate::input::voice::NOTICE_KEY, n, Instant::now() + NOTICE_SECS);
+                            haptics.pulse(hand, Haptic::Hover);
+                        }
                         Some(v) => {
                             model_flow.on_press(true, Instant::now());
                             let (wid, label, snap) = press_info[hand].clone();

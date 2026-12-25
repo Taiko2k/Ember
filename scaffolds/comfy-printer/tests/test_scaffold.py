@@ -66,6 +66,7 @@ class Halcyon:
         self.process = subprocess.Popen(MANIFEST["run"], cwd=FOLDER, env=environment,
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         self.inbox, self.kept, self.all = queue.Queue(), [], []
+        self.room = True              # None: it doesn't answer yet
         threading.Thread(target=self.read, daemon=True).start()
         self.send("start", protocol=1, temp=self.temp, data=self.data, settings={})
         self.wait("ready")
@@ -74,11 +75,17 @@ class Halcyon:
         for line in self.process.stdout:
             message = json.loads(line)
             self.all.append(message)
+            if message["type"] == "memory" and self.room is not None:
+                self.answer_room(message)
             self.inbox.put(message)
 
     def send(self, kind, **fields):
         self.process.stdin.write(json.dumps({"type": kind, **fields}).encode() + b"\n")
         self.process.stdin.flush()
+
+    def answer_room(self, message):
+        ok = self.room is True
+        self.send("memory", ask=message["ask"], ok=ok, text="" if ok else self.room)
 
     def wait(self, kind, seconds=8, when=None, **fields):
         """The first message like this that wasn't waited for yet."""
@@ -152,6 +159,54 @@ class Case(unittest.TestCase):
         graph["7"]["inputs"].update(seed=seed, steps=7, **changes)
         graph.update(more or {})
         return self.file(name, png({"prompt": json.dumps(graph)}))
+
+
+class Memory(Case):
+    def test_it_waits_for_room_and_gives_it_back(self):
+        fake = self.comfy()
+        fake.sizes = {"checkpoints": {"sd_xl_base_1.0.safetensors": 7 << 30}}
+        app = self.halcyon(fake)
+        app.room = None
+        app.take()
+        app.send("spoken", job="j1", object="p1", text="a fox")
+        asked = app.wait("memory")
+        self.assertEqual((asked["need"], asked["what"]), (9 << 30, "sd_xl_base_1.0"))
+        app.wait("progress", job="j1", text="Waiting for graphics memory")
+        time.sleep(0.3)
+        self.assertFalse(fake.graphs)
+        app.room = True
+        app.answer_room(asked)
+        app.wait("result", job="j1")
+        self.assertEqual(app.wait("release")["ask"], asked["ask"])
+        app.send("free")
+        app.wait("freed")
+        self.assertEqual(fake.freed, [{"unload_models": True, "free_memory": True}])
+
+    def test_no_room_is_said_and_nothing_is_sent(self):
+        fake = self.comfy()
+        app = self.halcyon(fake)
+        app.room = "Insufficient VRAM: no"
+        app.take()
+        app.send("spoken", job="j1", object="p1", text="a fox")
+        self.assertEqual(app.wait("error", job="j1")["text"], "Insufficient VRAM: no")
+        self.assertFalse(fake.graphs)
+        app.room = True
+        app.send("run", job="j2", object="p1")
+        app.wait("result", job="j2")
+
+    def test_a_cancelled_picture_no_longer_waits(self):
+        fake = self.comfy()
+        app = self.halcyon(fake)
+        app.room = None
+        app.take()
+        app.send("spoken", job="j1", object="p1", text="a fox")
+        asked = app.wait("memory")
+        app.send("cancel", job="j1")
+        self.assertEqual(app.wait("release")["ask"], asked["ask"])
+        app.room = True
+        app.send("run", job="j2", object="p1")
+        app.wait("result", job="j2")
+        self.assertEqual(len(fake.graphs), 1)
 
 
 class Printing(Case):

@@ -4,9 +4,10 @@
 //!
 //! Starting takes a moment, so finding them happens on a thread, and the drawer has them after that.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use halcyon_ui::render::Picture;
@@ -16,6 +17,7 @@ use super::gizmo::{Ask, Bar, Design, Developing, Doing, Extra, InputDesign, Make
 use super::look::Kind;
 use super::menu::{Applies, Choice, Item, Panel, Picks, Source};
 use crate::gfx::icons::Icons;
+use crate::vram::{Use, Vram, Who};
 
 /// The 3D model that a scaffold can ask for.
 const PRINTER: &str = "photo-printer";
@@ -86,6 +88,92 @@ struct Running {
     object: Option<u32>,
 }
 
+/// Room on the graphics card that a scaffold has asked for.
+struct Seat {
+    /// It is no longer wanted.
+    stop: Arc<AtomicBool>,
+    /// Once it has it.
+    _kept: Option<Use>,
+}
+
+/// What came of asking: the scaffold, its number for it, and the room or why there is none.
+type Room = (String, String, Result<Use, String>);
+
+/// The graphics memory of the models that scaffolds have loaded elsewhere, such as into ComfyUI.
+struct Seats {
+    vram: Vram,
+    all: HashMap<(String, String), Seat>,
+    news: (mpsc::Sender<Room>, mpsc::Receiver<Room>),
+    /// Somebody else needs the room.
+    leave: mpsc::Receiver<()>,
+    /// Scaffolds whose models may be on the card.
+    hold: BTreeSet<String>,
+}
+
+impl Seats {
+    fn new(vram: Vram) -> Self {
+        let (tx, leave) = mpsc::channel();
+        vram.register(Who::Pictures, 0, move |_| {
+            // The scaffold says when it is done. Without one there is nothing.
+            tx.send(()).is_err()
+        });
+        Self { vram, all: HashMap::new(), news: mpsc::channel(), leave, hold: BTreeSet::new() }
+    }
+
+    /// Waiting for room is done on a thread.
+    fn ask(&mut self, scaffold: String, ask: String, need: u64, what: String) {
+        let stop = Arc::new(AtomicBool::new(false));
+        self.all.insert((scaffold.clone(), ask.clone()), Seat { stop: stop.clone(), _kept: None });
+        let (vram, to) = (self.vram.clone(), self.news.0.clone());
+        let wait = move || {
+            let got = vram.begin(Who::Pictures, if what.is_empty() { "The picture model" } else { &what }, need, &stop);
+            let _ = to.send((scaffold, ask, got));
+        };
+        let _ = std::thread::Builder::new().name("vram-ask".into()).spawn(wait);
+    }
+
+    fn release(&mut self, scaffold: &str, ask: &str) {
+        if let Some(s) = self.all.remove(&(scaffold.into(), ask.into())) {
+            s.stop.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Nothing of this scaffold's is on the card any more.
+    fn gone(&mut self, scaffold: &str) {
+        self.hold.remove(scaffold);
+        if self.hold.is_empty() && let Some(what) = self.vram.held(Who::Pictures) {
+            self.vram.freed(Who::Pictures, &what);
+        }
+    }
+
+    fn stopped(&mut self, scaffold: &str) {
+        self.all.iter().filter(|(k, _)| k.0 == scaffold).for_each(|(_, s)| s.stop.store(true, Ordering::SeqCst));
+        self.all.retain(|k, _| k.0 != scaffold);
+        self.gone(scaffold);
+    }
+
+    fn poll(&mut self, runner: &Runner) {
+        while let Ok((scaffold, ask, got)) = self.news.1.try_recv() {
+            // Taken back meanwhile: then the room is let go of here.
+            let Some(seat) = self.all.get_mut(&(scaffold.clone(), ask.clone())) else { continue };
+            let answer = got.map(|kept| {
+                seat._kept = Some(kept);
+                self.hold.insert(scaffold.clone());
+            });
+            if answer.is_err() {
+                self.all.remove(&(scaffold.clone(), ask.clone()));
+            }
+            runner.memory(&scaffold, &ask, answer);
+        }
+        if self.leave.try_iter().count() > 0 {
+            if self.hold.is_empty() {
+                self.gone("");
+            }
+            self.hold.iter().for_each(|s| runner.free(s));
+        }
+    }
+}
+
 type Start = (Vec<Scaffold>, Runner);
 
 pub struct Scaffolds {
@@ -100,6 +188,7 @@ pub struct Scaffolds {
     /// Pictures of what is being made, read on a thread: one at a time, of a job.
     previews: (mpsc::Sender<(u64, Option<Picture>)>, mpsc::Receiver<(u64, Option<Picture>)>),
     reading: bool,
+    seats: Seats,
     out: VecDeque<Say>,
 }
 
@@ -126,10 +215,10 @@ impl Scaffolds {
     /// `temp`: the folder of all temporary files.
     pub fn new(icons: Icons, temp: PathBuf) -> Option<Self> {
         let data = data()?;
-        Some(Self::with(icons, move || roots(&data), temp, self::data()?.join("scaffold-data")))
+        Some(Self::with(icons, move || roots(&data), temp, self::data()?.join("scaffold-data"), crate::vram::shared()))
     }
 
-    pub(super) fn with(icons: Icons, roots: impl FnOnce() -> Vec<Root> + Send + 'static, temp: PathBuf, data: PathBuf) -> Self {
+    pub(super) fn with(icons: Icons, roots: impl FnOnce() -> Vec<Root> + Send + 'static, temp: PathBuf, data: PathBuf, vram: Vram) -> Self {
         let (tx, rx) = mpsc::channel();
         let find = move || {
             // Those of others run with all the rights of the user: none does before there is a way to allow it.
@@ -149,7 +238,7 @@ impl Scaffolds {
             let _ = tx.send(runner.map(|r| (ready, r)).inspect_err(|e| log::warn!("[scaffolds] none can run: {e}")).ok());
         };
         let coming = std::thread::Builder::new().name("find-scaffolds".into()).spawn(find).is_ok().then_some(rx);
-        Self { coming, runner: None, list: Vec::new(), icons, objects: BTreeMap::new(), jobs: HashMap::new(), offers: HashMap::new(), bars: 0, previews: mpsc::channel(), reading: false, out: VecDeque::new() }
+        Self { coming, runner: None, list: Vec::new(), icons, objects: BTreeMap::new(), jobs: HashMap::new(), offers: HashMap::new(), bars: 0, previews: mpsc::channel(), reading: false, seats: Seats::new(vram), out: VecDeque::new() }
     }
 
     /// Takes over what was found.
@@ -405,7 +494,13 @@ impl Scaffolds {
                 self.face(id);
             }
             Event::Started { scaffold } => log::info!("[scaffolds] {scaffold} runs"),
-            Event::Stopped { scaffold } => log::info!("[scaffolds] {scaffold} has stopped"),
+            Event::Stopped { scaffold } => {
+                log::info!("[scaffolds] {scaffold} has stopped");
+                self.seats.stopped(&scaffold);
+            }
+            Event::Memory { scaffold, ask, need, what } => self.seats.ask(scaffold, ask, need, what),
+            Event::Released { scaffold, ask } => self.seats.release(&scaffold, &ask),
+            Event::Freed { scaffold } => self.seats.gone(&scaffold),
         }
     }
 
@@ -609,6 +704,9 @@ impl Maker for Scaffolds {
 
     fn poll(&mut self) -> Option<Say> {
         self.arrive();
+        if let Some(r) = &self.runner {
+            self.seats.poll(r);
+        }
         if let Ok((job, picture)) = self.previews.1.try_recv() {
             self.reading = false;
             // It may be done by now.

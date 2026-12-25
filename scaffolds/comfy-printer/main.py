@@ -30,6 +30,9 @@ from origins import Origin, Store
 MAX_LINE = 1024 * 1024
 MAX_JOBS = 64
 MAX_PROMPT = 64 * 1024
+GIB = 1 << 30
+WORK = 2 * GIB        # what ComfyUI needs on the graphics card besides the largest model
+UNKNOWN = 6 * GIB     # a model whose size it doesn't say
 NO_PROMPT = "What should be printed? Enter a prompt or say it."
 
 
@@ -76,6 +79,7 @@ class Task:
         self.server = None
         self.job = None
         self.preview = None      # the file with how the picture looks so far
+        self.room = None         # what it asked Halcyon for room on the graphics card with
 
 
 class App(Finder):
@@ -93,6 +97,7 @@ class App(Finder):
         self.made_by = {}        # seed -> printer, to find the one that made a picture
         self.to_submit = queue.Queue()
         self.questions = {}
+        self.rooms = {}          # answers about graphics memory that are waited for
         self.allowed = set()     # add-on node types the user agreed to run
         self.stopping = False
 
@@ -157,6 +162,7 @@ class App(Finder):
             task.over = True
             self.tasks.pop(task.id, None)
             self.drop_preview(task)
+            self.release(task)
             self.send(kind, task.object, job=task.id, **fields)
             self.lock.notify_all()
             return True
@@ -193,6 +199,63 @@ class App(Finder):
             with self.lock:
                 self.questions.pop(ask, None)
 
+    # Graphics memory. Halcyon shares it out, so that not all models are on the card at once.
+
+    def make_room(self, task, server, graph):
+        """Waits until Halcyon has room for the models. Not for a server on another computer."""
+        if not is_local(server.host):
+            return
+        ask, answer = "m" + uuid.uuid4().hex[:12], queue.Queue()
+        what, need = self.needed(server, graph)
+        with self.lock:
+            if task.over:
+                return
+            task.room = ask
+            self.rooms[ask] = answer
+            self.send("memory", ask=ask, need=need, what=what)
+        self.progress(task, None, "Waiting for graphics memory")
+        try:
+            while not (task.over or self.stopping):
+                try:
+                    said = answer.get(timeout=0.2)
+                except queue.Empty:
+                    continue
+                if said.get("ok") is not True:
+                    task.room = None   # there is none to give back
+                    raise ComfyError(str(said.get("text") or "There is no room on the graphics card."))
+                return
+        finally:
+            with self.lock:
+                self.rooms.pop(ask, None)
+
+    @staticmethod
+    def needed(server, graph):
+        """The largest model of a workflow and the bytes it takes. ComfyUI loads one after the other."""
+        sizes, most = {}, ("The picture model", 0)
+        for folder, names in workflow.model_files(graph):
+            if folder not in sizes:
+                sizes[folder] = server.sizes(folder)
+            size = sum(sizes[folder].get(n, 0) for n in names)
+            if size > most[1]:
+                most = (models.label(names[-1]), size)
+        return most[0], int(most[1] or UNKNOWN) + WORK
+
+    def release(self, task):
+        """Its models may leave the card from now on."""
+        with self.lock:
+            if task.room:
+                self.send("release", ask=task.room)
+                task.room = None
+
+    def free(self):
+        server = self.server
+        try:
+            if server and is_local(server.host):
+                server.free()
+        except ComfyError as error:
+            print(f"models not unloaded: {error.text} {error.detail}", file=sys.stderr)
+        self.send("freed")
+
     # Messages from Halcyon
 
     def handle(self, message):
@@ -225,6 +288,13 @@ class App(Finder):
                 answer = self.questions.get(message.get("ask"))
             if answer:
                 answer.put(message.get("values"))
+        elif kind == "memory":
+            with self.lock:
+                answer = self.rooms.get(message.get("ask"))
+            if answer:
+                answer.put(message)
+        elif kind == "free":
+            self.spawn(self.free)
         elif kind == "cancel":
             with self.lock:
                 task = self.tasks.get(message.get("job"))
@@ -511,6 +581,7 @@ class App(Finder):
             task.over = True
             self.tasks.pop(task.id, None)
             self.drop_preview(task)
+            self.release(task)
             self.lock.notify_all()
             server, job = task.server, task.job
         if job and server.forget(job):
@@ -727,6 +798,7 @@ class App(Finder):
             return
         server = self.need_server(task)
         graph, seeds, stem, number = prepare(server)
+        self.make_room(task, server, graph)
         job = Job(
             lambda *step: self.progress(task, *step),
             lambda entry, error: self.finished(task, stem, number, entry, error),

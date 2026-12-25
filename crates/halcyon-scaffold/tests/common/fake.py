@@ -85,6 +85,9 @@ def work(message):
         say(type="open", job=job, folder=os.path.dirname(os.path.abspath(__file__)))
         say(type="open", job=job, folder="/")
         say(type="result", job=job, files=[])
+    elif item == "memory":
+        state["asks"] = job
+        say(type="memory", ask="m1", need=5 << 30, what="A\amodel")
     elif item == "unset":
         say(type="error", job=job, text="", inputs=["prompt", "prompt", "nonsense", "model"])
     elif item == "make-spoken":
@@ -114,6 +117,11 @@ for line in sys.stdin:
             say(type="applies", ask=message["ask"], yes=yes, **({"text": "a red\nfox\a"} if yes else {}))
     elif kind in ("menu", "spoken", "run"):
         work(message)
+    elif kind == "memory":
+        say(type="release", ask=message["ask"])
+        say(type="error", job=state["asks"], text=f"{message['ok']} {message['text']}")
+    elif kind == "free":
+        say(type="freed")
     elif kind == "cancel":
         if mode != "stubborn":
             say(type="result", job=message["job"], files=[])

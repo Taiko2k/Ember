@@ -51,7 +51,22 @@ pub enum Device {
     Cpu,
 }
 
-#[derive(Clone, Debug)]
+/// How the error begins when [`Room::begin`] refuses.
+pub const NO_ROOM: &str = "Insufficient VRAM";
+
+/// Whoever shares out the graphics memory. Called on the worker thread.
+pub trait Room: Send + Sync {
+    /// The models are needed from now on. This may wait. `Err`, which begins with [`NO_ROOM`]: they can't be loaded.
+    fn begin(&self) -> Result<(), String>;
+    /// They are loaded.
+    fn loaded(&self);
+    /// They are not needed for now, but still there.
+    fn end(&self);
+    /// They take no graphics memory any more.
+    fn freed(&self);
+}
+
+#[derive(Clone)]
 pub struct VoiceConfig {
     /// ggml model file.
     pub model_path: PathBuf,
@@ -77,6 +92,8 @@ pub struct VoiceConfig {
     /// After this long without another they are freed, with the graphics memory they take, until the next one.
     /// `None` loads them at once and keeps them.
     pub unload_after: Option<Duration>,
+    /// Asked before the models are loaded onto the graphics card.
+    pub room: Option<Arc<dyn Room>>,
 }
 
 /// File name of the final-text model inside [`models_dir`].
@@ -111,6 +128,7 @@ impl Default for VoiceConfig {
             shrink_audio_ctx: false,
             partial_interval: Some(Duration::from_millis(1000)),
             unload_after: Some(Duration::from_secs(5 * 60)),
+            room: None,
         }
     }
 }
@@ -120,7 +138,7 @@ pub enum VoiceEvent {
     /// The models are being loaded for a recording that has begun; `Ready` follows, or an `Error` once the
     /// recording ends.
     Loading,
-    /// The models were freed after [`VoiceConfig::unload_after`].
+    /// The models were freed after [`VoiceConfig::unload_after`], or by a [`Unloader`].
     Unloaded,
     /// Model loaded; `load_ms` is the load time.
     Ready { load_ms: u64 },
@@ -158,7 +176,18 @@ enum Cmd {
     Begin { cap: capture::Capture, frozen: Arc<AtomicBool>, epoch: u64 },
     Stop,
     Cancel,
+    Free,
     Shutdown,
+}
+
+/// Frees the models of a [`Voice`], unless it is recording: they are loaded again when they are needed.
+#[derive(Clone)]
+pub struct Unloader(Sender<Cmd>);
+
+impl Unloader {
+    pub fn free(&self) {
+        let _ = self.0.send(Cmd::Free);
+    }
 }
 
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -265,6 +294,10 @@ impl Voice {
         }
     }
 
+    pub fn unloader(&self) -> Unloader {
+        Unloader(self.tx_cmd.clone())
+    }
+
     pub fn is_recording(&self) -> bool {
         self.frozen.is_some()
     }
@@ -357,6 +390,7 @@ struct Models {
     /// Things worth telling, but not failures of a recording.
     notice: Option<String>,
     partial_error: Option<String>,
+    on_cpu: bool,
 }
 
 fn load(cfg: &VoiceConfig, shutting_down: &AtomicBool) -> anyhow::Result<Models> {
@@ -383,7 +417,7 @@ fn load(cfg: &VoiceConfig, shutting_down: &AtomicBool) -> anyhow::Result<Models>
             Err(e) => partial_error = Some(format!("partial model: {e:#} (using main model)")),
         }
     }
-    Ok(Models { partial, main, notice, partial_error })
+    Ok(Models { partial, main, notice, partial_error, on_cpu: cfg.device == Device::Cpu || BACKEND == "cpu" })
 }
 
 fn worker_main(
@@ -402,9 +436,23 @@ fn worker_main(
     let mut noticed = false;
     // `Err`: not loaded, or why that didn't work.
     let mut models: Result<Models, String> = Err("not loaded".into());
+    let room = cfg.room.clone();
+    let end = || room.iter().for_each(|r| r.end());
+    let freed = || room.iter().for_each(|r| r.freed());
+    let mut load = |cfg: &VoiceConfig, shutting_down: &AtomicBool| {
+        if let Some(r) = &room {
+            r.begin().map_err(anyhow::Error::msg)?;
+        }
+        let m = load(cfg, shutting_down);
+        // On the CPU after all: nothing on the card is ours.
+        if m.as_ref().is_ok_and(|m| !m.on_cpu) { room.iter().for_each(|r| r.loaded()) } else { freed() }
+        m
+    };
     if cfg.unload_after.is_none() {
         let t0 = Instant::now();
-        match load(&cfg, &shutting_down) {
+        let loaded = load(&cfg, &shutting_down);
+        end();
+        match loaded {
             Ok(m) => {
                 noticed = m.notice.is_some();
                 if let Some(n) = &m.notice {
@@ -417,7 +465,7 @@ fn worker_main(
                 models = Ok(m);
             }
             Err(e) => {
-                let _ = ev.send(VoiceEvent::Error(format!("model load: {e:#}")));
+                let _ = ev.send(VoiceEvent::Error(load_error(&format!("{e:#}"))));
                 models = Err(format!("{e:#}"));
             }
         }
@@ -447,6 +495,7 @@ fn worker_main(
                 Ok(c) => Some(c),
                 Err(RecvTimeoutError::Timeout) => {
                     models = Err("freed".into());
+                    freed();
                     let _ = ev.send(VoiceEvent::Unloaded);
                     None
                 }
@@ -456,10 +505,18 @@ fn worker_main(
         let cmd_seen = cmd.is_some();
         match cmd {
             Some(Cmd::Shutdown) => break,
+            Some(Cmd::Free) => {
+                if active.is_none() && models.is_ok() {
+                    models = Err("freed".into());
+                    freed();
+                    let _ = ev.send(VoiceEvent::Unloaded);
+                }
+            }
             Some(Cmd::Begin { cap, frozen, epoch }) => {
                 if let Some(old) = active.take() {
                     old.cap.request_stop();
                     old.cap.join();
+                    end();
                 }
                 active = Some(Active { cap, frozen, epoch, last_partial: Instant::now(), last_text: String::new() });
                 if models.is_err() {
@@ -481,12 +538,16 @@ fn worker_main(
                         // Told when the recording ends. The next one tries again.
                         Err(e) => models = Err(format!("{e:#}")),
                     }
+                } else if let Some(Err(e)) = room.as_ref().map(|r| r.begin()) {
+                    // They are there, so this can only be a mix-up; they go on working.
+                    log::warn!("[voice] {e}");
                 }
             }
             Some(Cmd::Cancel) => {
                 if let Some(a) = active.take() {
                     a.cap.request_stop();
                     a.cap.join();
+                    end();
                 }
                 // Any in-flight pass was aborted via the epoch; its job was already dropped.
                 pending.store(0, Ordering::SeqCst);
@@ -498,10 +559,11 @@ fn worker_main(
                     match &mut models {
                         Ok(m) => finalize(&cfg, m.main.as_mut(), &ev, &epoch, a.epoch, &raw, &shutting_down),
                         Err(e) if epoch.load(Ordering::SeqCst) == a.epoch => {
-                            let _ = ev.send(VoiceEvent::Error(format!("model load: {e}")));
+                            let _ = ev.send(VoiceEvent::Error(load_error(e)));
                         }
                         Err(_) => {}
                     }
+                    end();
                 }
                 pending.fetch_sub(1, Ordering::SeqCst);
             }
@@ -534,10 +596,16 @@ fn worker_main(
     }
     // The main and partial models are both released on this worker before it exits.
     drop(models);
+    end();
+    freed();
     if let Some(a) = active {
         a.cap.request_stop();
         a.cap.join();
     }
+}
+
+fn load_error(e: &str) -> String {
+    if e.starts_with(NO_ROOM) { e.into() } else { format!("model load: {e}") }
 }
 
 fn finalize(
@@ -645,19 +713,23 @@ mod tests {
     impl Rig {
         /// Loading takes 150 ms; the models are freed after `idle`.
         fn new(idle: Option<Duration>) -> Self {
+            Self::with(idle, None)
+        }
+
+        fn with(idle: Option<Duration>, room: Option<Arc<dyn Room>>) -> Self {
             let (tx, rx) = mpsc::channel();
             let (tx_ev, ev) = mpsc::channel();
             let (alive, full, epoch) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicBool::new(false)), Arc::new(AtomicU64::new(0)));
             let (a, f, e) = (alive.clone(), full.clone(), epoch.clone());
             // Something large enough to pass for a model.
             let model_path = std::env::current_exe().unwrap();
-            let cfg = VoiceConfig { model_path, unload_after: idle, partial_interval: None, ..VoiceConfig::default() };
+            let cfg = VoiceConfig { model_path, unload_after: idle, partial_interval: None, room, ..VoiceConfig::default() };
             let worker = std::thread::spawn(move || {
                 let mut load = |_: &VoiceConfig, _: &AtomicBool| {
                     std::thread::sleep(Duration::from_millis(150));
                     anyhow::ensure!(!f.load(Ordering::SeqCst), "no memory");
                     a.fetch_add(1, Ordering::SeqCst);
-                    Ok(Models { partial: None, main: Box::new(Counter(a.clone())), notice: None, partial_error: Some("none".into()) })
+                    Ok(Models { partial: None, main: Box::new(Counter(a.clone())), notice: None, partial_error: Some("none".into()), on_cpu: false })
                 };
                 worker_main(cfg, &rx, tx_ev, e, Arc::new(AtomicUsize::new(9)), Arc::default(), &mut load);
             });
@@ -731,6 +803,57 @@ mod tests {
         drop(rig.tx);
         rig.worker.join().unwrap();
         assert_eq!(rig.alive.load(Ordering::SeqCst), 0);
+    }
+
+    #[derive(Default)]
+    struct Told(std::sync::Mutex<Vec<&'static str>>, AtomicBool);
+
+    impl Told {
+        fn took(&self) -> Vec<&'static str> {
+            std::mem::take(&mut *self.0.lock().unwrap())
+        }
+    }
+
+    impl Room for Told {
+        fn begin(&self) -> Result<(), String> {
+            self.0.lock().unwrap().push("begin");
+            if self.1.load(Ordering::SeqCst) { Err(format!("{NO_ROOM}: no")) } else { Ok(()) }
+        }
+        fn loaded(&self) {
+            self.0.lock().unwrap().push("loaded");
+        }
+        fn end(&self) {
+            self.0.lock().unwrap().push("end");
+        }
+        fn freed(&self) {
+            self.0.lock().unwrap().push("freed");
+        }
+    }
+
+    #[test]
+    fn it_asks_for_room_and_makes_room() {
+        let told = Arc::new(Told::default());
+        let rig = Rig::with(Some(Duration::from_secs(60)), Some(told.clone()));
+        rig.say(1);
+        assert_eq!(rig.answer().last(), Some(&VoiceEvent::Text("1 s".into())));
+        rig.say(2);
+        rig.answer();
+        // Not while it records.
+        rig.tx.send(Cmd::Begin { cap: capture::Capture::of(vec![0.3; 16_000]), frozen: Arc::default(), epoch: 0 }).unwrap();
+        rig.tx.send(Cmd::Free).unwrap();
+        rig.tx.send(Cmd::Cancel).unwrap();
+        rig.tx.send(Cmd::Free).unwrap();
+        assert_eq!(rig.next(), VoiceEvent::Unloaded);
+        assert_eq!(rig.alive.load(Ordering::SeqCst), 0);
+        assert_eq!(told.took(), ["begin", "loaded", "end", "begin", "end", "begin", "end", "freed"]);
+        // Refused: nothing is loaded, and the reason is told as it is.
+        told.1.store(true, Ordering::SeqCst);
+        rig.say(1);
+        assert_eq!(rig.answer(), [VoiceEvent::Loading, VoiceEvent::Error(format!("{NO_ROOM}: no"))]);
+        assert_eq!(rig.alive.load(Ordering::SeqCst), 0);
+        told.1.store(false, Ordering::SeqCst);
+        rig.say(1);
+        assert_eq!(rig.answer().last(), Some(&VoiceEvent::Text("1 s".into())));
     }
 
     #[test]

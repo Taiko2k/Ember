@@ -77,7 +77,7 @@ fn start(address: String) -> (Sender<String>, Receiver<String>, Sights) {
 
 fn start_with(address: String, calls: tools::Calls) -> (Sender<String>, Receiver<String>, Sights) {
     let sights = Sights::default();
-    let (tx, rx) = spawn_at(address, None, sights.clone(), calls, Arc::new(AtomicBool::new(true))).unwrap();
+    let (tx, rx) = spawn_at(address, None, sights.clone(), calls, Arc::new(AtomicBool::new(true)), Vram::with(|| None)).unwrap();
     (tx, rx, sights)
 }
 
@@ -149,6 +149,44 @@ fn it_sees_answers_remembers_and_forgets() {
     drop(tx);
     let (path, _) = std::iter::from_fn(|| asked.recv_timeout(Duration::from_secs(10)).ok()).find(|r| r.0 != "/api/tags").unwrap();
     assert_eq!(path, "/api/generate");
+}
+
+#[test]
+fn it_remembers_after_its_model_had_to_leave() {
+    let (address, asked) = ollama(usual_replies, Duration::ZERO);
+    let vram = Vram::with(|| None);
+    let sights = Sights::default();
+    let (tx, rx) = spawn_at(address, None, sights, calls(), Arc::new(AtomicBool::new(true)), vram.clone()).unwrap();
+    let ask = |text: &str| {
+        tx.send(Session.send_user(text).remove(0)).unwrap();
+        turn(&rx);
+        chat(&asked)["messages"].as_array().unwrap().len()
+    };
+    assert_eq!(ask("what is this"), 2);
+    let end = Instant::now() + Duration::from_secs(5);
+    // Pictures need the room: only the model goes.
+    vram.make_leave(Who::Agent);
+    while vram.held(Who::Agent).is_some() {
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let unloaded = std::iter::from_fn(|| asked.recv_timeout(Duration::from_secs(5)).ok()).find(|r| r.0 == "/api/generate").unwrap().1;
+    assert_eq!((unloaded["model"].as_str(), unloaded["keep_alive"].as_i64()), (Some("qwen3.8:27b"), Some(0)));
+    assert_eq!(ask("and now"), 4, "with the first question and its answer");
+}
+
+#[test]
+fn without_room_it_says_why() {
+    let (address, asked) = ollama(|path, v| if path == "/api/tags" {
+        vec![json!({ "models": [{ "name": "sees:1", "capabilities": ["vision"], "size": 18u64 << 30 }] }).to_string()]
+    } else { usual_replies(path, v) }, Duration::ZERO);
+    let full = Vram::with(|| Some(crate::vram::Card { used: 12 << 30, total: 24 << 30, shared: 0 }));
+    let (tx, rx) = spawn_at(address, None, Sights::default(), calls(), Arc::new(AtomicBool::new(true)), full).unwrap();
+    tx.send(prepare_line()).unwrap();
+    tx.send(Session.send_user("hello").remove(0)).unwrap();
+    let evs = turn(&rx);
+    assert!(matches!(evs.last(), Some(Ev::Result { ok: false, text, .. }) if text.starts_with("Insufficient VRAM: sees:1 needs")), "{evs:?}");
+    assert!(asked.try_iter().all(|r| r.0 != "/api/chat"), "nothing is loaded");
 }
 
 #[test]
@@ -235,7 +273,7 @@ fn a_suggested_model_is_downloaded_and_the_reason_told_if_not() {
     let (address, asked) = ollama(loads, Duration::from_millis(20));
     let mut p = Pulls::default();
     p.address = address;
-    let have = [Model { name: "hf.co/x/Qwen3.8-27B-GGUF:Q4".into(), sees: true, acts: false }];
+    let have = [Model { name: "hf.co/x/Qwen3.8-27B-GGUF:Q4".into(), sees: true, acts: false, size: 0 }];
     let names = |p: &Pulls| p.offers(&have).iter().map(|o| o.name).collect::<Vec<_>>();
     assert_eq!(names(&p), ["gemma4:26b", "gemma4:12b", "gemma4:e4b"], "not what is here already");
     assert!(p.start("somebody/else:1b").is_err());

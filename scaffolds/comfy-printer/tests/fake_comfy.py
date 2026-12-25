@@ -54,6 +54,7 @@ class FakeComfy:
         self.history, self.files, self.graphs = {}, {}, {}
         self.order, self.interrupts, self.deleted = [], [], []
         self.stop_now = False
+        self.sizes, self.freed = {}, []
         self.sockets = {}
         self.lock = threading.Condition()
         self.closed = False
@@ -141,6 +142,8 @@ class FakeComfy:
         elif parts[0] == "object_info":
             found = self.node(parts[1])
             self.reply(request, {parts[1]: found} if found else {})
+        elif parts[0] == "experiment" and self.sizes:
+            self.reply(request, [{"name": n, "size": s} for n, s in self.sizes.get(parts[2], {}).items()])
         elif parts[0] == "view_metadata":
             found = self.metadata.get(query["filename"])
             self.reply(request, found or b"", 200 if found else 404)
@@ -177,6 +180,9 @@ class FakeComfy:
                 for prompt_id in body.get("delete", []):
                     self.deleted.append(prompt_id)
                     self.pending = [p for p in self.pending if p[1] != prompt_id]
+            self.reply(request, b"")
+        elif path == "/free":
+            self.freed.append(body)
             self.reply(request, b"")
         elif path == "/interrupt":
             with self.lock:

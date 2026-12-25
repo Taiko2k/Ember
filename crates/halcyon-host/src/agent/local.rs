@@ -3,7 +3,8 @@
 //!
 //! It only answers questions, about what the user points at ([`Sight`]). It has no tools, and
 //! what it is told goes to 127.0.0.1 and nowhere else: no proxy, no redirects, no cloud models.
-//! The conversation is only in this worker's memory; nothing of it is logged.
+//! The conversation is only in this worker's memory; nothing of it is logged. Ollama gets all of it with
+//! each question, so a model that had to leave the graphics card meanwhile ([`crate::vram`]) goes on where it was.
 
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader};
@@ -19,6 +20,7 @@ use super::tools;
 use super::Rpc;
 use super::event::Ev;
 use super::sight::{Seen, Sight};
+use crate::vram::{Use, Vram, Who};
 
 pub(super) const ADDRESS: &str = "http://127.0.0.1:11434";
 /// The model's window, in tokens. All requests have to name the same, or Ollama loads it anew.
@@ -29,6 +31,8 @@ const FULL: u64 = 5000;
 const ROUNDS: usize = 10;
 const REFUSED: &str = "the user said no. Nothing was written";
 const LONGEST_REPLY: u32 = 700;
+/// What a model takes on the graphics card besides its file: 1.45 GiB were measured with gemma4:26b.
+const BESIDES: u64 = 3 << 29;
 /// How long the model stays on the graphics card after a request.
 const KEEP: &str = "5m";
 /// The bubble grows this often while the reply comes in.
@@ -127,6 +131,9 @@ pub struct Model {
     /// It can use tools.
     #[serde(skip)]
     pub acts: bool,
+    /// Of its file, in bytes.
+    #[serde(skip)]
+    pub size: u64,
 }
 
 /// What Ollama has on this computer, asked for on a thread now and then.
@@ -174,7 +181,7 @@ impl Models {
 fn models(tags: &Value) -> Vec<Model> {
     let can = |m: &Value, what: &str| m["capabilities"].as_array().is_some_and(|c| c.iter().any(|c| c == what));
     let here = tags["models"].as_array().into_iter().flatten().filter(|m| on_this_computer(m) && (can(m, "completion") || can(m, "vision")));
-    let mut all: Vec<Model> = here.map(|m| Model { name: m["name"].as_str().unwrap_or_default().into(), sees: can(m, "vision"), acts: can(m, "tools") }).collect();
+    let mut all: Vec<Model> = here.map(|m| Model { name: m["name"].as_str().unwrap_or_default().into(), sees: can(m, "vision"), acts: can(m, "tools"), size: m["size"].as_u64().unwrap_or(0) }).collect();
     all.sort_by_key(|m| !m.sees);
     all
 }
@@ -202,14 +209,20 @@ pub fn finish(longest: Duration) {
 
 /// The worker. It ends when its lines do.
 pub fn spawn(model: Option<String>, sights: Sights, calls: tools::Calls, alive: Arc<AtomicBool>) -> std::io::Result<(Sender<String>, Receiver<String>)> {
-    spawn_at(ADDRESS.into(), model, sights, calls, alive)
+    spawn_at(ADDRESS.into(), model, sights, calls, alive, crate::vram::shared())
 }
 
-fn spawn_at(address: String, model: Option<String>, sights: Sights, calls: tools::Calls, alive: Arc<AtomicBool>) -> std::io::Result<(Sender<String>, Receiver<String>)> {
+fn spawn_at(address: String, model: Option<String>, sights: Sights, calls: tools::Calls, alive: Arc<AtomicBool>, vram: Vram) -> std::io::Result<(Sender<String>, Receiver<String>)> {
     let (tx, lines) = mpsc::channel();
     let (out, rx) = mpsc::channel();
     let w = std::thread::Builder::new().name("agent-local".into()).spawn(move || {
-        Worker { ollama: Ollama::new(address), wanted: model, used: None, past: Vec::new(), sights, calls, used_tools: 0, full: false, out }.run(&lines);
+        let ollama = Ollama::new(address);
+        let o = ollama.clone();
+        vram.register(Who::Agent, 0, move |model| {
+            o.unload(model);
+            true
+        });
+        Worker { ollama, vram, seat: None, wanted: model, used: None, past: Vec::new(), sights, calls, used_tools: 0, full: false, out }.run(&lines);
         alive.store(false, Ordering::SeqCst);
     })?;
     if let Ok(mut all) = WORKERS.lock() {
@@ -257,6 +270,15 @@ impl Ollama {
         Ok(serde_json::from_str(&text).unwrap_or_default())
     }
 
+    /// Whether the model is loaded now.
+    fn has_loaded(&self, model: &str) -> bool {
+        let list = || -> Option<Value> {
+            let text = self.agent.get(format!("{}/api/ps", self.address)).call().ok()?.body_mut().read_to_string().ok()?;
+            serde_json::from_str(&text).ok()
+        };
+        list().is_some_and(|l| l["models"].as_array().into_iter().flatten().any(|m| [&m["name"], &m["model"]].iter().any(|n| n.as_str().is_some_and(|n| n.eq_ignore_ascii_case(model)))))
+    }
+
     /// Takes the model, and with it what it still knows of the conversation, off the card.
     fn unload(&self, model: &str) {
         if let Ok(mut r) = self.post("/api/generate", &json!({ "model": model, "keep_alive": 0, "stream": false })) {
@@ -283,6 +305,9 @@ fn pick(tags: &Value, wanted: Option<&str>) -> Result<Model, String> {
 
 struct Worker {
     ollama: Ollama,
+    vram: Vram,
+    /// During a request: the model stays on the card.
+    seat: Option<Use>,
     wanted: Option<String>,
     /// The model that may be on the card because of us.
     used: Option<String>,
@@ -327,7 +352,9 @@ impl Worker {
             }
             let Some(text) = v["ask"].as_str() else { continue };
             let sight = self.sights.lock().ok().and_then(|mut s| s.pop_front()).flatten();
-            match self.ask(text, sight.as_deref(), lines) {
+            let end = self.ask(text, sight.as_deref(), lines);
+            self.seat = None;
+            match end {
                 Ok(End::Done) => {}
                 Ok(End::Stopped) => drop(self.out.send(json!("stopped").to_string())),
                 Ok(End::Next(l)) => next = Some(l),
@@ -342,6 +369,26 @@ impl Worker {
         self.past.clear();
         if let Some(m) = self.used.take() {
             self.ollama.unload(&m);
+            self.vram.freed(Who::Agent, &m);
+        }
+    }
+
+    /// Room for the model on the card, which it keeps until the request is over. Ollama lets go of one by
+    /// itself after a while.
+    fn sit(&mut self, model: &Model) -> Result<(), String> {
+        if self.seat.is_some() && self.ollama.has_loaded(&model.name) {
+            return Ok(());
+        }
+        self.seat = None;
+        self.look(&model.name);
+        self.seat = Some(self.vram.begin(Who::Agent, &model.name, model.size + BESIDES, &AtomicBool::new(false))?);
+        Ok(())
+    }
+
+    /// It may have gone without us, or it failed to load.
+    fn look(&self, model: &str) {
+        if !self.vram.loads(Who::Agent) && self.vram.held(Who::Agent).is_some() && !self.ollama.has_loaded(model) {
+            self.vram.freed(Who::Agent, model);
         }
     }
 
@@ -357,22 +404,27 @@ impl Worker {
             && let Some(old) = std::mem::replace(&mut self.used, model)
         {
             self.ollama.unload(&old);
+            self.vram.freed(Who::Agent, &old);
         }
     }
 
-    /// Loads the model while the user still speaks.
+    /// Loads the model while the user still speaks, if there is room for both.
     fn prepare(&mut self) {
-        let Ok(Model { name: model, .. }) = self.ollama.model(self.wanted.as_deref()) else { return };
+        let Ok(Model { name: model, size, .. }) = self.ollama.model(self.wanted.as_deref()) else { return };
         self.turn_to(Some(model.clone()));
+        self.look(&model);
+        let Some(seat) = self.vram.spare(Who::Agent, &model, size + BESIDES) else { return };
         let ollama = self.ollama.clone();
         std::thread::spawn(move || {
+            let _seat = seat;
             let _ = ollama.post("/api/chat", &json!({ "model": model, "messages": [], "stream": false, "keep_alive": KEEP, "options": { "num_ctx": CONTEXT } }));
         });
     }
 
     fn ask(&mut self, text: &str, sight: Option<&Sight>, lines: &Receiver<String>) -> Result<End, String> {
         let began = Instant::now();
-        let Model { name: model, sees, acts } = self.ollama.model(self.wanted.as_deref())?;
+        let chosen = self.ollama.model(self.wanted.as_deref())?;
+        let Model { name: model, sees, acts, .. } = chosen.clone();
         self.turn_to(Some(model.clone()));
         let mut seen = sight.map_or_else(Seen::nothing, |s| s.wait(Duration::from_secs(5)));
         if !sees {
@@ -393,7 +445,7 @@ impl Worker {
         loop {
             round += 1;
             // The last round has to end in words.
-            let (reply, calls, end) = match self.round(&model, acts && round < ROUNDS, began, lines) {
+            let (reply, calls, end) = match self.sit(&chosen).and_then(|()| self.round(&model, acts && round < ROUNDS, began, lines)) {
                 Ok(r) => r,
                 Err(e) => {
                     self.past.truncate(start);
@@ -471,6 +523,9 @@ impl Worker {
         }
         if let Err(e) = tools::check(name, &mut args) {
             return Ok(Err(e));
+        }
+        if name == "run" {
+            self.vram.hand_on();
         }
         let (reply, answer) = mpsc::channel();
         if self.calls.send(tools::Call { name: name.into(), args, reply }).is_err() {
@@ -582,6 +637,7 @@ impl Worker {
                 Err(RecvTimeoutError::Timeout) => continue,
                 Err(RecvTimeoutError::Disconnected) => return Err("Ollama stopped in the middle of the reply.".into()),
             };
+            self.vram.loaded(Who::Agent);
             if let Some(e) = v["error"].as_str() {
                 return Err(format!("Ollama reports: {}", super::event::clip(e, 200)));
             }

@@ -494,3 +494,20 @@ fn what_was_shown_is_cleared_when_it_ends() {
         );
     }
 }
+
+#[test]
+fn graphics_memory_is_asked_for_and_given_back() {
+    let place = Place::new();
+    let runner = place.runner("good");
+    let job = runner.menu("fake", "memory", None, &png());
+    let ask = wait(&runner, 5.0, |e| match e {
+        Event::Memory { ask, need, what, .. } => Some((ask.clone(), *need, what.clone())),
+        _ => None,
+    });
+    assert_eq!(ask, ("m1".into(), 5 << 30, "Amodel".into()));
+    runner.memory("fake", "m1", Err("no room".into()));
+    wait(&runner, 5.0, |e| matches!(e, Event::Released { ask, .. } if ask == "m1").then_some(()));
+    assert_eq!(end(&runner, job, 5.0).unwrap_err(), "False no room ");
+    runner.free("fake");
+    wait(&runner, 5.0, |e| matches!(e, Event::Freed { .. }).then_some(()));
+}

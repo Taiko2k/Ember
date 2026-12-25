@@ -126,6 +126,28 @@ def reseed(graph, types):
     return fresh
 
 
+# Where the files of the loader nodes are: by node, the inputs and the folder.
+FILES = {
+    "CheckpointLoaderSimple": (("ckpt_name",), "checkpoints"),
+    "UNETLoader": (("unet_name",), "diffusion_models"),
+    "CLIPLoader": (("clip_name",), "text_encoders"),
+    "DualCLIPLoader": (("clip_name1", "clip_name2"), "text_encoders"),
+    "VAELoader": (("vae_name",), "vae"),
+}
+
+
+def model_files(graph):
+    """The model files of a workflow, as (folder, names) for each node that loads some."""
+    found = []
+    for node in graph.values():
+        fields, folder = FILES.get(node["class_type"], ((), ""))
+        names = [node["inputs"].get(f) for f in fields]
+        names = [n for n in names if isinstance(n, str) and n]
+        if names:
+            found.append((folder, names))
+    return found
+
+
 def missing_files(graph, types):
     """Model files the workflow names that the server doesn't have."""
     missing = []

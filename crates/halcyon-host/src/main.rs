@@ -28,6 +28,7 @@ mod runtime;
 mod screenshot;
 mod sound;
 mod stats;
+mod vram;
 mod watch;
 mod xr;
 

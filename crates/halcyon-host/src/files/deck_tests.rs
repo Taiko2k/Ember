@@ -176,7 +176,7 @@ fn printer(name: &str) -> (Rig, u32, PathBuf) {
     let mut r = Rig::new();
     let (cache, at) = (r.files.cache.clone(), root.clone());
     let roots = move || vec![halcyon_scaffold::Root { path: at, builtin: true }];
-    r.files.add_maker(Box::new(Scaffolds::with(r.files.icons.clone(), roots, cache.join("temporary"), cache.join("data"))));
+    r.files.add_maker(Box::new(Scaffolds::with(r.files.icons.clone(), roots, cache.join("temporary"), cache.join("data"), crate::vram::shared())));
     r.until(|f| f.drawer().contains("comfy-printer/printer"));
     r.files.eye = EYE;
     let id = r.taken("comfy-printer/printer", PLACE);

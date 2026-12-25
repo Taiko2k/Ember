@@ -89,11 +89,18 @@ for line in sys.stdin:
             with open(words[5:], "rb") as a, open(seen, "wb") as b:
                 b.write(a.read())
             say("progress", job=m["job"], object=o, fraction=0.5, preview=seen)
+        elif words == "room":
+            say("memory", ask="a1", need=5 << 30, what="Glaze")
+            say("progress", job=m["job"], object=o, fraction=None, text="Waiting")
         elif words == "ask":
             say("question", ask="q", object=o, title="Really?", fields=[], actions=[{"id": "yes", "label": "Yes"}, {"id": "no", "label": "No"}])
             say("progress", job=m["job"], object=o, fraction=None, text="Asking")
         else:
             fire(m["job"], words, object=o)
+    elif kind == "memory":
+        say("set", object="1", input="clay", text=f"room {m['ok']}")
+    elif kind == "free":
+        say("freed")
     elif kind == "answer":
         say("set", object="1", input="clay", text=json.dumps(m["values"]))
     elif kind == "cancel":
@@ -118,7 +125,7 @@ fn with(root: PathBuf) -> Rig {
     let mut r = Rig::new();
     let cache = r.files.cache.clone();
     let roots = move || vec![Root { path: root, builtin: true }];
-    r.files.add_maker(Box::new(Scaffolds::with(Icons::default(), roots, cache.join("temporary"), cache.join("data"))));
+    r.files.add_maker(Box::new(Scaffolds::with(Icons::default(), roots, cache.join("temporary"), cache.join("data"), crate::vram::shared())));
     r
 }
 
@@ -183,6 +190,17 @@ fn what_is_said_to_a_gizmo_is_made_at_once_and_stays_on_the_result() {
     assert!(body.scale == 1.0 && body.state == super::object::State::Resting);
     // Its setting goes to it.
     assert_eq!(gizmo(&r.files, id).options[0].label, "Heat");
+}
+
+#[test]
+fn a_model_gets_room_and_leaves_when_it_is_told_to() {
+    use crate::vram::{Who, shared};
+    let (mut r, id) = kiln();
+    r.files.tell_gizmo(id, 1, "room").unwrap();
+    r.until(|f| clay(f, id) == "room True");
+    assert_eq!(shared().held(Who::Pictures).as_deref(), Some("Glaze"));
+    shared().make_leave(Who::Pictures);
+    r.until(|_| shared().held(Who::Pictures).is_none());
 }
 
 #[test]

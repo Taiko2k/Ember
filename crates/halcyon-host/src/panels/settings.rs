@@ -862,7 +862,7 @@ mod tests {
         let mut s = Store::load(Some(path.clone()), Overrides::default());
         let told = |s: &Store| serde_json::from_str::<serde_json::Value>(&s.to_json()).unwrap();
         assert!(told(&s)["local_models"].is_null(), "Ollama was not asked yet");
-        s.local_models = Some(vec![Model { name: "b:1".into(), sees: true, acts: true }, Model { name: "a:1".into(), sees: false, acts: true }]);
+        s.local_models = Some(vec![Model { name: "b:1".into(), sees: true, acts: true, size: 0 }, Model { name: "a:1".into(), sees: false, acts: true, size: 0 }]);
         assert_eq!((told(&s)["local_model"].as_str(), told(&s)["local_models"][1]["sees"].as_bool()), (Some("b:1"), Some(false)));
         s.local_model_given = Some("given".into());
         assert_eq!(s.local_model(), Some("given"));

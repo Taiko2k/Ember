@@ -126,6 +126,21 @@ pub(crate) enum FromScaffold {
         object: Option<String>,
         task: String,
     },
+    /// It is about to have a model loaded onto this computer's graphics card, and waits for the answer.
+    Memory {
+        ask: String,
+        /// Bytes.
+        need: u64,
+        /// What it is called, for the user.
+        #[serde(default)]
+        what: String,
+    },
+    /// What it had asked for is no longer in use, or no longer wanted.
+    Release {
+        ask: String,
+    },
+    /// The answer to `free`: nothing of its is on the card any more.
+    Freed,
     #[serde(other)]
     Unknown,
 }

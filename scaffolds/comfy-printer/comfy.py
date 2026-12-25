@@ -164,6 +164,20 @@ class Server:
         return [f"{folder}/{name}" for folder, (node, field) in LOADERS.items()
                 for name in self.choices(node, field)]
 
+    def sizes(self, folder):
+        """The sizes of the files in one of its model folders, by name. Older servers don't say."""
+        try:
+            listed = self.get("/experiment/models/" + folder, seconds=5)
+        except ComfyError:
+            return {}
+        return {f["name"]: f["size"] for f in listed if isinstance(f, dict)
+                and isinstance(f.get("name"), str) and type(f.get("size")) in (int, float)
+                and 0 < f["size"] < 2**44} if isinstance(listed, list) else {}
+
+    def free(self):
+        """Has it take its models off the graphics card, once it is done with what it does."""
+        self.request("POST", "/free", {"unload_models": True, "free_memory": True}, seconds=5)
+
     def architecture(self, model):
         """What the model file says it is. Often nothing."""
         folder, name = split(model)

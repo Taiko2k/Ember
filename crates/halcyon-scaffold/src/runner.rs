@@ -138,6 +138,12 @@ pub enum Event {
     /// A task proposed for the agent. Nothing may start before the user agrees. Tell what became of it with
     /// [`Runner::agent`]; the object is one that is out, or none.
     Agent { scaffold: String, object: Option<String>, task: String },
+    /// It wants to have a model loaded onto the graphics card; answer with [`Runner::memory`].
+    Memory { scaffold: String, ask: String, need: u64, what: String },
+    /// What it had asked for with this `ask` isn't used any more, or not wanted any more. The model may still be there.
+    Released { scaffold: String, ask: String },
+    /// After [`Runner::free`]: its models are off the card.
+    Freed { scaffold: String },
     /// The process has started and is ready.
     Started { scaffold: String },
     /// The process is gone, as asked or not. Before this, its jobs have ended and what it was showing was
@@ -278,6 +284,16 @@ impl Runner {
         self.call(scaffold, Call::Agent { object: object.map(Into::into), state });
     }
 
+    /// Answers [`Event::Memory`]; `Err` says to the user why there is no room.
+    pub fn memory(&self, scaffold: &str, ask: &str, answer: Result<(), String>) {
+        self.call(scaffold, Call::Memory { ask: ask.into(), no: answer.err() });
+    }
+
+    /// Asks it to take its models off the graphics card. Only one that runs hears it.
+    pub fn free(&self, scaffold: &str) {
+        self.call(scaffold, Call::Free);
+    }
+
     /// Cancels a job. It ends with `Cancelled` right away, unless it has ended already.
     pub fn cancel(&self, job: JobId) {
         let _ = self.calls.send(Message::Cancel(job));
@@ -329,6 +345,8 @@ enum Call {
     Spoken { job: JobId, object: String, text: String },
     Answer { ask: String, values: Option<BTreeMap<String, String>> },
     Agent { object: Option<String>, state: AgentState },
+    Memory { ask: String, no: Option<String> },
+    Free,
 }
 
 struct Job {
@@ -690,6 +708,18 @@ impl Manager {
                 }
                 return Ok(());
             }
+            Call::Memory { ask, no } => {
+                if let Some(p) = unit.ready() {
+                    p.send(&json!({"type": "memory", "ask": ask, "ok": no.is_none(), "text": no.as_deref().unwrap_or_default()}));
+                }
+                return Ok(());
+            }
+            Call::Free => {
+                if let Some(p) = unit.ready() {
+                    p.send(&json!({"type": "free"}));
+                }
+                return Ok(());
+            }
             Call::Agent { object, state } => {
                 if !unit.agents.contains(object) {
                     log::debug!("scaffold {id}: news about a task for the agent that is no longer open");
@@ -771,6 +801,8 @@ impl Manager {
             | Call::Gone { .. }
             | Call::Action { .. }
             | Call::Agent { .. }
+            | Call::Memory { .. }
+            | Call::Free
             | Call::Answer { .. } => {}
         }
         Ok(())
@@ -809,6 +841,8 @@ impl Manager {
             | Call::Gone { .. }
             | Call::Action { .. }
             | Call::Agent { .. }
+            | Call::Memory { .. }
+            | Call::Free
             | Call::Answer { .. } => return,
         };
         self.emit(failed(id, job, object, why));
@@ -1213,6 +1247,9 @@ impl Manager {
                 unit.agents.insert(object.clone());
                 self.emit(Event::Agent { scaffold, object, task: tidy(&task, 16_000) });
             }
+            FromScaffold::Memory { ask, need, what } => self.emit(Event::Memory { scaffold, ask, need, what: tidy(&what, 80) }),
+            FromScaffold::Release { ask } => self.emit(Event::Released { scaffold, ask }),
+            FromScaffold::Freed => self.emit(Event::Freed { scaffold }),
             FromScaffold::Unknown => {}
         }
     }

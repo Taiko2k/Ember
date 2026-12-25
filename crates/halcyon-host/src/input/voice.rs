@@ -30,6 +30,8 @@ pub fn error_notice(e: &str) -> Option<Notice> {
     let l = e.to_lowercase();
     if l.starts_with("partial model") {
         None
+    } else if let Some(why) = e.strip_prefix(halcyon_voice::NO_ROOM) {
+        Some(Notice::new(halcyon_voice::NO_ROOM, why.trim_start_matches([':', ' '])))
     } else if l.starts_with("pipewire") || l.starts_with("capture") {
         Some(Notice::new("Microphone unavailable", "Check that a microphone is connected and not muted."))
     } else if l.starts_with("model load") {
@@ -148,6 +150,8 @@ const CANCEL_SHOWN: Duration = Duration::from_millis(1200);
 const EMPTY_SHOWN: Duration = Duration::from_millis(1200);
 /// Fallback: a stopped job with no `Text` / `Discarded` / `Error` is dropped after this, once the model is loaded.
 const JOB_TIMEOUT: Duration = Duration::from_secs(10);
+/// What each model takes on the graphics card besides its file: 625 MiB were measured with large-v3-turbo, 520 with base.en.
+const BESIDES: u64 = 640 << 20;
 /// While the model is loaded for a recording that has already begun.
 const LOADING_NOTE: &str = "Getting ready, just keep talking";
 
@@ -173,6 +177,24 @@ impl FakeVoice {
 enum Backend {
     Real(Voice),
     Fake(FakeVoice),
+}
+
+/// With its share of the graphics memory, if it runs on the card.
+fn real(mut cfg: VoiceConfig) -> Voice {
+    if cfg.device == halcyon_voice::Device::Cpu || halcyon_voice::BACKEND == "cpu" {
+        return Voice::new(cfg);
+    }
+    let vram = crate::vram::shared();
+    let files = std::iter::once(&cfg.model_path).chain(&cfg.partial_model);
+    let need: u64 = files.filter_map(|f| std::fs::metadata(f).ok()).map(|m| m.len() + BESIDES).sum();
+    cfg.room = Some(std::sync::Arc::new(crate::vram::Speech::new(vram.clone(), need)));
+    let voice = Voice::new(cfg);
+    let unload = voice.unloader();
+    vram.register(crate::vram::Who::Speech, need, move |_| {
+        unload.free();
+        false
+    });
+    voice
 }
 
 pub struct VoiceCtl {
@@ -203,7 +225,7 @@ impl VoiceCtl {
     pub fn new(cfg: VoiceConfig) -> Self {
         log::info!("[voice] using {} (partials: {:?})", cfg.model_path.display(), cfg.partial_model.as_ref().map(|p| p.display().to_string()));
         let min = Duration::from_secs_f32(cfg.min_press_secs.max(0.0));
-        Self::with(Backend::Real(Voice::new(cfg)), min)
+        Self::with(Backend::Real(real(cfg)), min)
     }
 
     /// `--fake-voice`: scripted events, `phrase` is "recognised".
@@ -222,6 +244,12 @@ impl VoiceCtl {
         self.host_notice.take()
     }
 
+    /// Why it can't be used now, if there is no room for its model on the graphics card.
+    pub fn no_room(&self) -> Option<Notice> {
+        let real = matches!(self.backend, Backend::Real(_)) && !self.ready;
+        error_notice(&crate::vram::shared().refusal(crate::vram::Who::Speech, crate::vram::SPEECH).filter(|_| real)?)
+    }
+
     /// No recording or transcription is going on, and the voice is a real one.
     pub fn can_reload(&self) -> bool {
         !matches!(self.backend, Backend::Fake(_)) && !self.active() && self.queue.is_empty()
@@ -234,7 +262,7 @@ impl VoiceCtl {
             return false;
         }
         log::info!("[voice] reloading {} (partials: {:?})", cfg.model_path.display(), cfg.partial_model.as_ref().map(|p| p.display().to_string()));
-        let old = std::mem::replace(&mut self.backend, Backend::Real(Voice::new(cfg)));
+        let old = std::mem::replace(&mut self.backend, Backend::Real(real(cfg)));
         self.ready = false;
         // Dropping the old voice waits for its worker (up to seconds): not on the frame thread.
         let _ = std::thread::Builder::new().name("voice-reload".into()).spawn(move || drop(old));
@@ -430,7 +458,7 @@ impl VoiceCtl {
             match ev {
                 VoiceEvent::Unloaded => {
                     self.ready = false;
-                    log::info!("[voice] unused for a while: model unloaded");
+                    log::info!("[voice] not in use: model unloaded");
                 }
                 VoiceEvent::Loading => {
                     self.ready = false;
