@@ -133,6 +133,7 @@ fn mark(way: Way, at: Vec2, color: Rgba, out: &mut Vec<Primitive>) {
         Way::Press => out.push(dot(0.0, 4.2)),
         Way::Hold => out.push(bar(-8.0, 16.0)),
         Way::DoubleHold => out.extend([dot(-6.4, 3.6), bar(-0.5, 10.5)]),
+        Way::Double => out.extend([dot(-4.6, 3.6), dot(4.6, 3.6)]),
         Way::Release => out.push(disc(at.x, at.y, 5.4, Rgba::TRANSPARENT, Some(Border { width: PEN, color }), None)),
     }
 }

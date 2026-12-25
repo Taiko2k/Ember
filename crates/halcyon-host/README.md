@@ -45,7 +45,7 @@ requires **Experimental overlay input overrides** under SteamVR Developer settin
 for this to take effect. Halcyon leaves that setting alone.
 
 SteamVR supplies the background. Halcyon uses neutral glass lighting and skips its
-sky, floor, play-space movement and orb. Each panel has its own overlay.
+sky, floor and play-space movement. Orbs are small panels that face the head there (`gfx/orb_flat.rs`; `HALCYON_FLAT_ORBS=1` shows them like that elsewhere, too). Each panel has its own overlay.
 Lasers and rings draw over other panels. Slot outlines are small overlays,
 ordered by distance. Projection-only button graphics are absent. Eye captures
 show Halcyon's local composition and exclude the game and SteamVR dashboard. See the [headset checklist](TESTING.md#steamvr-headset-checks).
@@ -102,14 +102,16 @@ shaders/        host GLSL (compiled at startup; this directory is the default ov
 |---|---|---|
 | Right B | tap | right click, sent 350 ms after release |
 | Right B | hold | dictation |
-| Right B | double-tap and hold | agent |
+| Right B | double-tap and hold | talk to the chosen agent (or the one whose orb the laser is on) |
+| Right B | double-tap on an orb | choose that agent |
 | Left Y | on a window | right button down and up |
 | Left Y | elsewhere, double-tap and hold | play-space grab |
 
 **Voice, agent, orb, haptics.**
 - `input/voice.rs`: the recogniser's dictate / agent start and stop drive halcyon-voice (its worker thread loads the models while the first dictation is being spoken, and frees them after 5 minutes without one; `--voice-unload SECS`, 0 loads them at the start and keeps them). A job keeps the target and the context snapshot from the B press. Final text: a window target gets `FocusWindow` then `TypeText`; module panels take no text, so the widget says "Not typed"; the agent target sends it to the agent. While recording, A cancels (the A press does not click through). `--fake-voice` is a scripted recogniser.
 - `agent/`: a headless coding agent as a child process in the repo, one conversation kept across requests. The settings page picks the backend (`agent_backend` in settings.toml; `--agent codex|claude|gemini|qwen` for one session; default codex); switching ends the old process and starts a new conversation. All backends map onto one event type (`event.rs`), so `mod.rs` (bubbles, orb state, pulses, stop, approvals) does not care which one runs. **Codex** (`codex.rs`): one long-lived `codex app-server` (JSON-RPC lines over stdio; schema from `codex app-server generate-json-schema`): `initialize`, `thread/start` (model `gpt-6.2-sol`, effort medium via `--agent-model` / `--agent-effort`, sandbox workspace-write with network and `$CARGO_HOME` (else `~/.cargo`) writable, approval policy on-request, `agent/SYSTEM.md` as developer instructions, re-read at each process start), `turn/start` per request, `turn/interrupt` for stop (kill after 3 s), `thread/resume` if the process dies. Reasoning summaries become thinking bubbles, agent messages agent bubbles, command / file-change / tool items tool chips plus an orb pulse; `item/*/requestApproval` becomes an Allow/Deny bubble (accept / decline); other server requests (user-input questions, MCP prompts) are answered with an error. Uses the Codex ChatGPT login. **Claude** (`parse.rs`, `proc.rs`): `claude -p --output-format stream-json ... --permission-prompt-tool stdio --permission-mode acceptEdits --allowedTools ...`, `--resume` after a crash, `--append-system-prompt`. **Gemini CLI and Qwen Code** (`acp.rs`): `--acp`, the [Agent Client Protocol](https://agentclientprotocol.com) v1: `session/new`, `session/prompt`, `session/cancel`, `session/load` after a crash; `SYSTEM.md` goes in front of a conversation's first request; file edits are allowed and commands ask (`--approval-mode`), and Allow only ever picks the one-time option. `--fake-agent` replays `testdata/fake-agent.jsonl` (Claude format) with any backend. `HALCYON_AGENT_RECORD=FILE` appends the raw lines the agent prints (how `testdata/codex-app-server.jsonl` was recorded). The Codex sandbox has no session D-Bus, so `halcyonctl` needs an approval there (see `agent/SYSTEM.md`).
-- `orb.rs`: halcyon-orb drawn in the lasers' pass, relative to the anchor, grip to grab, A on it stops the agent; its theme and shaders are watched and prepared off-thread.
+- `agent/team.rs`: the agents that are on (`agents` in settings.toml), each with its own process and conversation, and the chosen one (`agent_backend`). They share the repository, so only one works at a time: a request to another waits.
+- `orb.rs`: one halcyon-orb per agent, with shared GPU objects, drawn in the lasers' pass, relative to the anchor, grip to grab, A on it stops that agent; its theme and shaders are watched and prepared off-thread.
 - `haptics.rs`: an OpenXR haptic action per hand; hover on a new dock object, clicks, `CommandKind::Haptic` from modules; settings on the command line.
 - `modules/agent`: transcript widget, bubbles, stop button (halcyon-ui). The host feeds it `Voice`, `Agent` and `OrbPose` BusSignals (Topic::Bridge); it answers with `CommandKind::Host` (`agent.stop`, `agent.approve`) and haptics.
 - `halcyonctl voice ...` drives all of it without a headset (TESTING.md section 8).

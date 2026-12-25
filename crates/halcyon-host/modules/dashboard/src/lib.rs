@@ -1475,7 +1475,7 @@ mod tests {
         ])).unwrap();
         assert!(panel_set(&opened, settings::PAGE).is_some());
 
-        let (x, y) = d.extra.page.switch_center(settings::Field::Agent).unwrap();
+        let (x, y) = d.extra.page.switch_center(settings::Field::KeySounds).unwrap();
         let enter = d.update(&ev(vec![ptr(settings::PAGE, x, y, PointerKind::Enter)])).unwrap();
         assert!(enter.commands.iter().any(|c| matches!(c.kind, CommandKind::Haptic { .. })));
         assert!(enter.commands.iter().all(|c| !matches!(c.kind, CommandKind::Sound { .. })));
@@ -1486,7 +1486,7 @@ mod tests {
             ptr(settings::PAGE, x, y, PointerKind::Down(Button::Primary)),
             ptr(settings::PAGE, x, y, PointerKind::Up(Button::Primary)),
         ])).unwrap();
-        assert!(d.extra.page.values.agent);
+        assert!(!d.extra.page.values.key_sounds);
         assert!(toggled.commands.iter().any(|c| matches!(c.kind, CommandKind::Sound { cue: SoundCue::Click, .. })));
     }
 

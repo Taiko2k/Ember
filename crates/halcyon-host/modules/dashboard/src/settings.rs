@@ -40,7 +40,6 @@ pub struct Values {
     pub ui_language: Language,
     pub afterglow: bool,
     pub afterglow_unavailable: bool,
-    pub agent: bool,
     pub sounds: bool,
     pub system_volume: u8,
     pub media_volume: u8,
@@ -55,7 +54,7 @@ pub struct Values {
 
 impl Default for Values {
     fn default() -> Self {
-        Values { language: Preference::System, ui_language: Language::En, afterglow: false, afterglow_unavailable: false, agent: false, sounds: true, system_volume: DEFAULT_SYSTEM_VOLUME, media_volume: DEFAULT_MEDIA_VOLUME, key_sounds: true, hover_haptics: true, block_game_input: true, screenshot_shortcut: true, web_covers: true, ui_sound_commands: false }
+        Values { language: Preference::System, ui_language: Language::En, afterglow: false, afterglow_unavailable: false, sounds: true, system_volume: DEFAULT_SYSTEM_VOLUME, media_volume: DEFAULT_MEDIA_VOLUME, key_sounds: true, hover_haptics: true, block_game_input: true, screenshot_shortcut: true, web_covers: true, ui_sound_commands: false }
     }
 }
 
@@ -70,20 +69,24 @@ pub struct AgentChoice {
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Agents {
-    pub agent_backend: String,
+    /// Those that are on.
+    pub agents_on: Vec<String>,
     pub agents: Vec<AgentChoice>,
 }
 
 impl Agents {
-    /// Codex and Claude always, the others when they are installed (or chosen).
+    fn on(&self, id: &str) -> bool {
+        self.agents_on.iter().any(|a| a == id)
+    }
+
+    /// Codex and Claude always, the others when they are installed (or on).
     fn offered(&self) -> impl Iterator<Item = &AgentChoice> {
-        self.agents.iter().filter(|a| a.installed || a.id == self.agent_backend || matches!(a.id.as_str(), "codex" | "claude"))
+        self.agents.iter().filter(|a| a.installed || self.on(&a.id) || matches!(a.id.as_str(), "codex" | "claude"))
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {
-    Agent,
     Sounds,
     KeySounds,
     HoverHaptics,
@@ -98,7 +101,6 @@ const FEEDBACK: [Field; 3] = [Field::Sounds, Field::KeySounds, Field::HoverHapti
 impl Field {
     pub fn key(self) -> &'static str {
         match self {
-            Field::Agent => "agent",
             Field::Sounds => "sounds",
             Field::KeySounds => "key_sounds",
             Field::HoverHaptics => "hover_haptics",
@@ -110,7 +112,6 @@ impl Field {
 
     fn messages(self) -> (&'static str, &'static str) {
         match self {
-            Field::Agent => ("settings-voice-agent", "settings-voice-agent-help"),
             Field::Sounds => ("settings-ui-sounds", "settings-ui-sounds-help"),
             Field::KeySounds => ("settings-key-sounds", "settings-key-sounds-help"),
             Field::HoverHaptics => ("settings-hover-haptics", "settings-hover-haptics-help"),
@@ -122,7 +123,6 @@ impl Field {
 
     pub fn get(self, v: &Values) -> bool {
         match self {
-            Field::Agent => v.agent,
             Field::Sounds => v.sounds,
             Field::KeySounds => v.key_sounds,
             Field::HoverHaptics => v.hover_haptics,
@@ -134,7 +134,6 @@ impl Field {
 
     fn set(self, v: &mut Values, on: bool) {
         match self {
-            Field::Agent => v.agent = on,
             Field::Sounds => v.sounds = on,
             Field::KeySounds => v.key_sounds = on,
             Field::HoverHaptics => v.hover_haptics = on,
@@ -452,14 +451,18 @@ impl Page {
                         });
                         self.feedback(out, hand, true);
                     }
-                    if let Some((_, agent)) = self.agent_buttons.iter().find(|(i, _)| *i == id)
-                        && *agent != self.agents.agent_backend
-                    {
-                        self.agents.agent_backend = agent.clone();
+                    if let Some((_, agent)) = self.agent_buttons.iter().find(|(i, _)| *i == id) {
+                        let on = &mut self.agents.agents_on;
+                        if self.agents.agents.iter().any(|a| a.id == *agent) && !on.contains(agent) {
+                            on.push(agent.clone());
+                        } else {
+                            on.retain(|a| a != agent);
+                        }
+                        let on = on.clone();
                         self.rebuild = true;
                         out.commands.push(Command {
                             id: CommandId(0),
-                            kind: CommandKind::SetSetting { key: KEY.into(), value_json: serde_json::json!({ "agent_backend": agent }).to_string() },
+                            kind: CommandKind::SetSetting { key: KEY.into(), value_json: serde_json::json!({ "agents_on": on }).to_string() },
                         });
                         self.feedback(out, hand, true);
                     }
@@ -491,15 +494,7 @@ impl Page {
             let language = self.values.ui_language;
             ui.label(text, &language.text(title), "card_row");
             let help = ui.text_style("card_help");
-            let missing = self.agents.offered().find(|a| *f == Field::Agent && a.id == self.agents.agent_backend && !a.installed);
-            let line = if let Some(agent) = missing {
-                let mut args = FluentArgs::new();
-                args.set("program", agent.id.as_str());
-                language.message("settings-missing-program", Some(&args))
-            } else {
-                language.text(help_message)
-            };
-            ui.label_styled(text, &line, help, 0.0, true);
+            ui.label_styled(text, &language.text(help_message), help, 0.0, true);
             let switch = ui.switch(row, f.get(&self.values));
             self.switches.push((switch, *f));
         }
@@ -540,13 +535,25 @@ impl Page {
         self.skies.push((frame, afterglow));
     }
 
-    /// Who answers: one row of buttons, the chosen one filled.
+    /// The agents: one row of buttons, each switched on and off by itself; those that are on are
+    /// filled and have an orb.
     fn agent_choices(&mut self, card: Id) {
         let ui = &mut self.ui;
+        let language = self.values.ui_language;
+        let line = match self.agents.offered().find(|a| self.agents.on(&a.id) && !a.installed) {
+            Some(missing) => {
+                let mut args = FluentArgs::new();
+                args.set("program", missing.id.as_str());
+                language.message("settings-missing-program", Some(&args))
+            }
+            None => language.text("settings-voice-agent-help"),
+        };
+        let help = ui.text_style("card_help");
+        ui.label_styled(card, &line, help, 0.0, true);
         let row = ui.add(card, Div::new().row().w_pct(1.0).gap(ui.dim("space.xs")));
         for a in self.agents.offered() {
             let button = Div::new().w(0.0).grow(1.0).h(40.0).center().radius(ui.dim("radius.md")).press(ui.fill("press_fill")).lift(LIFT);
-            let button = if a.id == self.agents.agent_backend {
+            let button = if self.agents.on(&a.id) {
                 button.fill(ui.fill("selected_fill")).border(2.0, ui.color("selected_border"))
             } else {
                 button.border(1.0, ui.color("card_rule"))
@@ -619,7 +626,6 @@ impl Page {
         let feedback = Self::card(ui, first, &language.text("settings-feedback"), smoke);
         self.switch_rows(feedback, &FEEDBACK);
         let agent = Self::card(&mut self.ui, first, &language.text("settings-agent"), smoke);
-        self.switch_rows(agent, &[Field::Agent]);
         self.agent_choices(agent);
 
         let sky = Self::card(&mut self.ui, second, &language.text("settings-sky"), smoke);
@@ -796,9 +802,9 @@ mod tests {
 
     #[test]
     fn values_parse_with_defaults() {
-        assert!(!Values::default().agent, "the agent is opt-in");
-        let v: Values = serde_json::from_str(r#"{"agent":true}"#).unwrap();
-        assert_eq!(v, Values { agent: true, ..Values::default() });
+        assert!(Agents::default().agents_on.is_empty(), "agents are opt-in");
+        let v: Values = serde_json::from_str(r#"{"key_sounds":false}"#).unwrap();
+        assert_eq!(v, Values { key_sounds: false, ..Values::default() });
     }
 
     fn show(p: &mut Panels) -> Output {
@@ -825,15 +831,15 @@ mod tests {
             _ => None,
         });
         assert_eq!(width, Some(MainFrame::default().size.x), "as wide as the window");
-        // Turn the agent on: the switch flips at once and the host is told.
-        let xy = p.page.switch_center(Field::Agent).unwrap();
+        // Turn the key sounds off: the switch flips at once and the host is told.
+        let xy = p.page.switch_center(Field::KeySounds).unwrap();
         let mut out = Output::default();
         click(&mut p, PAGE, xy, &mut out);
-        assert_eq!(set_settings(&out), vec![r#"{"agent":true}"#.to_string()]);
-        assert!(p.page.values.agent);
+        assert_eq!(set_settings(&out), vec![r#"{"key_sounds":false}"#.to_string()]);
+        assert!(!p.page.values.key_sounds);
         // The host's answer keeps it; another value from the host wins.
-        p.event(&settings(r#"{"agent":false,"sounds":true,"key_sounds":true,"hover_haptics":true}"#), &mut out);
-        assert!(!p.page.values.agent);
+        p.event(&settings(r#"{"sounds":true,"key_sounds":true,"hover_haptics":true}"#), &mut out);
+        assert!(p.page.values.key_sounds);
         // Desktop window updates still arrive while Settings is replacing the dashboard row.
         p.event(&Event::BusSignal { name: "ItemsChanged".into(), body: r#"[{"id":"win:1","kind":"window","shown":true}]"#.into() }, &mut out);
         assert!(p.page.is_open());
@@ -850,7 +856,7 @@ mod tests {
     fn every_setting_is_on_the_board_and_sends_its_own_key() {
         assert!(Values::default().screenshot_shortcut);
         let mut p = opened();
-        for field in [Field::Agent, Field::Sounds, Field::KeySounds, Field::HoverHaptics, Field::BlockGameInput, Field::ScreenshotShortcut, Field::WebCovers] {
+        for field in [Field::KeySounds, Field::Sounds, Field::KeySounds, Field::HoverHaptics, Field::BlockGameInput, Field::ScreenshotShortcut, Field::WebCovers] {
             let xy = p.page.switch_center(field).unwrap_or_else(|| panic!("{field:?} is missing"));
             let on = !field.get(&p.page.values);
             let mut out = Output::default();
@@ -896,12 +902,12 @@ mod tests {
     fn agents_can_be_switched_and_missing_ones_are_hidden() {
         let mut p = opened();
         let mut out = Output::default();
-        let signal = |current: &str, all: bool| {
+        let signal = |current: &[&str], all: bool| {
             let agents: Vec<_> = [("codex", "Codex", true), ("claude", "Claude", all), ("gemini", "Gemini", all), ("qwen", "Qwen", true)]
                 .map(|(id, name, installed)| serde_json::json!({ "id": id, "name": name, "installed": installed })).into();
-            settings(&serde_json::json!({ "agent": true, "agent_backend": current, "agents": agents }).to_string())
+            settings(&serde_json::json!({ "agents_on": current, "agents": agents }).to_string())
         };
-        p.event(&signal("codex", false), &mut out);
+        p.event(&signal(&["codex"], false), &mut out);
         show(&mut p);
         assert!(p.page.agent_center("claude").is_some() && p.page.agent_center("gemini").is_none());
         for agent in ["codex", "claude", "qwen"] {
@@ -909,9 +915,9 @@ mod tests {
             click(&mut p, PAGE, xy, &mut out);
             show(&mut p);
         }
-        assert_eq!(set_settings(&out), [r#"{"agent_backend":"claude"}"#, r#"{"agent_backend":"qwen"}"#]);
+        assert_eq!(set_settings(&out), [r#"{"agents_on":[]}"#, r#"{"agents_on":["claude"]}"#, r#"{"agents_on":["claude","qwen"]}"#]);
         // The fullest card still fits beside the others.
-        for (current, all) in [("claude", false), ("codex", true)] {
+        for (current, all) in [(&["claude"][..], false), (&["codex", "claude", "gemini", "qwen"], true)] {
             p.event(&signal(current, all), &mut out);
             show(&mut p);
             p.page.ui.layout();

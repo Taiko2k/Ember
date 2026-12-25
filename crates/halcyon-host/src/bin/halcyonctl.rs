@@ -10,7 +10,7 @@
 //!   halcyonctl snapshot [LABEL] SnapshotContext, prints the id
 //!   halcyonctl get-snapshot [ID] GetSnapshot (0 / none = latest)
 //!   halcyonctl aim TARGET       SetAim (--fake-aim): dock:X,Y | win:N,X,Y | default
-//!   halcyonctl voice ACTION [ARG]  dictate-start|dictate-stop|agent-start|agent-stop|cancel|stop|say TEXT|phrase TEXT|approve [ID]|deny [ID]|state
+//!   halcyonctl voice ACTION [ARG]  dictate-start|dictate-stop|agent-start|agent-stop|cancel|stop|select AGENT|say TEXT|phrase TEXT|approve [ID]|deny [ID]|state
 //!   halcyonctl pads [NAME]      Controllers that the control legend shows: index | touch | generic | simple | steamvr:TYPE; none = the real ones
 //!   halcyonctl click [BUTTON]   Click (--fake-aim): left (default) | right
 

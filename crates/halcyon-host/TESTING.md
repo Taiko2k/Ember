@@ -114,6 +114,15 @@ Real run: `tools/halcyon-host-run.sh` (add `--fake-agent` to avoid spending usag
 - [ ] **Release off a window.** Start dictating on a window, then point at the empty sky: the panel keeps showing the
       starting window and the text is typed there on release. Pointing at another window instead types into that one.
 - [ ] **Dictate into nothing.** Point at the empty sky for the whole dictation: after release the widget says "Not typed: the laser pointed at nothing".
+- [ ] **Several agents.** Settings, Agents card: switch two on. Each has an orb with a label (sign, name, status); the
+      chosen one's label is outlined and only its bubbles show. Double-tap B with the laser on the other orb: the outline
+      and the bubbles move to it. Tap and hold B: the widget names who hears you. Ask the second while the first is
+      working: it says that it waits, and starts when the first is done. Move both orbs, restart: they are where they were.
+- [ ] **Bubbles face you.** Move an orb far to the left, far to the right and behind you: the bubbles stay on its right
+      as you look at it, and bubbles, label and stop button face you. They follow when you walk round, without trembling
+      while you stand still.
+- [ ] **Orbs on SteamVR.** They look round, face you, have no box or dark edge around them, and can be moved, chosen and
+      stopped as on Monado. The bubbles show beside the chosen one.
 - [ ] **Switch agents.** Settings, Agent card: pick another agent. The bubbles clear and the next request starts that
       program (`[agent] started ...`). The choice is still there after a restart. Ask each one to run a command: it must
       show Allow / Deny first.
