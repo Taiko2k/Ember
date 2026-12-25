@@ -15,7 +15,7 @@ pub const NODE_RADIUS_EM: f32 = 0.75;
 /// The nodes are this far left and right of the middle, em: copy, move.
 pub const NODE_SIDE_EM: f32 = 2.4;
 /// The node for what is in a folder: beyond the right edge, and below the upper one.
-pub const CONTENTS_EM: Vec2 = Vec2::new(1.9, 1.3);
+pub const CONTENTS_EM: Vec2 = Vec2::new(1.9, 2.8);
 
 /// The three-dot button on the right edge: its radius, and its centre above the lower edge, em.
 pub const DOTS_RADIUS_EM: f32 = 1.3;
