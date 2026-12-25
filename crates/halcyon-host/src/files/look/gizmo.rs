@@ -318,7 +318,10 @@ impl Look {
         let mut out = self.wrap_at(text, size, room, 0).0;
         if out.len() > lines {
             out.truncate(lines);
-            out.last_mut().unwrap().push('…');
+            // There may be room for none.
+            if let Some(last) = out.last_mut() {
+                last.push('…');
+            }
         }
         out
     }

@@ -1529,7 +1529,7 @@ impl Files {
         {
             return Some(Subject::Files(vec![e.path.clone()]));
         }
-        let o = self.objects.get(&held.or(self.over[hand])?)?;
+        let Some(o) = held.or(self.over[hand]).and_then(|id| self.objects.get(&id)) else { return self.on_shown_page(hand) };
         let name = o.given.clone().unwrap_or_else(|| o.about.name.clone());
         let written = |t: &TextBox| format!("{}{}", t.before, t.after);
         Some(match &o.stuff {
@@ -1636,7 +1636,7 @@ impl Files {
         if self.let_sent_go(hand) {
             return;
         }
-        if self.drop_on_page(hand) {
+        if self.drop_on_page(hand) || self.connect_aimed(hand) {
             return;
         }
         let mut let_go = Vec::new();

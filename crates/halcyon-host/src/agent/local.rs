@@ -32,7 +32,7 @@ const GROW: Duration = Duration::from_millis(150);
 
 const INSTRUCTIONS: &str = "You are the local agent of Halcyon, a VR dashboard for a Linux desktop. You run on the user's own computer, \
 without internet. The user wears the headset, points at things with a laser and talks to you; each message is a speech transcript, which can \
-contain recognition errors, and then what they pointed at when they began to speak: often a picture of a window or of a file. \
+contain recognition errors, and then what they pointed at when they began to speak: often a picture of a window or of a file, or the names in the folder that the file manager shows. \
 Answer the question about it. If no picture is attached, you did not see one: say so instead of guessing. \
 Your reply appears in a small speech bubble: answer in one to three short sentences, in the user's language, without markdown. \
 You can only look and answer for now. You can't open, change, move or download anything; say so if you are asked to. \
@@ -89,6 +89,67 @@ impl Rpc for Session {
 
 pub fn prepare_line() -> String {
     json!("prepare").to_string()
+}
+
+/// From now on this model answers.
+pub fn model_line(name: &str) -> String {
+    json!({ "model": name }).to_string()
+}
+
+/// A model that can be chosen.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct Model {
+    pub name: String,
+    /// It can look at pictures.
+    pub sees: bool,
+}
+
+/// What Ollama has on this computer, asked for on a thread now and then.
+pub struct Models {
+    address: String,
+    asked: Option<Instant>,
+    waits: bool,
+    news: (Sender<Vec<Model>>, Receiver<Vec<Model>>),
+}
+
+/// How often the list is asked for while it can be seen.
+const ASKS: Duration = Duration::from_secs(10);
+
+impl Default for Models {
+    fn default() -> Self {
+        Self { address: ADDRESS.into(), asked: None, waits: false, news: mpsc::channel() }
+    }
+}
+
+impl Models {
+    /// Once per frame, while the local agent is on and Halcyon is open. The list, when it has come:
+    /// empty if Ollama isn't running, too.
+    pub fn poll(&mut self) -> Option<Vec<Model>> {
+        if !self.waits && self.asked.is_none_or(|t| t.elapsed() > ASKS) {
+            (self.waits, self.asked) = (true, Some(Instant::now()));
+            let (ollama, to) = (Ollama::new(self.address.clone()), self.news.0.clone());
+            let ask = move || drop(to.send(ollama.tags().map(|t| models(&t)).unwrap_or_default()));
+            self.waits = std::thread::Builder::new().name("ollama-models".into()).spawn(ask).is_ok();
+        }
+        let list = self.news.1.try_recv().ok()?;
+        self.waits = false;
+        Some(list)
+    }
+}
+
+/// Those that can talk, the ones that see first.
+fn models(tags: &Value) -> Vec<Model> {
+    let can = |m: &Value, what: &str| m["capabilities"].as_array().is_some_and(|c| c.iter().any(|c| c == what));
+    let here = tags["models"].as_array().into_iter().flatten().filter(|m| on_this_computer(m) && (can(m, "completion") || can(m, "vision")));
+    let mut all: Vec<Model> = here.map(|m| Model { name: m["name"].as_str().unwrap_or_default().into(), sees: can(m, "vision") }).collect();
+    all.sort_by_key(|m| !m.sees);
+    all
+}
+
+/// The one that is used when none is chosen.
+pub fn usual(all: &[Model]) -> Option<&Model> {
+    let sees = || all.iter().filter(|m| m.sees);
+    PREFERRED.iter().find_map(|p| sees().find(|m| m.name.to_lowercase().contains(p))).or(sees().next())
 }
 
 pub fn forget_line() -> String {
@@ -154,10 +215,13 @@ impl Ollama {
     }
 
     /// The model to use: `wanted`, or the best one that can see.
-    fn model(&self, wanted: Option<&str>) -> Result<String, String> {
+    fn model(&self, wanted: Option<&str>) -> Result<Model, String> {
+        pick(&self.tags()?, wanted)
+    }
+
+    fn tags(&self) -> Result<Value, String> {
         let text = self.agent.get(format!("{}/api/tags", self.address)).call().map_err(|_| NOT_RUNNING.to_string())?.body_mut().read_to_string().map_err(|_| NOT_RUNNING.to_string())?;
-        let tags: Value = serde_json::from_str(&text).unwrap_or_default();
-        pick(&tags, wanted)
+        Ok(serde_json::from_str(&text).unwrap_or_default())
     }
 
     /// Takes the model, and with it what it still knows of the conversation, off the card.
@@ -174,16 +238,12 @@ fn on_this_computer(m: &Value) -> bool {
     m["remote_host"].as_str().is_none_or(str::is_empty) && m["remote_model"].as_str().is_none_or(str::is_empty) && !name.ends_with(":cloud") && !name.ends_with("-cloud")
 }
 
-fn pick(tags: &Value, wanted: Option<&str>) -> Result<String, String> {
-    let all: Vec<&Value> = tags["models"].as_array().into_iter().flatten().filter(|m| on_this_computer(m)).collect();
-    let name = |m: &Value| m["name"].as_str().unwrap_or_default().to_string();
+fn pick(tags: &Value, wanted: Option<&str>) -> Result<Model, String> {
+    let all = models(tags);
     if let Some(w) = wanted {
-        let full = |n: &str| n == w || n == format!("{w}:latest");
-        return all.iter().map(|m| name(m)).find(|n| full(n)).ok_or_else(|| format!("Ollama has no model {w} on this computer."));
+        return all.into_iter().find(|m| m.name == w || m.name == format!("{w}:latest")).ok_or_else(|| format!("Ollama has no model {w} on this computer. Choose another one in the settings."));
     }
-    let sees: Vec<String> = all.iter().filter(|m| m["capabilities"].as_array().is_some_and(|c| c.iter().any(|c| c == "vision"))).map(|m| name(m)).collect();
-    let best = PREFERRED.iter().find_map(|p| sees.iter().find(|n| n.to_lowercase().contains(p)));
-    best.or(sees.first()).cloned().ok_or_else(|| "Ollama has no model that can look at pictures. Install one, such as qwen3.8, then ask again.".into())
+    usual(&all).cloned().ok_or_else(|| "Ollama has no model that can look at pictures. Install one, such as qwen3.8, then ask again.".into())
 }
 
 // ---------------------------------------------------------------- the worker
@@ -224,6 +284,9 @@ impl Worker {
                 Some("forget") => self.forget(),
                 _ => {}
             }
+            if let Some(m) = v["model"].as_str() {
+                self.choose(m);
+            }
             let Some(text) = v["ask"].as_str() else { continue };
             let sight = self.sights.lock().ok().and_then(|mut s| s.pop_front()).flatten();
             match self.ask(text, sight.as_deref(), lines) {
@@ -244,10 +307,25 @@ impl Worker {
         }
     }
 
+    /// The conversation goes on with another model.
+    fn choose(&mut self, name: &str) {
+        self.wanted = Some(name.into());
+        self.turn_to(None);
+    }
+
+    /// There is no room on the card for two.
+    fn turn_to(&mut self, model: Option<String>) {
+        if self.used != model
+            && let Some(old) = std::mem::replace(&mut self.used, model)
+        {
+            self.ollama.unload(&old);
+        }
+    }
+
     /// Loads the model while the user still speaks.
     fn prepare(&mut self) {
-        let Ok(model) = self.ollama.model(self.wanted.as_deref()) else { return };
-        self.used = Some(model.clone());
+        let Ok(Model { name: model, .. }) = self.ollama.model(self.wanted.as_deref()) else { return };
+        self.turn_to(Some(model.clone()));
         let ollama = self.ollama.clone();
         std::thread::spawn(move || {
             let _ = ollama.post("/api/chat", &json!({ "model": model, "messages": [], "stream": false, "keep_alive": KEEP, "options": { "num_ctx": CONTEXT } }));
@@ -256,9 +334,15 @@ impl Worker {
 
     fn ask(&mut self, text: &str, sight: Option<&Sight>, lines: &Receiver<String>) -> Result<End, String> {
         let began = Instant::now();
-        let model = self.ollama.model(self.wanted.as_deref())?;
-        self.used = Some(model.clone());
-        let seen = sight.map_or_else(Seen::nothing, |s| s.wait(Duration::from_secs(5)));
+        let Model { name: model, sees } = self.ollama.model(self.wanted.as_deref())?;
+        self.turn_to(Some(model.clone()));
+        let mut seen = sight.map_or_else(Seen::nothing, |s| s.wait(Duration::from_secs(5)));
+        if !sees {
+            if seen.picture.take().is_some() {
+                seen.text.push_str("\nBut you are a model that can't look at pictures, so you did not get it.");
+            }
+            self.past.iter_mut().filter_map(Value::as_object_mut).for_each(|m| drop(m.remove("images")));
+        }
         let mut question = json!({ "role": "user", "content": format!("{text}\n\n[What the user points at]\n{}", seen.text) });
         if let Some(p) = &seen.picture {
             // Only the newest picture is kept: each takes as much room as a page of text.
@@ -289,10 +373,13 @@ impl Worker {
             Err(e) => drop(tx.send(Err(e))),
         });
         let (mut reply, mut grown) = (String::new(), Instant::now());
+        let mut chosen = None;
         let end = loop {
             match lines.try_recv() {
                 Ok(l) if l == json!("stop").to_string() => break End::Stopped,
                 Ok(l) if l == prepare_line() => {}
+                // From the next question on.
+                Ok(l) if l.starts_with("{\"model\"") => chosen = serde_json::from_str::<Value>(&l).ok().and_then(|v| Some(v["model"].as_str()?.to_string())),
                 Ok(l) => break End::Next(l),
                 Err(TryRecvError::Disconnected) => break End::Gone,
                 Err(TryRecvError::Empty) => {}
@@ -338,6 +425,9 @@ impl Worker {
                 break End::Done;
             }
         };
+        if let Some(m) = chosen {
+            self.wanted = Some(m);
+        }
         if reply.trim().is_empty() {
             self.past.pop();
             if matches!(end, End::Done) {

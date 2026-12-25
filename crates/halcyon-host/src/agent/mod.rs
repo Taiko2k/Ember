@@ -189,6 +189,17 @@ impl Agent {
         }
     }
 
+    /// Another model answers from now on (the local agent).
+    pub fn use_model(&mut self, model: &str) {
+        if self.is_local() && self.cfg.model.as_deref() != Some(model) {
+            self.cfg.model = Some(model.into());
+            if let Some(p) = &self.proc {
+                let _ = p.tx.send(local::model_line(model));
+            }
+            log::info!("[agent] local: {model} chosen");
+        }
+    }
+
     /// What the next request points at. Only the local agent is shown anything.
     pub fn show(&mut self, sight: Option<std::sync::Arc<sight::Sight>>) {
         self.sight = sight.filter(|_| self.is_local());

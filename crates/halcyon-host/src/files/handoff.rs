@@ -60,6 +60,8 @@ pub(super) struct Given {
 pub(super) struct Aim {
     /// It takes what is held; and where the laser meets it.
     pub takes: Option<(Surface, Vec3)>,
+    /// The input of a gizmo that it is connected to if the hand lets go now.
+    pub input: Option<(u32, usize)>,
     /// The first surface or folder on the laser, whether that takes it or not, m.
     pub stop: Option<f32>,
 }
@@ -124,24 +126,64 @@ impl Files {
     /// far away, and what of a surface that is. Returns where the laser that shows the aim ends;
     /// there is none if nothing there takes what is held.
     pub fn aim_held(&mut self, hand: usize, at: Pose, front: Option<(f32, Option<Surface>)>) -> Option<f32> {
-        self.handoff.aims[hand] = Aim::default();
+        let was = std::mem::take(&mut self.handoff.aims[hand]).input;
         let item = self.held_by(hand)?;
         let others = Self::bodies(&self.objects).filter(|b| b.1.holder() != Some(hand));
-        let met = object::laser_target(others, at, front.map_or(f32::INFINITY, |f| f.0));
+        let limit = front.map_or(f32::INFINITY, |f| f.0);
+        // A node may stand out from its object.
+        let node = object::node_on_laser(others.clone(), at, limit, self.eye);
+        let met = object::laser_target(others, at, limit);
+        let node = node.filter(|((id, _), d)| met.is_none_or(|m| m.0 == *id || *d < m.1));
+        let met = node.map(|((id, _), d)| (id, d)).or(met);
+        let input = met.filter(|_| self.connects(item)).and_then(|m| Some((m.0, self.input_taking(item, m.0, node.map(|n| n.0.1))?)));
         let folder = met.filter(|m| self.objects[&m.0].holds_files());
         let stop = folder.map(|m| m.1).or(front.map(|f| f.0));
         let takes = match met {
-            Some((id, d)) => self.object_takes(item, id).then_some((Surface::Object(id), d)),
+            // Not on the wrong input.
+            Some((id, d)) => (self.object_takes(item, id) && (input.is_some() || !matches!(node, Some(((_, Node::Input(_)), _))))).then_some((Surface::Object(id), d)),
             None => front.and_then(|(d, on)| Some((on?, d))),
         };
         let takes = takes.filter(|(to, _)| self.can_go(item) && (*to != Surface::Window || self.enabled()));
-        self.handoff.aims[hand] = Aim { takes: takes.map(|(to, d)| (to, at.0 + at.1 * Vec3::NEG_Z * d)), stop };
-        takes.map(|t| t.1)
+        if input.is_some() && input != was {
+            self.feel.push(Feel::Hover(hand));
+        }
+        self.handoff.aims[hand] = Aim { takes: takes.map(|(to, d)| (to, at.0 + at.1 * Vec3::NEG_Z * d)), input, stop };
+        takes.or(met.filter(|_| input.is_some()).map(|m| (Surface::Object(m.0), m.1))).map(|t| t.1)
     }
 
     /// A held file is aimed at the object of a folder or at a gizmo, in front of everything else.
     pub fn aims_at_object(&self, hand: usize) -> bool {
-        matches!(self.handoff.aims[hand].takes, Some((Surface::Object(_), _)))
+        let aim = &self.handoff.aims[hand];
+        aim.input.is_some() || matches!(aim.takes, Some((Surface::Object(_), _)))
+    }
+
+    /// A file or a text, which a gizmo can be given from afar.
+    fn connects(&self, id: u32) -> bool {
+        self.objects.get(&id).is_some_and(|o| matches!(o.stuff, Stuff::Files | Stuff::Text(_)) && !o.busy && !o.saving_text && o.moving.is_none())
+    }
+
+    /// What the hand would connect if it let go now: a gizmo close to what it holds comes first.
+    pub(super) fn aimed_input(&self, hand: usize) -> Option<(u32, usize)> {
+        self.handoff.aims[hand].input.filter(|_| self.meets[hand].as_ref().is_none_or(|m| !m.joins()))
+    }
+
+    /// The hand lets go of an object while its laser is on an input that takes it: that gets it, and
+    /// the object stays where it is.
+    pub(super) fn connect_aimed(&mut self, hand: usize) -> bool {
+        let (Some((gizmo, i)), Some(id)) = (self.aimed_input(hand), self.held_by(hand)) else { return false };
+        // It may have been taken away meanwhile.
+        if self.input_taking(id, gizmo, Some(Node::Input(i))).is_none() {
+            return false;
+        }
+        let eye = self.eye;
+        let o = self.objects.get_mut(&id).unwrap();
+        o.body.release(Some(eye));
+        o.body.stay();
+        o.sent_by = Some(hand);
+        self.handoff.aims[hand] = Aim::default();
+        self.give(id, gizmo, i, false, false);
+        self.feel.push(Feel::Click(hand));
+        true
     }
 
     /// For a hand that has sent a file: it follows the laser, which goes `len` far and is `on` this.
