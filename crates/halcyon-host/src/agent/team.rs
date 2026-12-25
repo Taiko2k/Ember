@@ -141,12 +141,12 @@ impl Team {
 
     /// Another agent that is at work. They all edit the same repository, so only one may.
     pub fn at_work_besides(&self, b: Backend) -> Option<Backend> {
-        self.members.iter().find(|m| m.backend != b && m.agent.busy).map(|m| m.backend)
+        self.members.iter().find(|m| m.backend != b && m.agent.busy && m.backend.works_on_repository() && b.works_on_repository()).map(|m| m.backend)
     }
 
     /// A request for `b`. While another agent is at work it waits, and that one is returned.
     pub fn ask(&mut self, b: Backend, transcript: &str, context: &str) -> Result<(), Option<Backend>> {
-        let other = self.at_work_besides(b).or_else(|| self.waiting.iter().map(|w| w.0).find(|w| *w != b));
+        let other = self.at_work_besides(b).or_else(|| self.waiting.iter().map(|w| w.0).find(|w| *w != b && b.works_on_repository()));
         let a = self.get_mut(b).ok_or(None)?;
         a.acknowledge_error();
         let Some(other) = other else {
@@ -212,6 +212,8 @@ impl Team {
                 v["slot"] = json!(Backend::ALL.iter().position(|b| *b == m.backend));
                 v["waiting"] = json!(self.waiting.iter().any(|w| w.0 == m.backend));
                 v["name"] = json!(m.backend.label());
+                // It can be told to forget the conversation.
+                v["forgets"] = json!(m.backend == Backend::Local && !m.agent.bubbles.is_empty());
                 v["selected"] = json!(self.selected == Some(m.backend));
                 v
             })
@@ -307,5 +309,19 @@ mod tests {
         assert_eq!((j["agents"][0]["id"].as_str(), j["agents"][0]["pending_approval"].as_bool()), (Some("codex"), Some(false)));
         assert_eq!((j["agents"][1]["selected"].as_bool(), j["agents"][1]["pending_approval"].as_bool()), (Some(true), Some(true)));
         assert!(t.take_pulses(Backend::Claude) > 0 && t.take_pulses(Backend::Codex) == 0);
+    }
+
+    #[test]
+    fn the_local_agent_waits_for_nobody_and_nobody_for_it() {
+        let mut t = Team::default();
+        t.sync(set(&[Backend::Codex, Backend::Claude, Backend::Local]), Backend::Codex, fake);
+        assert!(t.ask(Backend::Codex, "a", "{}").is_ok());
+        assert!(t.ask(Backend::Local, "b", "{}").is_ok());
+        assert_eq!(t.ask(Backend::Claude, "c", "{}"), Err(Some(Backend::Codex)));
+        let v = t.to_json();
+        assert_eq!((v["agents"][0]["forgets"].as_bool(), v["agents"][2]["forgets"].as_bool()), (Some(false), Some(true)));
+        t.get_mut(Backend::Local).unwrap().forget();
+        t.get_mut(Backend::Codex).unwrap().forget();
+        assert!(t.get(Backend::Local).unwrap().bubbles.is_empty() && !t.get(Backend::Codex).unwrap().bubbles.is_empty());
     }
 }

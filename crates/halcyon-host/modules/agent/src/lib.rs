@@ -71,6 +71,9 @@ struct AgentView {
     /// A request waits until another agent is done.
     #[serde(default)]
     waiting: bool,
+    /// The conversation is only here, and can be forgotten.
+    #[serde(default)]
+    forgets: bool,
     state: String,
     busy: bool,
     pending_approval: bool,
@@ -132,6 +135,7 @@ enum Btn {
     Allow(String),
     Deny(String),
     Stop,
+    Forget,
 }
 
 struct Panel {
@@ -447,6 +451,16 @@ impl AgentModule {
         ui.clear();
         self.stop.buttons.clear();
         let root = ui.root();
+        if !self.st.agent().is_some_and(|a| a.busy || a.waiting) {
+            // Nothing to stop: here the local agent's conversation is ended.
+            let hover = ui.fill("press_fill");
+            let size = ui.dim("agent_stop.size");
+            let bt = ui.button(root, Div::new().row().items(Align::CENTER).h(size * 0.75).pad_xy(18.0, 0.0).card(ui.theme(), 1.0).radius(size * 0.375).hover(hover));
+            let st = style(ui, "body", 20.0);
+            ui.label_styled(bt, "Forget", st, 0.0, false);
+            self.stop.buttons.push((bt, Btn::Forget));
+            return;
+        }
         let hf = Fill::Solid(ui.color("danger").with_alpha(0.55));
         let size = ui.dim("agent_stop.size");
         let disc = Div::new().size(size, size).center().card(ui.theme(), 1.0).radius(size * 0.5).hover(hf);
@@ -556,6 +570,7 @@ impl AgentModule {
         for b in clicks {
             self.haptic(hand, 0.3, 25, out);
             let (name, args) = match b {
+                Btn::Forget => ("agent.forget", serde_json::json!({ "agent": whose }).to_string()),
                 Btn::Stop => ("agent.stop", serde_json::json!({ "agent": whose }).to_string()),
                 Btn::Allow(id) => ("agent.approve", serde_json::json!({ "agent": whose, "id": id, "allow": true }).to_string()),
                 Btn::Deny(id) => ("agent.approve", serde_json::json!({ "agent": whose, "id": id, "allow": false }).to_string()),
@@ -569,7 +584,7 @@ impl AgentModule {
 
     fn flush(&mut self, out: &mut Output) {
         let orb = self.st.orb();
-        let (talked, busy) = self.st.agent().map_or((false, false), |a| (!a.bubbles.is_empty(), a.busy || a.waiting));
+        let (talked, busy) = self.st.agent().map_or((false, false), |a| (!a.bubbles.is_empty(), a.busy || a.waiting || a.forgets));
         let bubbles_wanted = self.st.visible && orb.is_some() && talked;
         let stop_wanted = self.st.visible && orb.is_some() && busy;
         let transcript_wanted = self.transcript_wanted();

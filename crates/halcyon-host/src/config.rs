@@ -44,13 +44,13 @@ halcyon-host [options]
   --no-agent             no in-VR agent this session (voice dictation only); else settings.toml decides
   --fake-agent           replay testdata/fake-agent.jsonl instead of running an agent (no usage)
   --agent-script FILE    with --fake-agent: another recorded stream
-  --agent NAME           codex (ChatGPT login), claude, gemini or qwen, the one to talk to in this session (default: settings.toml, else codex)
+  --agent NAME           codex (ChatGPT login), claude, gemini, qwen or local (a model of Ollama on this computer), the one to talk to in this session (default: settings.toml, else codex)
   --codex PATH           the `codex` binary (default: PATH)
   --agents LIST          which agents are on for this session, such as codex,claude (default: settings.toml)
   --agent-effort E       Codex reasoning effort (default medium)
   --claude PATH          the `claude` binary (default: PATH, else the newest ~/.config/Claude/claude-code/*/*/claude)
   --agent-allow LIST     claude only: tools allowed without asking (default: read/search, cargo, read-only git, halcyonctl)
-  --agent-model M        for the agent selected at start (codex default gpt-6.2-sol)
+  --agent-model M        for the agent selected at start (codex default gpt-6.2-sol; local: a name from `ollama list`)
   --agent-cwd DIR        (default cwd: the Halcyon repo)
   --no-orb  --orb-dir DIR   the orb (default: crates/halcyon-orb, whose theme and shaders are watched)
   --no-haptics  --no-hover-haptics  --haptic-hover S,MS  --haptic-click S,MS  --haptic-scale X
@@ -291,7 +291,7 @@ pub fn parse() -> Result<Args> {
             }
             "--fake-agent" => a.fake_agent = true,
             "--agent-script" => a.agent_script = val("FILE")?.into(),
-            "--agent" => a.overrides.agent_backend = Some(val("codex|claude|gemini|qwen")?.parse().map_err(anyhow::Error::msg)?),
+            "--agent" => a.overrides.agent_backend = Some(val("codex|claude|gemini|qwen|local")?.parse().map_err(anyhow::Error::msg)?),
             "--codex" => a.codex = Some(val("PATH")?.into()),
             "--agents" => a.overrides.agents_on = Some(val("LIST")?.split(',').map(str::parse).collect::<Result<_, String>>().map_err(anyhow::Error::msg)?),
             "--agent-effort" => a.agent_effort = Some(val("E")?),
