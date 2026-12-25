@@ -186,7 +186,9 @@ fn another_model_goes_on_with_the_conversation_and_one_that_is_blind_gets_no_pic
         assert!(matches!(turn(&rx).last(), Some(Ev::Result { ok: true, .. })));
     };
     ask("what is this");
-    assert_eq!(chat(&asked)["model"], "qwen3.8:27b");
+    let v = chat(&asked);
+    assert_eq!(v["model"], "qwen3.8:27b");
+    assert!(v["messages"][0]["content"].as_str().unwrap().starts_with("Your name is qwen3.8:"));
     tx.send(model_line("talks:7b")).unwrap();
     ask("and now");
     // The first one leaves the card before the other one is asked.
@@ -194,6 +196,8 @@ fn another_model_goes_on_with_the_conversation_and_one_that_is_blind_gets_no_pic
     assert_eq!((next[0].0.as_str(), &next[0].1["model"]), ("/api/generate", &json!("qwen3.8:27b")));
     let v = &next.iter().find(|n| n.0 == "/api/chat").unwrap().1;
     assert_eq!((v["model"].as_str(), v["messages"].as_array().unwrap().len()), (Some("talks:7b"), 4));
+    assert!(v["messages"][0]["content"].as_str().unwrap().starts_with("Your name is talks:"));
+    assert!(instructions("hf.co/someone/Big-Model-GGUF:Q4_K_M").starts_with("Your name is Big-Model-GGUF:"));
     assert!(!v.to_string().contains("AAAA") && v.to_string().contains("can't look at pictures"));
 }
 
