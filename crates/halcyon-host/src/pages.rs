@@ -4,6 +4,7 @@
 //! - `audio.graph`, `audio.connect {out, in}`, `audio.disconnect {out, in}`: the PipeWire
 //!   graph at node level (`pw-dump`) and linking two nodes port by port by channel (`pw-link`)
 //!   for the patch bay. External commands run on threads; calls return the last result at once.
+//! - `system.gpu`: only the graphics card's part of that, for the status row's memory bar.
 //! - `system.stats`: CPU and memory (`/proc`), GPU load and VRAM (amdgpu sysfs) and
 //!   temperatures (hwmon) for the system monitor.
 //!
@@ -100,6 +101,22 @@ fn read(p: &Path) -> Option<String> {
     std::fs::read_to_string(p).ok().map(|s| s.trim().to_string())
 }
 
+/// Load and graphics memory of the first amdgpu card with load figures; null without one.
+fn gpu() -> Value {
+    if let Ok(rd) = std::fs::read_dir("/sys/class/drm") {
+        let mut cards: Vec<_> = rd.flatten().map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("card") && !n.to_string_lossy().contains('-'))).collect();
+        cards.sort();
+        for c in cards {
+            let d = c.join("device");
+            if let Some(busy) = read(&d.join("gpu_busy_percent")).and_then(|v| v.parse::<f64>().ok()) {
+                let n = |f: &str| read(&d.join(f)).and_then(|v| v.parse::<u64>().ok());
+                return json!({"busy": busy, "vram_used": n("mem_info_vram_used"), "vram_total": n("mem_info_vram_total")});
+            }
+        }
+    }
+    Value::Null
+}
+
 #[derive(Default)]
 pub struct Stats {
     last_cpu: Option<(u64, u64)>,
@@ -114,20 +131,7 @@ impl Stats {
         };
         self.last_cpu = cpu;
         let mem = read(Path::new("/proc/meminfo")).and_then(|s| memory(&s));
-        // The first amdgpu card with load figures.
-        let mut gpu = Value::Null;
-        if let Ok(rd) = std::fs::read_dir("/sys/class/drm") {
-            let mut cards: Vec<_> = rd.flatten().map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("card") && !n.to_string_lossy().contains('-'))).collect();
-            cards.sort();
-            for c in cards {
-                let d = c.join("device");
-                if let Some(busy) = read(&d.join("gpu_busy_percent")).and_then(|v| v.parse::<f64>().ok()) {
-                    let n = |f: &str| read(&d.join(f)).and_then(|v| v.parse::<u64>().ok());
-                    gpu = json!({"busy": busy, "vram_used": n("mem_info_vram_used"), "vram_total": n("mem_info_vram_total")});
-                    break;
-                }
-            }
-        }
+        let gpu = gpu();
         let mut temps = Vec::new();
         if let Ok(rd) = std::fs::read_dir("/sys/class/hwmon") {
             let mut hw: Vec<_> = rd.flatten().map(|e| e.path()).collect();
@@ -179,7 +183,7 @@ impl Pages {
     }
 
     pub fn handles(name: &str) -> bool {
-        crate::patchbay::Audio::handles(name) || matches!(name, "apps.list" | "system.stats")
+        crate::patchbay::Audio::handles(name) || matches!(name, "apps.list" | "system.stats" | "system.gpu")
     }
 
     pub fn call(&mut self, name: &str, args: &str) -> Result<String, String> {
@@ -204,6 +208,8 @@ impl Pages {
             }
             name if crate::patchbay::Audio::handles(name) => self.audio.call(name, args),
             "system.stats" => Ok(self.stats.sample()),
+            // Apart from the stats, whose CPU load is measured since the last call.
+            "system.gpu" => Ok(gpu().to_string()),
             _ => Err(format!("unknown page call {name}")),
         }
     }

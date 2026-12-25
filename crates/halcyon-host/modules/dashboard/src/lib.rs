@@ -1161,8 +1161,7 @@ impl Module for Dashboard {
         if self.current_rail_state() != self.rail_state {
             self.rebuild = true;
         }
-        let poll_id = CommandId(self.next_cmd);
-        if self.status.poll(self.now_ns, poll_id, &mut out) {
+        while self.status.poll(self.now_ns, CommandId(self.next_cmd), &mut out) {
             self.next_cmd += 1;
         }
         let mut next = self.next_cmd;
