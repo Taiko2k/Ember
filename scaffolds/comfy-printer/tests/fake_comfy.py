@@ -42,7 +42,9 @@ class FakeComfy:
         self.metadata = {}
         self.types = {}              # further node types
         self.lacks = set()
+        self.argv = []
         self.step, self.steps = step, steps
+        self.previews, self.asked_for = False, {}
         self.ws_works = True
         self.own_ids = False         # like servers that choose the prompt id
         self.old_combo = True
@@ -135,7 +137,7 @@ class FakeComfy:
         if parts[0] == "ws":
             self.socket(request, query["clientId"])
         elif parts[0] == "system_stats":
-            self.reply(request, {"system": {"os": "posix"}, "devices": []})
+            self.reply(request, {"system": {"os": "posix", "argv": self.argv}, "devices": []})
         elif parts[0] == "object_info":
             found = self.node(parts[1])
             self.reply(request, {parts[1]: found} if found else {})
@@ -166,6 +168,7 @@ class FakeComfy:
                                                "message": "Prompt outputs failed validation"},
                                      "node_errors": errors}, 400)
                 return
+            self.asked_for = body.get("extra_data", {})
             given = str(uuid.uuid4()) if self.own_ids else body.get("prompt_id") or str(uuid.uuid4())
             self.reply(request, {"prompt_id": given, "number": self.add(
                 body["prompt"], body.get("client_id"), given), "node_errors": {}})
@@ -225,7 +228,11 @@ class FakeComfy:
         sock = self.sockets.get(client)
         if sock:
             try:
-                self.frame(sock, 2, b"\0\0\0\1" + b"x" * 70000)   # a preview
+                self.frame(sock, 2, b"\0\0\0\1" + b"x" * 70000)   # no preview that is known
+                if kind == "progress" and self.previews:
+                    self.frame(sock, 2, b"\0\0\0\1\0\0", final=False)
+                    self.frame(sock, 0, b"\0\1\xff\xd8\xff" + b"y" * 70000)
+                    self.frame(sock, 2, b"\0\0\0\1\0\0\0\1\xff\xd8\xff" + b"z" * 1100000)   # too large
                 text = json.dumps({"type": kind, "data": data}).encode()
                 self.frame(sock, 1, text[:9], final=False)
                 self.frame(sock, 9, b"ping")

@@ -1,4 +1,4 @@
-//! Draws the Sort Gun to a PNG file, with exactly the shading that the crate's docs describe:
+//! Draws the Sort Gun and the photo printer to PNG files, with exactly the shading that the crate's docs describe:
 //! `cargo run -p halcyon-models --example preview -- <folder>`
 
 use ab_glyph::{Font, FontRef, ScaleFont};
@@ -413,4 +413,71 @@ fn main() {
         }
     }
     sheet.save(&folder.join("final.png"));
+    printer(&font, &folder);
+}
+
+/// A model moved and stretched, for this picture only.
+fn moved(m: &Model, at: V3, size: V3) -> Vec<Point> {
+    let put = |p: V3| std::array::from_fn(|k| p[k] * size[k] + at[k]);
+    m.vertices.iter().map(|v| Point { pos: put(v.pos), normal: unit(std::array::from_fn(|k| v.normal[k] / size[k])), color: v.color, glow: v.emissive }).collect()
+}
+
+/// The printer put together as the host does it, but without what is written on it.
+fn printer(font: &FontRef, folder: &std::path::Path) {
+    use halcyon_models::photo_printer::*;
+    const W: usize = 900;
+    const H: usize = 900;
+    let p = photo_printer([0.089, 0.761, 1.0, 1.0]);
+    let count = |m: &Model| m.indices.len() / 3;
+    println!("printer: body {}, all parts {} triangles", count(&p.body), p.parts().iter().map(|m| count(m)).sum::<usize>());
+    let mut sheet = Sheet::new(W * 3, H);
+    let views = [("idle", [0.0, 0.10, 0.75]), ("printing", [0.42, 0.26, 0.55]), ("not set up", [-0.40, 0.18, 0.55])];
+    for (k, (name, eye)) in views.into_iter().enumerate() {
+        let cam = Camera::new(eye, [0.0, 0.01, 0.0], 0.30);
+        let mut canvas = Canvas::new(W, H);
+        let (off, done) = (k == 2, [0.0, 0.6, 0.0][k]);
+        let one = [1.0; 3];
+        let [by, bz] = BOLT.1;
+        let mut parts: Vec<(&Model, V3, V3, bool)> = vec![(if off { &p.dark } else { &p.body }, [0.0; 3], one, k == 1), (&p.bolt, [BOLT.0[0], by, bz], one, k == 1)];
+        if done > 0.0 {
+            parts.push((&p.light, TUBE.0, [done, 1.0, 1.0], false));
+        }
+        for i in 0..4 {
+            let up = if k == 1 && i == 0 { LIFT } else { 0.0 };
+            let at = [BAYS[0] + BAYS[1] * i as f32, BAYS[2] + up, 0.0];
+            let full = !off && i != 2;
+            parts.push((match (full, off && i == 3) { (true, _) if up > 0.0 => &p.raised, (true, _) => &p.full, (_, true) => &p.wanted, _ => &p.empty }, at, one, false));
+            let n = if full { NECK } else { PLATE_NECK };
+            let at = add(at, [n[0], n[1], 0.0]);
+            parts.push((if off { &p.ring_dim } else { &p.ring }, at, one, false));
+            if full {
+                parts.push((&p.filled, at, one, false));
+            }
+        }
+        parts.push((if off { &p.ring_dim } else { &p.ring }, OUTPUT, one, false));
+        let parts: Vec<_> = parts.into_iter().map(|(m, at, size, loaded)| (m, moved(m, at, size), loaded)).collect();
+        let of = |v: &[Point], t: &[u32]| [0, 1, 2].map(|k| v[t[k] as usize]);
+        for (m, v, loaded) in &parts {
+            for t in m.indices[..m.solid_indices].chunks(3).filter(|t| *loaded || !m.loaded.contains(&(t[0] as usize))) {
+                canvas.triangle(&cam, of(v, t), Cull::Back, true, &|p, f| shade(p, f, cam.eye, true));
+            }
+        }
+        if k == 1 {
+            let s = Screen { center: WINDOW.0, right: [1.0, 0.0, 0.0], up: [0.0, 1.0, 0.0], half: WINDOW.1 };
+            draw_screen(&mut canvas, &cam, &s, &|u, v, r| {
+                let c = cat(u, v, r);
+                [c[0], c[1], c[2], 1.0]
+            });
+        }
+        for (m, v, _) in &parts {
+            for cull in [Cull::Front, Cull::Back] {
+                for t in m.indices[m.solid_indices..].chunks(3) {
+                    canvas.triangle(&cam, of(v, t), cull, false, &|p, f| shade(p, f, cam.eye, false));
+                }
+            }
+        }
+        canvas.copy_to(&mut sheet, [W * k, 0]);
+        sheet.write(font, name, 24.0, [W * k + 30, H - 42], [0.26, 0.29, 0.34]);
+    }
+    sheet.save(&folder.join("printer.png"));
 }

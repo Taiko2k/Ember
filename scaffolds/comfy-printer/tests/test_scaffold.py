@@ -22,6 +22,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 FOLDER = os.path.dirname(HERE)
 sys.path[:0] = [HERE, FOLDER]
 
+import install
 import models
 import workflow
 from fake_comfy import FakeComfy, png
@@ -159,7 +160,7 @@ class Printing(Case):
         app = self.halcyon(fake)
         app.take()
         options = app.wait("options", object="p1")["options"]
-        self.assertEqual([o["id"] for o in options], ["model"])
+        self.assertEqual([o["id"] for o in options], ["model", "shape"])
         self.assertEqual(options[0]["chosen"], "checkpoints/sd_xl_base_1.0.safetensors")
         self.assertEqual(options[0]["choices"][1]["label"], "v1-5-pruned-emaonly")
         app.send("spoken", job="j1", object="p1", text="a red fox/../in the snow")
@@ -167,6 +168,9 @@ class Printing(Case):
         result = app.wait("result", job="j1", object="p1")
         path, = result["files"]
         self.assertEqual(path, os.path.join(app.temp, "A red fox in the snow.png"))
+        self.assertEqual(result["caption"], "a red fox/../in the snow")
+        self.assertEqual({m["label"] for m in app.all if m["type"] == "progress" and m["job"] == "j1"},
+                         {"a red fox/../in the snow"})
         with open(path, "rb") as file:
             self.assertEqual(file.read(), next(iter(fake.files.values())))
         sampler = self.inputs(fake, "KSampler")
@@ -182,6 +186,21 @@ class Printing(Case):
         self.assertFalse([m for m in app.all if m["type"] in ("error", "question") or m.get("input") == "environment"])
         app.stop()
         self.assertEqual(app.process.returncode, 0)
+
+    def test_the_picture_is_seen_while_it_develops(self):
+        fake = self.comfy()
+        fake.previews = True
+        app = self.halcyon(fake)
+        app.take()
+        app.wait("options", object="p1")
+        app.send("spoken", job="j1", object="p1", text="a fox")
+        app.wait("result", job="j1", object="p1")
+        self.assertEqual(fake.asked_for["preview_method"], "latent2rgb")
+        shown = [m for m in app.all if m["type"] == "progress" and "preview" in m]
+        self.assertGreater(len(shown), 5)
+        self.assertEqual(len({m["preview"] for m in shown}), 1)
+        self.assertTrue(all(m["fraction"] and m["preview"].startswith(app.temp + os.sep) for m in shown))
+        self.assertEqual(len(os.listdir(app.temp)), 1)
 
     def test_two_printers_and_the_order(self):
         fake = self.comfy()
@@ -335,7 +354,29 @@ class Models(Case):
         app.wait("result", job="a")
         self.assertEqual(self.inputs(fake, "EmptyLatentImage")["width"], 512)
         app.send("choose", object="p1", option="model", choice="checkpoints/known.safetensors")
-        self.assertEqual(len(app.wait("options")["options"]), 1)
+        self.assertEqual([o["id"] for o in app.wait("options")["options"]], ["model", "shape"])
+
+    def test_the_shape(self):
+        fake = self.comfy()
+        app = self.halcyon(fake)
+        app.take()
+        self.assertEqual(app.wait("options")["options"][1]["chosen"], "square")
+        app.send("choose", object="p1", option="shape", choice="round")
+        app.send("choose", object="p1", option="shape", choice="portrait")
+        app.wait("options", when=lambda m: m["options"][1]["chosen"] == "portrait")
+        app.send("spoken", job="a", object="p1", text="a tower")
+        app.send("choose", object="p1", option="shape", choice="landscape")   # not for the one before
+        app.send("spoken", job="b", object="p1", text="a valley")
+        app.wait("result", job="b")
+        sizes = [(i["width"], i["height"]) for i in (self.inputs(fake, "EmptyLatentImage", n) for n in (-2, -1))]
+        self.assertEqual(sizes, [(832, 1216), (1216, 832)])
+        app.take("p2")
+        self.assertEqual(app.wait("options", object="p2")["options"][1]["chosen"], "landscape")
+        for _, settings in models.FAMILIES.values():
+            for shape in ("square", "portrait", "landscape"):
+                width, height = models.sides(settings.size, shape)
+                self.assertFalse(width % 16 or height % 16)
+                self.assertLess(abs(width * height / settings.size ** 2 - 1), 0.51)
 
     def test_what_is_missing(self):
         fake = self.comfy()
@@ -476,7 +517,7 @@ class Installation(Case):
         app.take()
         needs = app.wait("needs", object="p1")
         self.assertEqual((needs["input"], needs["actions"]),
-                         ("environment", [{"id": "agent-setup", "label": "Agent setup"}]))
+                         ("environment", [{"id": "agent-setup", "label": "Ask the agent"}]))
         self.assertFalse([m for m in app.all if m["type"] in ("options", "question", "agent")])
         app.send("spoken", job="early", object="p1", text="x")
         self.assertEqual(app.wait("error", job="early")["inputs"], ["environment"])
@@ -591,9 +632,9 @@ class Installation(Case):
         task = app.wait("agent", object="p1")["task"]
         place = os.path.join(self.folder, "share/halcyon/comfyui")
         note = os.path.join(app.data, "environment.json")
-        for part in (place, note, "licence", "yes", ".venv", "https://github.com/Comfy-Org/ComfyUI"):
+        for part in (place, note, "point the printer at an installation", "Wait for my answer", "licence", "yes", ".venv", "https://github.com/Comfy-Org/ComfyUI"):
             self.assertIn(part, task)
-        app.wait("needs", when=lambda m: "agent is setting up" in m["text"] and not m["actions"])
+        app.wait("needs", when=lambda m: "agent is on it" in m["text"] and not m["actions"])
         app.send("action", object="p1", action="agent-setup")
         self.file("data/environment.json", json.dumps({"path": self.folder + "/nowhere"}))
         self.assertIn("can't be opened", app.wait("error", job=None)["text"])
@@ -632,6 +673,33 @@ class Installation(Case):
         self.open_folder(app, "theirs")
         self.assertEqual(app.wait("open", job="theirs")["folder"], other)
 
+    def test_open_models_and_outputs(self):
+        root = self.install()
+        app = self.halcyon()
+        app.take()
+        app.wait("needs")
+        self.connect(app, root)
+        app.wait("options")
+        app.send("menu", job="m", item="open-models", choice=None, object="p1")
+        self.assertEqual(app.wait("open", job="m")["folder"], os.path.join(root, "models"))
+        app.send("menu", job="none", item="open-outputs", choice=None, object="p1")
+        self.assertIn("no pictures yet", app.wait("error", job="none")["text"])
+        os.makedirs(os.path.join(root, "output"))
+        app.send("menu", job="o", item="open-outputs", choice=None, object="p1")
+        self.assertEqual(app.wait("open", job="o")["folder"], os.path.join(root, "output"))
+
+    def test_folders_that_were_moved(self):
+        for words, models_, outputs in (
+            ([], "/c/models", "/c/output"),
+            (["main.py", "--output-directory", "/pics"], "/c/models", "/pics"),
+            (["--output-directory=../pics"], "/c/models", "/pics"),
+            (["--base-directory", "/b"], "/b/models", "/b/output"),
+            (["--base-directory", "/b", "--output-directory", "/p"], "/b/models", "/p"),
+            (["--output-directory"], "/c/models", "/c/output"),
+        ):
+            self.assertEqual((install.part("/c", "models", words), install.part("/c", "outputs", words)),
+                             (models_, outputs), words)
+
     def test_open_folder_that_is_not_known(self):
         fake = self.comfy()         # runs inside the test, so not from a ComfyUI folder
         app = self.halcyon(fake, {"path": self.install()})
@@ -654,10 +722,10 @@ class Installation(Case):
 
         def button():
             return app.wait("needs", when=lambda m: m.get("actions"))["text"]
-        for state, said in (("declined", ""), ("failed", "couldn't"), ("done", "didn't say where")):
+        for state, said in (("declined", ""), ("failed", "couldn't"), ("done", "waiting for your answer")):
             app.send("action", object="p1", action="agent-setup")
             app.wait("agent")
-            app.wait("needs", when=lambda m: "agent is setting up" in m["text"])
+            app.wait("needs", when=lambda m: "agent is on it" in m["text"])
             app.send("agent", object="p1", state="started" if state != "declined" else state)
             app.send("agent", object="p1", state=state)
             self.assertIn(said, button())
@@ -939,6 +1007,72 @@ class Pictures(Case):
         app.send("choose", object="n", option="model", choice="checkpoints/sd_xl_base_1.0.safetensors")
         self.assertEqual(run("f")["steps"], 7)
 
+    def test_change_prompt(self):
+        fake = self.comfy()
+        app = self.halcyon(fake)
+        app.take()
+        path = self.picture()
+        app.send("applies", ask="a", item="change-prompt", files=[path])
+        answer = app.wait("applies", ask="a")
+        self.assertEqual((answer["yes"], answer["text"]), (True, "a cat"))
+        app.send("menu", job="j", item="change-prompt", choice=" a blue cat ", files=[path])
+        result = app.wait("result", job="j", object="p1")
+        self.assertEqual(result["caption"], "a blue cat")
+        self.assertTrue(result["files"][0].endswith("/A blue cat.png"))
+        self.assertEqual(self.inputs(fake, "CLIPTextEncode")["text"], "a blue cat")
+        self.assertEqual(self.inputs(fake, "KSampler")["steps"], 7)
+        for job, text, said in (("k", " ", "no prompt"), ("l", "x" * 70000, "too long")):
+            app.send("menu", job=job, item="change-prompt", choice=text, files=[path])
+            self.assertIn(said, app.wait("error", job=job)["text"])
+        unclear = self.picture("unclear.png", positive=["40", 0], more={
+            "40": {"class_type": "ConditioningCombine",
+                   "inputs": {"conditioning_1": ["4", 0], "conditioning_2": ["5", 0]}}})
+        app.send("applies", ask="b", item="change-prompt", files=[unclear])
+        self.assertFalse(app.wait("applies", ask="b")["yes"])
+
+    def test_picture_put_into_a_printer(self):
+        fake = self.comfy()
+        app = self.halcyon(fake)
+        app.take()
+        app.wait("options")
+
+        def connect(*files):
+            app.send("input", object="p1", input="picture", files=list(files))
+
+        def run(job):
+            app.send("run", job=job, object="p1")
+            app.wait("result", job=job)
+            return self.inputs(fake, "KSampler")
+        connect(self.picture())
+        self.assertEqual(app.wait("set", input="prompt")["text"], "a cat")
+        app.wait("options")
+        first, second = run("a"), run("b")
+        self.assertEqual((first["steps"], second["steps"]), (7, 7))
+        self.assertEqual(len({5, first["seed"], second["seed"]}), 3)
+        app.send("input", object="p1", input="prompt", text="a dog")
+        self.assertEqual(run("c")["steps"], 7)
+        self.assertEqual(self.inputs(fake, "CLIPTextEncode")["text"], "a dog")
+        connect()                                       # taken out: the printer's own settings again
+        self.assertEqual(run("d")["steps"], 25)
+        connect(self.file("plain.png", png({})))
+        app.wait("error", job=None, object="p1")
+        self.assertEqual(app.wait("set", input="picture")["files"], [])
+        self.assertEqual(run("e")["steps"], 25)
+
+    def test_picture_with_add_ons_still_asks(self):
+        fake = self.comfy()
+        fake.types["RunAnything"] = {"input": {"required": {}}, "python_module": "custom_nodes.any"}
+        app = self.halcyon(fake)
+        app.take()
+        app.wait("options")
+        app.send("input", object="p1", input="picture", files=[self.picture(latent_image=["31", 0], more={
+            "31": {"class_type": "RunAnything", "inputs": {}}})])
+        app.send("run", job="a", object="p1")
+        question = app.wait("question", object="p1")
+        self.assertFalse(fake.graphs)
+        app.send("answer", ask=question["ask"], values={"action": "run"})
+        app.wait("result", job="a")
+
     def test_create_printer_with_an_unclear_prompt(self):
         fake = self.comfy()
         app = self.halcyon(fake)
@@ -976,7 +1110,12 @@ class Manifest(unittest.TestCase):
         for item in MANIFEST["menu"] + MANIFEST["gizmo"] + MANIFEST["gizmo"][0]["menu"]:
             self.assertTrue(os.path.isfile(os.path.join(FOLDER, item["icon"])))
         self.assertEqual([i["id"] for i in MANIFEST["gizmo"][0]["input"]],
-                         ["model", "prompt", "environment"])
+                         ["model", "prompt", "picture", "environment"])
+        # The guide speaks of what is there, by the names that the user sees.
+        gizmo = MANIFEST["gizmo"][0]
+        self.assertLessEqual(len(gizmo["guide"]), 2000)
+        for label in [i["label"] for i in gizmo["input"]] + [gizmo["run"]]:
+            self.assertIn(label, gizmo["guide"])
 
 
 if __name__ == "__main__":

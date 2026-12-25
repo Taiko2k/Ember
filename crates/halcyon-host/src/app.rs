@@ -269,7 +269,7 @@ fn run_inner(
     }
     log::info!("[shaders] compiled in {:.0} ms (overrides: {:?})", shader_set.compile_time.as_secs_f32() * 1e3, shader_set.overridden);
     let mut lasers = LaserLayer::new(&vkc, &shader_set, color_format, depth_format)?;
-    let mut meshes = crate::gfx::mesh::MeshLayer::new(&vkc, &shader_set, &lasers, color_format, depth_format, &crate::files::gun::meshes())?;
+    let mut meshes = crate::gfx::mesh::MeshLayer::new(&vkc, &shader_set, &lasers, color_format, depth_format, &crate::files::meshes())?;
     let mut downsampler = Downsampler::new(&vkc, &shader_set, color_format)?;
     let mut compositor = EyeCompositor::new(&vkc, &shader_set, eye_extent)?;
     let mut shaders_label = format!("ok ({} overrides)", shader_set.overridden.len());
@@ -2550,6 +2550,7 @@ fn run_inner(
                 haptics.pulse(1, Haptic::Attention);
             }
         });
+        files.tend_agent(&mut team);
         if let Some(j) = keymap_rx.try_iter().last() {
             name_keys.set_keymap(&j);
             last_keymap_json = j.clone();
@@ -3041,6 +3042,7 @@ fn run_inner(
             files.show_legend(&legend.step(pads, held, now));
         }
         mpanels.file_opacity = files.sync(&mut retained, head.map_or(Vec3::ZERO, |h| h.0), now);
+        mpanels.file_scale = files.scales();
         for f in files.take_feel() {
             match f {
                 crate::files::Feel::Hover(h) => haptics.pulse(h, Haptic::Hover),
@@ -3189,7 +3191,7 @@ fn run_inner(
                 }
                 let eyes = [to_vec3(views[0].pose.position), to_vec3(views[1].pose.position)];
                 let objects = if visible { mpanels.objects(layers::eye_midpoint(&views)) } else { Vec::new() };
-                let models = if visible { files.gun_models() } else { Vec::new() };
+                let models = if visible { files.models() } else { Vec::new() };
                 lasers.prepare_objects(cmd, &objects);
                 orb_faces.clear();
                 if let (true, true, Some(o)) = (visible && flat_orbs, anchor.is_some(), orbs.as_ref()) {
@@ -3261,7 +3263,7 @@ fn run_inner(
                         }
                         lasers.update_uniforms(&u);
                         let objects = if visible { mpanels.objects(pos) } else { Vec::new() };
-                        let models = if visible { files.gun_models() } else { Vec::new() };
+                        let models = if visible { files.models() } else { Vec::new() };
                         lasers.prepare_objects(cmd, &objects);
                         rig.record_passes(
                             &device,

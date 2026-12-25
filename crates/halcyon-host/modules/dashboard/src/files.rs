@@ -19,6 +19,8 @@ pub const PANEL: PanelId = PanelId(22);
 pub const PREVIEW: PanelId = PanelId(33);
 pub const SIGNAL: &str = "Files";
 pub const PREVIEW_SIGNAL: &str = "Preview";
+/// The host shows a folder on the page.
+pub const OPEN_SIGNAL: &str = "OpenFiles";
 
 const MM: f32 = 0.001;
 /// The preview has no plate, and that of the page (`files_plate` in the theme) is very faint: this

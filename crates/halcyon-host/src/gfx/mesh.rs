@@ -193,6 +193,9 @@ impl MeshLayer {
     fn record(&self, cmd: vk::CommandBuffer, extent: vk::Extent2D, i: &Instance, part: usize, cull: vk::CullModeFlags) {
         let (d, Some(m)) = (&self.device, self.meshes.get(i.mesh)) else { return };
         let range = &m.parts[usize::from(i.loaded)][part];
+        if range.is_empty() {
+            return;
+        }
         let stages = vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT;
         let pc = [PushConstants::of(i.model, Vec4::ZERO)];
         unsafe {

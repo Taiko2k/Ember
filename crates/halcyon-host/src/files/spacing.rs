@@ -329,7 +329,7 @@ impl Files {
             let role = if self.spacing.rested(id, targeted) || role != Role::Free { role } else { Role::Still };
             let (pos, rot) = end.unwrap_or((o.body.pos, o.body.rot));
             // With the bars that it works on.
-            let top = o.stack_above(None).map_or(o.body.half.y, |(stack, at)| at.y + stack.half_m().y).max(o.body.around.map_or(0.0, |a| a.1.y));
+            let top = o.top();
             let (half, lift) = extent(&o.body, top);
             items.push(Item { id, pos, rot, half, lift, inner: o.body.half.min_element(), role, group: id });
         }
@@ -352,6 +352,14 @@ impl Files {
                     items.iter_mut().filter(|i| i.group == b).for_each(|i| i.group = a);
                 }
             }
+        }
+        // So do pictures that a machine has dealt.
+        for (id, o) in &self.objects {
+            let Some(dealt) = o.dealt else { continue };
+            let first = self.objects.iter().find(|(_, o)| o.dealt == Some(dealt)).map_or(*id, |f| *f.0);
+            items.iter_mut().filter(|i| i.id == *id).for_each(|i| i.group = first);
+            // And it does not make way for them.
+            items.iter_mut().filter(|i| i.id == dealt.0 && i.role == Role::Free).for_each(|i| i.role = Role::Still);
         }
         for k in 0..items.len() {
             let group = items[k].group;

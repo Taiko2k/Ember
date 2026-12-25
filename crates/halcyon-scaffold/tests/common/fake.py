@@ -31,9 +31,9 @@ def work(message):
     if item == "ok":
         with open(path, "w") as f:
             json.dump(message, f)
-        say(type="progress", job=job, fraction=0.5, text="Half\x07way")
+        say(type="progress", job=job, fraction=0.5, text="Half\x07way", label="A fox")
         say(type="progress", job=job, fraction=None, text="Waiting")
-        say(type="result", job=job, files=[path], text="A remark")
+        say(type="result", job=job, files=[path], text="A remark", caption="a red\nfox\a")
         say(type="error", job=job, text="after the end")
     elif item == "outside":
         say(type="result", job=job, files=["/etc/passwd"])
@@ -110,7 +110,8 @@ for line in sys.stdin:
         log.flush()
     if kind == "applies":
         if message["item"] == "ok":
-            say(type="applies", ask=message["ask"], yes=message["files"][0].endswith(".png"))
+            yes = message["files"][0].endswith(".png")
+            say(type="applies", ask=message["ask"], yes=yes, **({"text": "a red\nfox\a"} if yes else {}))
     elif kind in ("menu", "spoken", "run"):
         work(message)
     elif kind == "cancel":

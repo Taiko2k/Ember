@@ -33,10 +33,10 @@ fn a_menu_job() {
     assert!(before.elapsed() < Duration::from_millis(5), "a call has to return at once");
     let events = drain(&runner, 0.7);
     assert!(matches!(&events[0], Event::Started { .. }));
-    assert!(matches!(&events[1], Event::Progress { fraction: Some(f), text, .. } if *f == 0.5 && text == "Halfway"));
+    assert!(matches!(&events[1], Event::Progress { fraction: Some(f), text, label, .. } if *f == 0.5 && text == "Halfway" && label == "A fox"));
     assert!(matches!(&events[2], Event::Progress { fraction: None, .. }));
-    let Event::Result { files, text, .. } = &events[3] else { panic!("{events:?}") };
-    assert_eq!(text, "A remark");
+    let Event::Result { files, text, caption, .. } = &events[3] else { panic!("{events:?}") };
+    assert_eq!((&text[..], &caption[..]), ("A remark", "a red\nfox"));
     // Nothing is said about a job that has ended.
     assert_eq!(events.len(), 4, "{events:?}");
     let message: serde_json::Value = serde_json::from_slice(&std::fs::read(&files[0]).unwrap()).unwrap();
@@ -76,10 +76,12 @@ fn applies() {
     let runner = place.runner("good");
     let answer = |ask, limit| {
         let get = |e: &Event| match e {
-            Event::Applies { ask: a, yes } if *a == ask => Some(*yes),
+            Event::Applies { ask: a, yes, text } if *a == ask => Some((*yes, text.clone())),
             _ => None,
         };
-        wait(&runner, limit, get)
+        let (yes, text) = wait(&runner, limit, get);
+        assert_eq!(text, if yes { "a red\nfox" } else { "" });
+        yes
     };
     assert!(answer(runner.applies("fake", "ok", &png()), 1.0));
     assert!(!answer(runner.applies("fake", "ok", &["/a.jpg".into()]), 1.0));

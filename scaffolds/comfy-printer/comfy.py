@@ -64,10 +64,11 @@ class Job:
 
     def __init__(self, on_progress, on_done):
         self.prompt_id = str(uuid.uuid4())
-        self.on_progress = on_progress   # (fraction or None, text)
+        self.on_progress = on_progress   # (fraction or None, text, how the picture looks so far)
         self.on_done = on_done           # (history entry or None, ComfyError or None)
         self.missing_since = None
         self.sampling = False
+        self.step = (None, "")           # the last progress while sampling
 
 
 class Server:
@@ -133,6 +134,15 @@ class Server:
             return False
         return isinstance(stats, dict) and "system" in stats and "devices" in stats
 
+    def arguments(self):
+        """What it was started with, if it says so."""
+        try:
+            system = self.get("/system_stats", 3).get("system")
+            words = system.get("argv")
+        except (ComfyError, AttributeError):
+            return []
+        return [w for w in words if isinstance(w, str)] if isinstance(words, list) else []
+
     # What it has
 
     def node_type(self, name):
@@ -174,6 +184,9 @@ class Server:
         try:
             status, data = self.request("POST", "/prompt", {
                 "prompt": graph, "client_id": self.client_id, "prompt_id": job.prompt_id,
+                # Only for this job, whatever is set in ComfyUI. It costs next to nothing and needs no
+                # model; servers that don't know it ignore it.
+                "extra_data": {"preview_method": "latent2rgb"},
             })
             answer = _parse(data)
             if status != 200 or not isinstance(answer, dict):
@@ -250,7 +263,9 @@ class Server:
                 continue
             try:
                 message = live.receive(wait)
-                if message is not None and self._hear(message):
+                if isinstance(message, bytes):
+                    self._see(message)
+                elif message is not None and self._hear(message):
                     next_look = 0.0
             except (OSError, ValueError):
                 live.close()
@@ -297,6 +312,19 @@ class Server:
                     self._finish(job, None, ComfyError(
                         "ComfyUI no longer has this picture in its queue."))
 
+    def _see(self, message):
+        """A preview: a 1, the format, and then the picture. It doesn't say which job it is of, but
+        only one is at work at a time, and only those of our own are sent here."""
+        if len(message) < 16 or message[:4] != b"\0\0\0\1":
+            return
+        start = {b"\0\0\0\1": b"\xff\xd8\xff", b"\0\0\0\2": b"\x89PNG"}.get(message[4:8])
+        if start is None or not message.startswith(start, 8):
+            return
+        with self.changed:
+            job = next((j for j in self.jobs.values() if j.sampling), None)
+        if job is not None:
+            job.on_progress(*job.step, message[8:])
+
     def _hear(self, message):
         """Handles a live message. True if the queue should be looked at now."""
         try:
@@ -319,7 +347,8 @@ class Server:
             if type(value) in (int, float) and type(top) in (int, float) and 0 < top < 1e9:
                 value = min(max(value, 0), top)
                 job.sampling = True
-                job.on_progress(value / top, f"Step {value:.0f} of {top:.0f}")
+                job.step = (value / top, f"Step {value:.0f} of {top:.0f}")
+                job.on_progress(*job.step)
         elif kind == "execution_start":
             job.on_progress(None, "Loading the model")
         elif kind == "execution_error":

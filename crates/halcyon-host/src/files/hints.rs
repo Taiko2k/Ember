@@ -279,6 +279,12 @@ impl Files {
     fn part_hints(&self, id: u32, o: &Object, part: Part, out: &mut Hints) {
         match part {
             Part::Dots => out.press(if self.menu.as_ref().is_some_and(|m| m.0 == id && m.1.settings.is_none()) { "Close menu" } else { "Menu" }),
+            Part::Print => {
+                if let Stuff::Gizmo(g) = &o.stuff {
+                    out.press(g.run().unwrap_or_default());
+                }
+            }
+            Part::Queue => out.press("Queue"),
             Part::Settings => out.press(if self.menu.as_ref().is_some_and(|m| m.0 == id && m.1.settings.is_some()) { "Close settings" } else { "Settings" }),
             Part::Item(_) | Part::Answer(_) => out.press("Choose"),
             Part::Button(i) => match &o.stuff {
@@ -290,7 +296,11 @@ impl Files {
                 }
                 Stuff::Gizmo(_) => {
                     let label = o.face(self.now, &|_| Glow::Idle, None).and_then(|f| f.buttons.into_iter().nth(i));
-                    if let Some((label, _)) = label {
+                    let asked = || match &o.stuff {
+                        Stuff::Gizmo(g) => Some((g.needs.as_ref()?.actions.get(i)?.label.clone(), false)),
+                        _ => None,
+                    };
+                    if let Some((label, _)) = label.or_else(asked) {
                         out.press(label);
                     }
                 }

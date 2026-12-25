@@ -189,3 +189,20 @@ class Child:
             self.process.stdin.close()
         except OSError:
             pass
+
+
+def part(folder, which, words):
+    """The folder of the "models" or the "outputs" of an installation that was
+    started with `words`. These can be moved elsewhere with an option."""
+    def option(name):
+        for at, word in enumerate(words):
+            if word == name and at + 1 < len(words):
+                return words[at + 1]
+            if word.startswith(name + "="):
+                return word[len(name) + 1:]
+        return None
+
+    if which == "outputs" and (moved := option("--output-directory")):
+        return os.path.normpath(os.path.join(folder, moved))
+    base = os.path.join(folder, option("--base-directory") or "")
+    return os.path.normpath(os.path.join(base, "output" if which == "outputs" else "models"))

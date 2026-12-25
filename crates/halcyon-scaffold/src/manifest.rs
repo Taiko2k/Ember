@@ -41,6 +41,9 @@ pub struct MenuItem {
     pub title: Option<String>,
     /// The second panel; empty when choosing the item is enough.
     pub choices: Vec<Choice>,
+    /// The second panel is a text box, and this is the label of its button. What it starts with comes with the
+    /// answer to `ask`; what is entered is given to [`crate::Runner::menu`] as the choice.
+    pub text: Option<String>,
 }
 
 impl MenuItem {
@@ -75,7 +78,14 @@ pub struct Gizmo {
     pub inputs: Vec<GizmoInput>,
     /// Items for its own menu, after Halcyon's.
     pub menu: Vec<GizmoMenuItem>,
+    /// Typical uses in plain words, for an agent. It is advice: it allows nothing, and calls nothing.
+    pub guide: Option<String>,
+    /// One of Halcyon's 3D models that it looks like. Halcyon ignores one it doesn't have.
+    pub body: Option<String>,
 }
+
+/// Longest guide, characters.
+const MAX_GUIDE: usize = 2000;
 
 /// An item for the menu of a gizmo.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -236,6 +246,7 @@ struct RawMenu {
     title: Option<String>,
     #[serde(default)]
     choices: Vec<Choice>,
+    text: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -252,6 +263,8 @@ struct RawGizmo {
     input: Vec<RawInput>,
     #[serde(default)]
     menu: Vec<RawGizmoMenu>,
+    guide: Option<String>,
+    body: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -330,6 +343,12 @@ fn load(folder: &Path, builtin: bool) -> Result<Scaffold, String> {
         for c in &m.choices {
             label(&c.label, &format!("the label of choice \"{}\"", c.id))?;
         }
+        if let Some(text) = &m.text {
+            label(text, &format!("the `text` label of {what}"))?;
+            if !m.choices.is_empty() {
+                return Err(format!("{what} can't have both `text` and `choices`"));
+            }
+        }
         menu.push(MenuItem {
             icon: icon(&folder, m.icon.as_deref(), &what)?,
             id: m.id,
@@ -339,6 +358,7 @@ fn load(folder: &Path, builtin: bool) -> Result<Scaffold, String> {
             ask: m.ask,
             title: m.title,
             choices: m.choices,
+            text: m.text,
         });
     }
 
@@ -349,6 +369,12 @@ fn load(folder: &Path, builtin: bool) -> Result<Scaffold, String> {
         label(&g.label, &format!("the label of {what}"))?;
         if let Some(run) = &g.run {
             label(run, &format!("the `run` label of {what}"))?;
+        }
+        if g.guide.as_ref().is_some_and(|t| t.trim().is_empty() || t.chars().count() > MAX_GUIDE || t.chars().any(|c| c.is_control() && c != '\n')) {
+            return Err(format!("the `guide` of {what} has to be a text of at most {MAX_GUIDE} characters"));
+        }
+        if let Some(body) = &g.body {
+            safe_name(body, &format!("the body of {what}"))?;
         }
         unique(g.input.iter().map(|i| &i.id), &format!("input of {what}"))?;
         let mut inputs = Vec::new();
@@ -382,6 +408,8 @@ fn load(folder: &Path, builtin: bool) -> Result<Scaffold, String> {
             run: g.run,
             inputs,
             menu: items,
+            guide: g.guide.map(|t| t.trim().to_owned()),
+            body: g.body,
         });
     }
 

@@ -51,6 +51,8 @@ const KICK: f32 = 0.014;
 const KICK_S: f64 = 0.07;
 
 /// Colour of its lights, linear: copy, move, and without a folder.
+/// So many models are the guns'.
+pub(super) const MODELS: usize = MODES.len();
 const MODES: [[f32; 4]; 3] = [[0.94, 0.38, 0.09, 1.0], [0.92, 0.07, 0.05, 1.0], [0.09, 0.62, 0.86, 1.0]];
 
 /// Shows it in the drawer. All that it does is here, so there is nothing to ask.
@@ -665,7 +667,7 @@ impl Files {
     }
 
     /// The models to draw.
-    pub fn gun_models(&self) -> Vec<mesh::Instance> {
+    pub(super) fn gun_models(&self) -> Vec<mesh::Instance> {
         let of = |(id, o): (&u32, &Object)| {
             let gun = o.gun()?;
             let (pos, rot) = stands(&o.body, gun.kick(self.now));

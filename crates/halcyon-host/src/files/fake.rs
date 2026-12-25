@@ -92,7 +92,7 @@ impl Maker for Fake {
                 say(Say::Set { object, input: "words".into(), value: Value::Text("set up".into()) });
                 say(Say::Progress { object, fraction: None, text: "The agent was asked".into() });
             }
-            Ask::Choose { .. } | Ask::Gone { .. } | Ask::Crop { .. } | Ask::Live { .. } => {}
+            Ask::Choose { .. } | Ask::Gone { .. } | Ask::Crop { .. } | Ask::Live { .. } | Ask::Spoken { .. } | Ask::Offers { .. } | Ask::Item { .. } | Ask::Task { .. } => {}
         }
     }
 

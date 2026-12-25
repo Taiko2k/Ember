@@ -23,7 +23,7 @@ START_SECONDS = 1800     # or after this in any case
 AGENT_SECONDS = 2 * 3600 # how long a set-up counts as going on if nothing is heard of it
 TIDY_FIRST, TIDY_EVERY = 600, 6 * 3600
 FOUND_FILE = "environment.json"
-SETUP = {"id": "agent-setup", "label": "Agent setup"}
+SETUP = {"id": "agent-setup", "label": "Ask the agent"}
 
 
 class Finder:
@@ -123,7 +123,7 @@ class Finder:
                 elif state in ("declined", "done", "failed"):
                     self.setup_until = 0
                     self.trouble = {
-                        "done": "The agent is done, but didn't say where ComfyUI is. Connect its folder.",
+                        "done": "The agent may be waiting for your answer. Or connect ComfyUI's folder.",
                         "failed": "The agent couldn't set up ComfyUI.",
                     }.get(state, "")
             elif state == "declined":
@@ -167,9 +167,10 @@ class Finder:
                 elif self.searching:
                     return
                 elif time.monotonic() < self.setup_until:
-                    text = self.trouble or "The agent is setting up ComfyUI. The printer starts by itself after that."
+                    text = self.trouble or "The agent is on it, and may ask you something. The printer starts by itself after that."
                 else:
-                    text, actions = self.trouble, [SETUP]
+                    text = self.trouble or "Not set up yet: it needs ComfyUI. Connect its folder, or ask the agent."
+                    actions = [SETUP]
                 needs = {"input": "environment", "text": text, "actions": actions}
             for printer in self.printers.values():
                 if self.starting and not printer.needs:
@@ -331,9 +332,14 @@ class Finder:
         place = os.path.join(share, "halcyon", "comfyui")
         done = os.path.join(self.data, FOUND_FILE)
         return (
-            "Set up a lasting ComfyUI environment for Halcyon's photo printer. ComfyUI is a program "
-            "that makes pictures from text on this computer.\n\n"
-            f"Place: the folder {json.dumps(place)}, unless I say otherwise.\n\n"
+            "Halcyon's photo printer isn't set up: it has no ComfyUI, the program that makes its "
+            "pictures. Help me with that.\n\n"
+            "First look whether there is a ComfyUI on this computer already: a folder with its main.py, "
+            "in the usual places in my home folder and on other disks. Only look, change nothing. Then "
+            "ask me in one short question whether to point the printer at an installation, naming "
+            "those you found, or to set up a new one. Wait for my answer. If the printer is to use one "
+            "that is there, only step 6 is left.\n\n"
+            f"A new one goes into the folder {json.dumps(place)}, unless I say otherwise:\n\n"
             "1. Find out which graphics card this computer has, how much memory it has, and how much "
             "disk space is free. Look whether there is a ComfyUI in that place already.\n"
             "2. Before you download anything, tell me the place, the size of the whole download, and "
@@ -350,7 +356,7 @@ class Finder:
             "5. Check that it starts, with `.venv/bin/python main.py --listen 127.0.0.1 --port 8199 "
             "--disable-auto-launch`, and that http://127.0.0.1:8199/system_stats answers. Then stop "
             "it again.\n"
-            f"6. When all that worked, and not before, write the file {json.dumps(done)} with this "
+            f"6. When all that worked, or I chose one that is there, and not before, write the file {json.dumps(done)} with this "
             "content, with the full path of the folder that has main.py in it:\n\n"
             '    {"path": "/full/path/of/that/folder"}\n\n'
             "The printer waits for that file, then starts ComfyUI by itself."

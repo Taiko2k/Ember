@@ -188,6 +188,11 @@ impl Icons {
         self.0.lock().unwrap().covers.remove(id);
     }
 
+    /// The file of an image id that someone else hands out.
+    pub fn know(&self, id: &str, file: PathBuf) {
+        self.0.lock().unwrap().found.insert(id.into(), Some(file));
+    }
+
     /// Remember the GIcons of `ListItems` entries.
     pub fn learn(&self, items: &[serde_json::Value]) {
         let mut g = self.0.lock().unwrap();

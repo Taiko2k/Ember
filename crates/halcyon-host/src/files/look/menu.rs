@@ -62,6 +62,8 @@ pub enum Content {
     List { settings: Vec<Setting>, more: Row, lit: usize },
     Text { title: String, confirm: String, text: TextBox, lit: usize },
     Note { text: String, bad: bool },
+    /// Some lines, and buttons below each other.
+    Asks { title: String, text: String, buttons: Vec<String>, lit: Option<usize> },
     /// Beside the end of a wire: why it doesn't go there.
     Refused(String),
 }
@@ -72,7 +74,12 @@ pub struct Side {
     pub content: Content,
     /// Where the line comes in, px above the lower edge.
     pub stem: f32,
+    /// Its line is drawn by someone else, or it has none.
+    pub bare: bool,
 }
+
+/// So many letters are sure to fit in a line of what is asked.
+const ASKS_CHARS: usize = 34;
 
 fn rows(all: Vec<Row>, first: usize, lit: usize, most: usize) -> Rows {
     let below = all.len() > first + most;
@@ -86,10 +93,10 @@ impl Side {
         let scrolled = m.scrolled();
         if let (Some(settings), Some(more)) = (&m.settings, m.items.last()) {
             // Gizmos have this colour themselves.
-            return Self { kind, content: Content::List { settings: settings.clone(), more: Row { more: true, ..row(more) }, lit: m.place.at }, stem: 0.0 };
+            return Self { kind, content: Content::List { settings: settings.clone(), more: Row { more: true, ..row(more) }, lit: m.place.at }, stem: 0.0, bare: false };
         }
         let trash = m.items.get(scrolled).map(|i| (row(i), scrolled));
-        Self { kind, content: Content::Items { rows: rows(m.items[..scrolled].iter().map(row).collect(), m.place.first, m.place.at, ROWS), trash }, stem: 0.0 }
+        Self { kind, content: Content::Items { rows: rows(m.items[..scrolled].iter().map(row).collect(), m.place.first, m.place.at, ROWS), trash }, stem: 0.0, bare: false }
     }
 
     /// What is open beside it. `line`: the file's name.
@@ -103,22 +110,31 @@ impl Side {
                 });
                 Content::Confirm { title: title.clone(), line: shown::plain(line), detail, lit: place.at }
             }
-            Panel::Text { title, confirm } => Content::Text { title: title.clone(), confirm: confirm.clone(), text: m.text.clone()?, lit: place.at },
+            Panel::Text { title, confirm, .. } => Content::Text { title: title.clone(), confirm: confirm.clone(), text: m.text.clone()?, lit: place.at },
             Panel::Choices { title, choices, picks } => {
                 let all = choices.iter().map(|c| Row { label: c.label.clone(), icon: None, danger: false, more: false }).collect();
                 let ids = choices.iter().map(|c| c.id.clone()).collect();
                 Content::Choices { title: title.clone(), rows: rows(all, place.first, place.at, CHOICES), picks: picks.clone(), ids }
             }
+            Panel::Shows { title, text, edits, clears } => {
+                let names = if *edits { ["Edit", "Clear"] } else { ["Close", "Take it out"] };
+                let buttons = names.into_iter().take(1 + usize::from(*clears)).map(String::from).collect();
+                Content::Asks { title: title.clone(), text: shown::plain(text), buttons, lit: Some(place.at) }
+            }
         };
-        Some(Self { kind, content, stem: 0.0 })
+        Some(Self { kind, content, stem: 0.0, bare: false })
     }
 
     pub fn note(text: &str, bad: bool, kind: Kind) -> Self {
-        Self { kind, content: Content::Note { text: text.into(), bad }, stem: 0.0 }
+        Self { kind, content: Content::Note { text: text.into(), bad }, stem: 0.0, bare: false }
+    }
+
+    pub fn asks(title: &str, text: &str, buttons: Vec<String>, lit: Option<usize>, kind: Kind) -> Self {
+        Self { kind, content: Content::Asks { title: title.into(), text: text.into(), buttons, lit }, stem: 0.0, bare: false }
     }
 
     pub fn refused(why: &str) -> Self {
-        Self { kind: Kind::Folder, content: Content::Refused(why.into()), stem: 0.0 }
+        Self { kind: Kind::Folder, content: Content::Refused(why.into()), stem: 0.0, bare: false }
     }
 
     /// Of the whole panel, px.
@@ -131,6 +147,7 @@ impl Side {
             Content::Choices { rows, picks, .. } => (if picks.hints.is_empty() { 150.0 } else { 176.0 }, 30.0 + rows.shown.len() as f32 * ROW + PAD),
             // About as wide as its text.
             Content::Refused(why) => (44.0 + 7.2 * why.chars().count() as f32, 30.0),
+            Content::Asks { buttons, .. } => (232.0, self.buttons_at() + buttons.len() as f32 * (BUTTON + 6.0) + 6.0),
             Content::Note { text, .. } => (232.0, if text.contains(". ") { 48.0 } else { 34.0 }),
         };
         Vec2::new(w + STEM, h)
@@ -143,8 +160,18 @@ impl Side {
         (above(i), i as f32 * ROW + (0..=i).filter(|i| above(*i)).count() as f32 * APART)
     }
 
+    /// The lines that a text gets, and where they start.
+    fn asked(&self) -> (usize, f32) {
+        let Content::Asks { title, text, .. } = &self.content else { return (0, 0.0) };
+        ((text.chars().count().div_ceil(ASKS_CHARS)).min(4), if title.is_empty() { 10.0 } else { 30.0 })
+    }
+
     fn buttons_at(&self) -> f32 {
         match &self.content {
+            Content::Asks { .. } => {
+                let (lines, top) = self.asked();
+                top + lines as f32 * 15.0 + 8.0
+            }
             Content::Text { .. } => FIELD.1,
             Content::Confirm { detail: Some(_), .. } => TITLE + DETAIL + 6.0,
             _ => TITLE + 8.0,
@@ -194,6 +221,7 @@ impl Side {
                 let b = (w - 2.0 * 10.0 - 8.0) * 0.5;
                 (i < 2).then(|| Rect::new(STEM + 10.0 + i as f32 * (b + 8.0), top, b, BUTTON))
             }
+            Content::Asks { buttons, .. } => (i < buttons.len()).then(|| Rect::new(STEM + 10.0, self.buttons_at() + i as f32 * (BUTTON + 6.0), w - 20.0, BUTTON)),
             Content::Note { .. } | Content::Refused(_) => None,
         }
     }
@@ -203,6 +231,7 @@ impl Side {
             Content::Items { rows, .. } | Content::Choices { rows, .. } => (rows.first, rows.shown.len()),
             Content::List { settings, .. } => (0, settings.len() + 1),
             Content::Confirm { .. } | Content::Text { .. } => (0, 2),
+            Content::Asks { buttons, .. } => (0, buttons.len()),
             Content::Note { .. } | Content::Refused(_) => (0, 0),
         };
         let trash = if let Content::Items { trash: Some(t), .. } = &self.content { Some(t.1) } else { None };
@@ -236,7 +265,7 @@ impl Look {
         let of_gizmo = matches!(s.content, Content::List { .. });
         let (tone, line) = if red { (TRASH_RED, TRASH_RED) } else { (if of_gizmo { CYAN } else { s.kind.color() }, AMBER) };
         let y = size.y - s.stem;
-        if !matches!(s.content, Content::Refused(_)) {
+        if !s.bare && !matches!(s.content, Content::Refused(_)) {
             out.push(Primitive::Line { from: [0.0, y], to: [STEM + 2.0, y], width: 1.8, color: line });
         }
         // A sheet in the colour of the file's kind looks out behind the glass.
@@ -297,6 +326,20 @@ impl Look {
                 };
                 self.text(message, 11.5, if color == PALE { 500 } else { 700 }, color, x, FIELD.0 + 34.0, room, out);
                 self.buttons(s, confirm, AMBER, *lit, out);
+            }
+            Content::Asks { title, text, buttons, lit } => {
+                let (x, room) = (STEM + 13.0, size.x - STEM - 24.0);
+                self.text(title, 13.5, 700, WHITE, x, 9.0, room, out);
+                let (lines, top) = s.asked();
+                for (i, l) in self.wrap(text, 11.5, room, lines).iter().enumerate() {
+                    self.text(l, 11.5, 500, PALE, x, top + 15.0 * i as f32, room + 1.0, out);
+                }
+                for (i, label) in buttons.iter().enumerate() {
+                    let r = s.part(i).unwrap();
+                    let (fill, edge) = if *lit == Some(i) { (AMBER.with_alpha(0.24), AMBER) } else { (WHITE.with_alpha(0.07), WHITE.with_alpha(0.35)) };
+                    out.push(rounded(r, 8.0, Fill::Solid(fill), Some(Border { width: if *lit == Some(i) { 1.6 } else { 1.0 }, color: edge })));
+                    self.centered(label, 12.0, 700, WHITE, r.x, r.y + 7.0, r.w, out);
+                }
             }
             Content::Refused(why) => {
                 let x = STEM + 9.0;

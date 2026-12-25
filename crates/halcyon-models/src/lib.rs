@@ -1,5 +1,6 @@
-//! Halcyon's hand tools as 3D models, built from code. So far: the Sort Gun, which
-//! holds one file, shows it, and sends it to the folder it points at. It is made of glass.
+//! Halcyon's hand tools as 3D models, built from code: the Sort Gun, which holds one file, shows
+//! it, and sends it to the folder it points at, and is made of glass; and the body of the photo
+//! printer, which has frames of its own ([`photo_printer`]).
 //!
 //! Metres, +Y up, the tool points towards -Z, the origin is the middle of the grip. Triangles are
 //! counter-clockwise from outside and every part is a closed shell.
@@ -29,12 +30,14 @@
 //! out.a   = a < 1 ? min(a + (1 - a) * 0.75 * F + S, 1) : 1
 //! ```
 
+pub mod photo_printer;
 mod solid;
 mod sort_gun;
 
 use solid::{Frame, Solid, V3, add, scale};
 use std::ops::Range;
 
+pub use photo_printer::{PhotoPrinter, photo_printer};
 pub use sort_gun::sort_gun;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -210,6 +213,14 @@ mod tests {
     const COPY: [f32; 4] = [0.94, 0.38, 0.09, 1.0];
     const MOVE: [f32; 4] = [0.92, 0.07, 0.05, 1.0];
 
+    /// What holds for every model.
+    fn all(check: impl Fn(&str, &Model)) {
+        each(&check);
+        let p = photo_printer([0.1, 0.6, 0.8, 1.0]);
+        p.parts().iter().enumerate().for_each(|(k, m)| check(&format!("printer part {k}"), m));
+    }
+
+    /// Tools for the hand.
     fn each(check: impl Fn(&str, &Model)) {
         check("sort gun", &sort_gun(MODE));
     }
@@ -237,7 +248,7 @@ mod tests {
 
     #[test]
     fn values_are_finite_and_normals_have_length_one() {
-        each(|name, m| {
+        all(|name, m| {
             for v in &m.vertices {
                 assert!(v.pos.iter().chain(&v.color).all(|x| x.is_finite()), "{name}");
                 assert!((dot(v.normal, v.normal) - 1.0).abs() < 1e-3, "{name}: {:?}", v);
@@ -249,7 +260,7 @@ mod tests {
     /// Every edge is used once in each direction, so there are no holes and no flipped faces.
     #[test]
     fn surfaces_are_closed_and_consistently_wound() {
-        each(|name, m| {
+        all(|name, m| {
             let key = |i: u32| m.vertices[i as usize].pos.map(f32::to_bits);
             let mut edges: HashMap<_, i32> = HashMap::new();
             for t in m.indices.chunks(3) {
@@ -266,7 +277,7 @@ mod tests {
 
     #[test]
     fn normals_point_the_way_the_triangles_face() {
-        each(|name, m| {
+        all(|name, m| {
             for t in m.indices.chunks(3) {
                 let v = [0, 1, 2].map(|k| m.vertices[t[k] as usize]);
                 let p = v.map(|v| scale(v.pos, 100.0));
@@ -287,7 +298,7 @@ mod tests {
             }
             i
         }
-        each(|name, m| {
+        all(|name, m| {
             // Parts hang together by their positions; vertices are split by normal.
             let mut parent: Vec<usize> = (0..m.vertices.len()).collect();
             let mut seen = HashMap::new();

@@ -7,6 +7,7 @@
 
 mod board;
 mod crop;
+pub mod deck;
 mod folder;
 mod gizmo;
 mod gun;
@@ -30,7 +31,7 @@ pub use crop::CropFace;
 pub use folder::Page;
 pub use gizmo::Face;
 pub use gun::GunFace;
-pub use menu::Side;
+pub use menu::{Content, Side};
 
 /// Panel px per em.
 const PX: f32 = 10.0;
@@ -176,6 +177,9 @@ pub fn icon_svg(id: &str) -> Option<String> {
         "play" => "M7.500 4.500v15l12.500-7.500z",
         "pause" => "M6.500 5h3v14h-3zM14.500 5h3v14h-3z",
         "again" => "M19.500 12a7.500 7.500 0 11-2.200-5.300L19.500 9M19.500 4v5h-5",
+        "prompt" => "M4.500 6.500h15M4.500 12h11M4.500 17.500h7",
+        "question" => "M7.500 8.500a4.500 4.500 0 119 0c0 3-4.500 3.500-4.500 6.500M12 19.500h.01",
+        "printer" => "M7 9V3.500h10V9M6.500 17H3.500V9h17v8h-3M7 14h10v6.500H7z",
         "rename" => "M4 20h16M5 15.500V12L14.500 3.500l3.500 3.500L8.500 15.500z",
         _ => return None,
     };
@@ -184,7 +188,7 @@ pub fn icon_svg(id: &str) -> Option<String> {
         return Some(format!("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='{path}' fill='#fff' stroke='#fff' stroke-width='2' stroke-linejoin='round'/></svg>"));
     }
     // Those of the nodes and the menu are shown small.
-    let width = if matches!(id, "file:crop-tool" | "file:turn-left" | "file:turn-right" | "file:flip" | "file:flop") { 1.8 } else if id == "file:dots" { 3.4 } else if id == "file:check" { 2.6 } else if id == "file:sliders" { 2.1 } else if matches!(id, "file:video-large" | "file:crop-large") { 1.2 } else if matches!(id, "file:copy" | "file:move" | "file:folder-small" | "file:open" | "file:away" | "file:trash" | "file:more" | "file:rename" | "file:no" | "file:into" | "file:gizmos" | "file:manager" | "file:legend" | "file:out" | "file:clock" | "file:again") { 2.0 } else { 1.3 };
+    let width = if matches!(id, "file:crop-tool" | "file:turn-left" | "file:turn-right" | "file:flip" | "file:flop") { 1.8 } else if id == "file:dots" { 3.4 } else if id == "file:check" { 2.6 } else if id == "file:sliders" { 2.1 } else if matches!(id, "file:video-large" | "file:crop-large") { 1.2 } else if matches!(id, "file:copy" | "file:move" | "file:folder-small" | "file:open" | "file:away" | "file:trash" | "file:more" | "file:rename" | "file:no" | "file:into" | "file:gizmos" | "file:manager" | "file:legend" | "file:out" | "file:prompt" | "file:question" | "file:printer" | "file:clock" | "file:again") { 2.0 } else { 1.3 };
     Some(format!(
         "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='{path}' fill='none' stroke='#fff' stroke-width='{width}' stroke-linecap='round' stroke-linejoin='round'/></svg>"
     ))

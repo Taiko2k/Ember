@@ -100,6 +100,22 @@ impl Solid {
         s.outwards()
     }
 
+    /// A closed band around a hole: loops of equally many points, each joined with the next one and
+    /// the last with the first. `bevels`: for each loop, whether the band from it on is a bevel.
+    pub fn band(loops: &[Vec<V3>], bevels: &[bool]) -> Self {
+        let n = loops[0].len() as u32;
+        let mut s = Solid { points: loops.iter().flatten().copied().collect(), triangles: Vec::new(), bevels: Vec::new() };
+        for (i, bevel) in bevels.iter().enumerate() {
+            let (a, b) = (i as u32 * n, (i as u32 + 1) % loops.len() as u32 * n);
+            for k in 0..n {
+                let l = (k + 1) % n;
+                s.triangles.extend([[a + k, a + l, b + l], [a + k, b + l, b + k]]);
+                s.bevels.extend([*bevel; 2]);
+            }
+        }
+        s.outwards()
+    }
+
     /// Turns the triangles so that they face out, whichever way the rings ran.
     fn outwards(mut self) -> Self {
         self.bevels.resize(self.triangles.len(), false);

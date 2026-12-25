@@ -15,8 +15,6 @@ pub enum Job {
     Open,
     /// In the file manager, selected.
     Show,
-    /// A folder itself.
-    ShowFolder,
     Trash,
     Rename,
 }
@@ -55,7 +53,6 @@ impl Actions {
         self.run(object, job, move |done| match job {
             Job::Open => done.problem = open(&files).err(),
             Job::Show => done.problem = show(&files, "ShowItems").err(),
-            Job::ShowFolder => done.problem = show(&files, "ShowFolders").err(),
             Job::Trash => (done.trashed, done.problem) = trash(&files, data_home.as_deref()),
             Job::Rename => {}
         });

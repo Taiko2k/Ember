@@ -471,7 +471,7 @@ impl Maker for Cropper {
                     let _ = w.work.send(Work::Remember(Format::named(&choice)));
                 }
             }
-            Ask::Menu { .. } | Ask::Action { .. } | Ask::Choose { .. } => {}
+            Ask::Menu { .. } | Ask::Action { .. } | Ask::Choose { .. } | Ask::Spoken { .. } | Ask::Offers { .. } | Ask::Item { .. } | Ask::Task { .. } => {}
         }
     }
 
@@ -649,7 +649,7 @@ impl Files {
         let to_eye = (self.eye - from) * Vec3::new(1.0, 0.0, 1.0);
         let right = Vec3::Y.cross(to_eye).normalize_or(Vec3::X);
         let to = from + if hand != Some(1) { right } else { -right } * (half + HALF + GAP).min(REACH * 0.6);
-        let new = self.bring(Stuff::Gizmo(Box::new(Gizmo::new(maker, design))), from, None);
+        let new = self.bring(Stuff::Gizmo(Box::new(Gizmo::new(maker, design, Default::default()))), from, None);
         let body = &mut self.objects.get_mut(&new).unwrap().body;
         (body.state, body.rot) = (State::Arriving { to }, object::facing(to, self.eye));
         self.give(id, new, 0, false, false);

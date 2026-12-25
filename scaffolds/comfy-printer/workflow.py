@@ -30,7 +30,7 @@ def is_link(value):
     )
 
 
-def build(text, model, settings, parts):
+def build(text, model, settings, parts, shape="square"):
     """The default graph for a model. `parts`: (title, input, value) of its other files."""
     with open(os.path.join(FOLDER, settings.graph + ".json"), encoding="utf-8") as file:
         graph = json.load(file)
@@ -40,7 +40,8 @@ def build(text, model, settings, parts):
     for title, field, value in parts:
         nodes[title][field] = value
     nodes["Prompt"]["text"] = text
-    nodes["Size"].update(width=settings.size, height=settings.size)
+    width, height = models.sides(settings.size, shape)
+    nodes["Size"].update(width=width, height=height)
     nodes["Sampler"].update(
         steps=settings.steps, cfg=settings.cfg,
         sampler_name=settings.sampler, scheduler=settings.scheduler,

@@ -45,6 +45,9 @@ pub(crate) enum FromScaffold {
     Applies {
         ask: String,
         yes: bool,
+        /// What the text box of the item starts with, for one that has a text box.
+        #[serde(default)]
+        text: String,
     },
     Progress {
         /// Without a job it is about the object itself.
@@ -53,6 +56,12 @@ pub(crate) enum FromScaffold {
         fraction: Option<f64>,
         #[serde(default)]
         text: String,
+        /// What is being made, for the list of what a gizmo works on.
+        #[serde(default)]
+        label: String,
+        /// How it looks so far: a PNG or JPEG in the temporary folder. It may be replaced later.
+        #[serde(default)]
+        preview: Option<String>,
     },
     Result {
         job: String,
@@ -61,6 +70,9 @@ pub(crate) enum FromScaffold {
         /// Not in the first contract: something the user should know about the result.
         #[serde(default)]
         text: String,
+        /// What the files were made from, such as a prompt. It stays on them.
+        #[serde(default)]
+        caption: String,
     },
     Error {
         job: Option<String>,

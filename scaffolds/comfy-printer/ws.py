@@ -1,7 +1,7 @@
 """A small WebSocket client (RFC 6455), as much of it as the printer needs.
 
-Text messages are returned; binary ones (ComfyUI's previews) are thrown away as
-they arrive. A receive that times out loses nothing.
+Text messages are returned as strings and binary ones (ComfyUI's previews) as bytes;
+large binary ones are thrown away as they arrive. A receive that times out loses nothing.
 """
 
 import base64
@@ -14,6 +14,7 @@ import time
 
 MAX_TEXT = 4 * 1024 * 1024
 MAX_BINARY = 64 * 1024 * 1024
+MAX_KEPT = 1024 * 1024       # of a binary message
 GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 CONTINUATION, TEXT, BINARY, CLOSE, PING, PONG = 0, 1, 2, 8, 9, 10
 
@@ -92,7 +93,7 @@ class WebSocket:
         self.sock.sendall(bytes((0x80 | opcode, 0x80 | len(payload))) + mask + body)
 
     def receive(self, timeout):
-        """The next text message, or None after `timeout` seconds."""
+        """The next message, or None after `timeout` seconds."""
         deadline = time.monotonic() + timeout
         while True:
             message = self._step()
@@ -138,7 +139,7 @@ class WebSocket:
         else:
             raise WsError("a broken WebSocket frame")
 
-        if opcode < 8 and self.kind == BINARY:
+        if opcode < 8 and self.kind == BINARY and self.binary_size + length > MAX_KEPT:
             self.binary_size += length
             if self.binary_size > MAX_BINARY:
                 raise WsError("a WebSocket message that is too large")
@@ -150,6 +151,8 @@ class WebSocket:
         if opcode < 8 and len(self.parts) + length > MAX_TEXT:
             raise WsError("a WebSocket message that is too large")
         if len(self.buffer) < start + length:
+            if opcode in (TEXT, BINARY):
+                self.kind = None   # the frame is looked at again once all of it is here
             return None
         payload = bytes(self.buffer[start:start + length])
         del self.buffer[:start + length]
@@ -161,9 +164,10 @@ class WebSocket:
             raise WsError("the WebSocket was closed")
         elif opcode < 8:
             self.parts += payload
+            self.binary_size += length
             if final:
-                self.kind = None
-                return self.parts.decode("utf-8", "replace")
+                kind, self.kind = self.kind, None
+                return bytes(self.parts) if kind == BINARY else self.parts.decode("utf-8", "replace")
         return None
 
     def close(self):

@@ -23,12 +23,22 @@ extensions = [".PNG"]
 ask = true
 title = "Convert to"
 choices = [{ id = "one", label = "One" }, { id = "two", label = "Two" }]
+[[menu]]
+id = "reword"
+label = "Other words"
+extensions = ["png"]
+ask = true
+text = "Print again"
 [[gizmo]]
 id = "printer"
 label = "Printer"
 speak = true
 output = true
 run = "Print"
+guide = """
+To make a picture, set the prompt.
+Then run Print."""
+body = "photo-printer"
 [[gizmo.input]]
 id = "model"
 label = "Model"
@@ -43,6 +53,10 @@ kinds = ["image"]
 id = "home"
 label = "Home"
 type = "folder"
+[[gizmo.input]]
+id = "words"
+label = "Words"
+type = "text"
 [[gizmo.menu]]
 id = "open-folder"
 label = "Open folder"
@@ -75,11 +89,13 @@ fn reads_a_good_one() {
     assert_eq!(item.choices.len(), 2);
     assert!(item.matches("video", Path::new("x")) && item.matches("other", Path::new("x.pNg")));
     assert!(!item.matches("image", Path::new("x.jpg")));
+    assert_eq!((&item.text, s.menu[1].text.as_deref()), (&None, Some("Print again")));
     let gizmo = &s.gizmos[0];
+    assert_eq!((gizmo.guide.as_deref(), gizmo.body.as_deref()), (Some("To make a picture, set the prompt.\nThen run Print."), Some("photo-printer")));
     assert_eq!(gizmo.run.as_deref(), Some("Print"));
     assert_eq!(gizmo.menu.iter().map(|m| (m.id.as_str(), m.icon.is_some())).collect::<Vec<_>>(), [("open-folder", true), ("other", false)]);
     let types: Vec<_> = gizmo.inputs.iter().map(|i| i.takes).collect();
-    assert_eq!(types, [InputType::Choice, InputType::File, InputType::Folder]);
+    assert_eq!(types, [InputType::Choice, InputType::File, InputType::Folder, InputType::Text]);
     assert!(gizmo.inputs[0].accepts("other", Path::new("m.safetensors")));
     assert!(!gizmo.inputs[1].accepts("text", Path::new("a.txt")));
     assert!(gizmo.inputs[2].accepts("folder", Path::new("x")) && !gizmo.inputs[2].accepts("image", Path::new("x")));
@@ -107,6 +123,9 @@ fn bad_ones_are_named_and_dont_stop_the_others() {
         ("folder-kinds", GOOD.replace("type = \"folder\"", "type = \"folder\"\nkinds = [\"image\"]"), "takes a folder"),
         ("gizmo-menu", GOOD.replace("\"other\"", "\"open-folder\""), "there are two"),
         ("gizmo-icon", GOOD.replace("folder\"\nicon = \"a.svg", "folder\"\nicon = \"/etc/a.svg"), "scaffold's folder"),
+        ("two-panels", GOOD.replace("text = \"Print", "choices = [{ id = \"a\", label = \"A\" }]\ntext = \"Print"), "both `text` and `choices`"),
+        ("guide", GOOD.replace("To make a picture, set the prompt.\nThen run Print.", " "), "`guide` of"),
+        ("body", GOOD.replace("photo-printer", "../x"), "not allowed"),
         ("label", GOOD.replace("\"Printer\"", "\" \""), "is empty"),
     ];
     std::fs::write(place.0.join("secret.svg"), "").unwrap();
