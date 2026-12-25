@@ -211,7 +211,7 @@ fn the_list_of_models_comes_by_itself() {
     // Without Ollama there are none.
     let mut none = Models { address: "http://127.0.0.1:1".into(), ..Models::default() };
     while Instant::now() < end {
-        if let Some(l) = none.poll() { return assert!(l.is_empty()) }
+        if let Some(l) = none.poll() { return assert!(l.is_empty() && none.down && !m.down) }
         std::thread::sleep(Duration::from_millis(2));
     }
     panic!("no answer");

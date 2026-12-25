@@ -14,6 +14,7 @@ menu-new-window = 新しいウィンドウを開く
 menu-close = 閉じる
 
 settings-feedback = フィードバック
+settings-tab-general = 一般
 settings-agent = エージェント
 settings-sky = 空
 settings-controls = 操作
@@ -25,7 +26,8 @@ settings-license = GNU GPL バージョン 3 以降
 settings-missing-program = プログラム「{ $program }」がインストールされていません。
 settings-voice-agent-help = オンにしたエージェントごとにオーブが表示されます。話す相手は、オーブを指して B を2回押して選びます。Local はこのパソコン上で動きます。
 settings-local-model = Local エージェントのモデル
-settings-local-model-none = このパソコンの Ollama にモデルがないか、Ollama が起動していません。
+settings-local-model-none = Ollama に使えるモデルがまだありません。
+settings-ollama-down = Ollama が起動していません。起動すると、ここにモデルが表示されます。
 settings-local-model-blind = テキストのみ
 settings-local-model-more = Ollama にはほかに { $count } 個あります。
 settings-suggested-models = おすすめのモデル

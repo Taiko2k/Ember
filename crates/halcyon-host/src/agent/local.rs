@@ -126,7 +126,9 @@ pub struct Models {
     address: String,
     asked: Option<Instant>,
     waits: bool,
-    news: (Sender<Vec<Model>>, Receiver<Vec<Model>>),
+    news: (Sender<Option<Vec<Model>>>, Receiver<Option<Vec<Model>>>),
+    /// It did not answer the last time.
+    pub down: bool,
 }
 
 /// How often the list is asked for while it can be seen.
@@ -134,7 +136,7 @@ const ASKS: Duration = Duration::from_secs(10);
 
 impl Default for Models {
     fn default() -> Self {
-        Self { address: ADDRESS.into(), asked: None, waits: false, news: mpsc::channel() }
+        Self { address: ADDRESS.into(), asked: None, waits: false, news: mpsc::channel(), down: false }
     }
 }
 
@@ -150,12 +152,13 @@ impl Models {
         if !self.waits && self.asked.is_none_or(|t| t.elapsed() > ASKS) {
             (self.waits, self.asked) = (true, Some(Instant::now()));
             let (ollama, to) = (Ollama::new(self.address.clone()), self.news.0.clone());
-            let ask = move || drop(to.send(ollama.tags().map(|t| models(&t)).unwrap_or_default()));
+            let ask = move || drop(to.send(ollama.tags().ok().map(|t| models(&t))));
             self.waits = std::thread::Builder::new().name("ollama-models".into()).spawn(ask).is_ok();
         }
         let list = self.news.1.try_recv().ok()?;
         self.waits = false;
-        Some(list)
+        self.down = list.is_none();
+        Some(list.unwrap_or_default())
     }
 }
 
