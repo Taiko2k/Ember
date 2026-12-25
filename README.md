@@ -1,12 +1,17 @@
 # ![Halcyon XR](data/branding/halcyon-xr-banner-dark-3x1.png)
 
-Halcyon is a VR dashboard overlay. (Think [WayVR](https://github.com/wayvr-org/wayvr) but its different.)
+Welcome to Halcyon. What is this you ask? Its three things:
+
+ 1. A VR overlay dashboard (Think [WayVR](https://github.com/wayvr-org/wayvr) or SteamVR)
+ 2. A general purpose shell to use your computer in VR (Like GNOME)
+ 3. An agentic harness (For running cloud or local AI agents)
 
 It works on Linux (GNOME or KDE Plasma) with Monado (OpenXR) or SteamVR (OpenVR).
 
-Windows can be placed from your desktop into the VR environment and back again. This is achieved using a bridge extension to your desktop.
+Windows can be placed from your desktop into the VR environment and back again. You can manage, move and drag and drop files in 3D space.
 
-Created with the assistance of Astra and Opus. You are the tester.
+So, Halcyon is a like an AI VR OS overlay for Linux. Its very in DEV atm so may blow up your computer. Running models can be very VRAM intensive, but its still intended to be a useful dashboard by itself.
+
 
 ![Halcyon’s dashboard in Aurora with Files open in dark mode showing sample folders and files](data/branding/halcyon-xr-files.webp)
 
