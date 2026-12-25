@@ -335,7 +335,7 @@ fn a_real_file_is_only_written_after_the_user_has_allowed_it() {
 }
 
 /// `HALCYON_ASK="QUESTION|NEXT" cargo test -p halcyon-host the_real_model -- --ignored --nocapture`,
-/// with Ollama. Objects are made up, and no file is written: every question is answered with no.
+/// with Ollama, and `HALCYON_MODEL` for another than the usual one. Objects are made up, and no file is written: every question is answered with no.
 #[test]
 #[ignore]
 fn the_real_model_uses_the_tools() {
@@ -352,6 +352,9 @@ fn the_real_model_uses_the_tools() {
         }
     });
     let (tx, rx, _) = start_with(ADDRESS.into(), calls);
+    if let Ok(m) = std::env::var("HALCYON_MODEL") {
+        tx.send(model_line(&m)).unwrap();
+    }
     for q in std::env::var("HALCYON_ASK").expect("HALCYON_ASK").split('|') {
         let began = Instant::now();
         println!("\n{q}");

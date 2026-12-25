@@ -1,4 +1,4 @@
-//! What the local agent does with objects: `look`, `describe`, `make`, `set`, `connect`, `run`,
+//! What the local agent does with objects: `look`, `describe`, `make`, `set`, `add`, `connect`, `run`,
 //! `move`, `put_away` and `show` (agent/tools.rs). The same functions as for the user's hands, so
 //! that it needs nothing of its own for a new gizmo. It can't change files here: nothing goes into
 //! a real folder, and a gizmo that would write into one is left for the user to start.
@@ -66,6 +66,7 @@ impl Files {
                 format!("It is object {id}, beside the user. It is temporary: the user can drag it to a folder to keep it.")
             }
             "set" => self.agent_sets(number(a, "id")?, a)?,
+            "add" => self.agent_adds(number(a, "id")?, paths(a))?,
             "connect" => self.agent_connects(number(a, "from")?, number(a, "to")?, a["input"].as_str())?,
             "run" => self.agent_runs(number(a, "id")?)?,
             "move" => self.agent_moves(number(a, "id")?, a["to"].as_str().unwrap_or("here"), head)?,
@@ -215,6 +216,33 @@ impl Files {
         self.reshape(id);
         self.relist(id);
         Ok("It is set.".into())
+    }
+
+    /// Files that need not be objects. Nothing is taken out, so it may be the user's folder, too.
+    fn agent_adds(&mut self, id: u32, files: Vec<PathBuf>) -> Result<String, String> {
+        if files.is_empty() {
+            return Err("files is missing".into());
+        }
+        let o = self.objects.get_mut(&id).filter(|o| o.body.real()).ok_or("there is no such object")?;
+        if o.busy {
+            return Err("it is busy".into());
+        }
+        // Only what is all the agent's own may be replaced or put away by it later.
+        let own = self.by_agent.get(&id) == Some(&print(&o.stuff));
+        let Stuff::Folder(all) = &mut o.stuff else { return Err("that is not a temporary folder; look lists them".into()) };
+        for e in entries(files) {
+            if !all.iter().any(|f| f.path == e.path) {
+                all.push(e);
+            }
+        }
+        let count = all.len();
+        o.describe();
+        if own {
+            self.agent_marks(id);
+        }
+        self.reshape(id);
+        self.relist(id);
+        Ok(format!("Object {id} now holds {count} {}.", if count == 1 { "file" } else { "files" }))
     }
 
     fn agent_connects(&mut self, from: u32, to: u32, input: Option<&str>) -> Result<String, String> {
@@ -391,6 +419,32 @@ mod tests {
         assert!(call(&mut r, "connect", json!({ "from": ours, "to": folder })).is_err());
         assert!(call(&mut r, "set", json!({ "id": file, "what": "name", "value": "x" })).is_err());
         assert!(names(&real).is_empty());
+    }
+
+    #[test]
+    fn it_adds_files_to_a_folder_that_is_there() {
+        let dir = place("hands-add");
+        let (a, b) = (dir.join("a.txt"), dir.join("b.txt"));
+        std::fs::write(&a, "a").unwrap();
+        std::fs::write(&b, "b").unwrap();
+        let mut r = Rig::new();
+        call(&mut r, "make", json!({ "kind": "folder", "name": "Ours" })).unwrap();
+        let ours = made(&r);
+        for f in [&a, &b, &a] {
+            call(&mut r, "add", json!({ "id": ours, "files": [f] })).unwrap();
+        }
+        assert!(matches!(&r.files.objects[&ours].stuff, Stuff::Folder(f) if f.iter().map(|e| &e.path).eq([&a, &b])));
+        assert_eq!((made(&r), r.files.agent_name(ours).as_str()), (ours, "Ours"), "no other folder is made");
+        // With something of the user's in it, it is not the agent's to put away, also after it has added to it.
+        let theirs = r.real(vec![dir.clone()], Vec3::new(0.5, 1.2, -1.0));
+        r.files.remember(ours, theirs);
+        let file = dir.join("c.txt");
+        std::fs::write(&file, "c").unwrap();
+        let before = names(&dir);
+        call(&mut r, "add", json!({ "id": ours, "files": [file] })).unwrap();
+        assert!(call(&mut r, "put_away", json!({ "id": ours })).is_err());
+        assert!(call(&mut r, "add", json!({ "id": theirs, "files": [a] })).is_err() && call(&mut r, "add", json!({ "id": ours })).is_err());
+        assert_eq!(names(&dir), before, "nothing is written");
     }
 
     #[test]
