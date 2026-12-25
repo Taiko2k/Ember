@@ -129,6 +129,26 @@ impl Show {
         (self.phase == Phase::Playing).then(|| self.sound.level())
     }
 
+    pub fn broken(&self) -> bool {
+        self.trouble.is_some()
+    }
+
+    /// A sound file has been looked at, and can be heard.
+    pub fn opened(&self) -> bool {
+        self.trouble.is_none() && !matches!(self.phase, Phase::Empty | Phase::Opening)
+    }
+
+    /// Only without a film: it has come to its end.
+    pub fn over(&self) -> bool {
+        self.over
+    }
+
+    /// From the start.
+    pub fn again(&mut self) {
+        self.wanted = true;
+        self.go_to(0.0);
+    }
+
     /// It can't be played, or there is no moving picture in it.
     pub fn failed(&self) -> bool {
         self.trouble.is_some() || self.film.is_none()
@@ -161,7 +181,7 @@ impl Show {
         } else {
             self.wanted = true;
             if self.over {
-                self.go_to(0.0);
+                self.again();
             }
         }
         self.touch.pressed();

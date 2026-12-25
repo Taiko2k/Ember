@@ -2,7 +2,7 @@
 //! sound unless something else can be heard. For previews: sweeping over many files starts no film,
 //! only looks at what they are, one at a time; and the program of the last film has ended before the
 //! next one starts. What plays is the same
-//! [`Show`] as in a hand.
+//! [`Show`] as in a hand. A sound file plays the same way, only without a picture.
 
 use std::path::{Path, PathBuf};
 use std::sync::Weak;
@@ -11,12 +11,15 @@ use halcyon_proto::DEFAULT_MEDIA_VOLUME;
 
 use super::known::Looks;
 use super::{Film, Shared, Shown, Soft, Stores};
-use crate::files::player::Show;
+use crate::files::look::Kind;
+use crate::files::{player::Show, preview};
 use crate::sound::player::Player;
 
 /// It must be wanted for so long before anyone looks at the file, and before it starts, s.
 const LOOK: f64 = 0.02;
 const REST: f64 = 0.1;
+/// A sound file is there at once, and a sweep over a list of songs should not be heard.
+const REST_SOUND: f64 = 0.25;
 /// Longest side of the picture, px.
 const LARGEST: u32 = 768;
 /// It floats without a frame: its corners are cut like those of the still picture (the dashboard's
@@ -70,8 +73,15 @@ impl Hover {
             (self.file, self.failed) = (file.map(|f| (f.into(), now)), false);
         }
         let Some((path, since)) = &self.file else { return };
+        let sound_only = preview::kind(path) == Kind::Audio;
         let Some(show) = &mut self.show else {
-            if self.failed || now - since < LOOK {
+            if self.failed || now - since < if sound_only { REST_SOUND } else { LOOK } {
+                return;
+            }
+            if sound_only {
+                let mut sound = (self.sound)();
+                sound.fade_to(0.0);
+                self.show = Some(Show::with(path, None, sound));
                 return;
             }
             // What can't be found out now the film finds out itself, and says why not.
@@ -89,7 +99,10 @@ impl Hover {
         };
         show.fade_to(if quiet { 0.0 } else { self.volume });
         show.step(now);
-        if show.failed() {
+        if sound_only && show.over() {
+            show.again();
+        }
+        if if sound_only { show.broken() } else { show.failed() } {
             (self.show, self.failed) = (None, true);
         }
     }
@@ -107,6 +120,11 @@ impl Hover {
 
     pub fn shown(&self) -> Option<Shown> {
         self.show.as_ref()?.shown()
+    }
+
+    /// It plays, with a picture or without one.
+    pub fn plays(&self) -> bool {
+        self.show.as_ref().is_some_and(|s| if s.is_film() { s.shown().is_some() } else { s.opened() })
     }
 
     pub fn length(&self) -> Option<f64> {
@@ -313,6 +331,35 @@ mod tests {
         let mut r = rig();
         r.until(&p, "plays", |s| s.part() > 0.5);
         assert!(r.s.show.as_ref().is_some_and(|s| !s.sounds() && s.loud().is_none()));
+    }
+
+    #[test]
+    fn a_sound_file_is_heard_after_a_rest_and_goes_round() {
+        let d = Folder::new("hover-song");
+        let Some(p) = d.make("a.wav", "-f lavfi -i sine=d=1.2") else { return };
+        let mut r = rig();
+        let loud = |s: &Hover| s.show.as_ref().and_then(Show::loud);
+        (0..20).for_each(|_| r.frame(Some(&p)));
+        assert!(r.s.show.is_none(), "a sweep is not heard");
+        let default = f32::from(DEFAULT_MEDIA_VOLUME) / 100.0;
+        r.until(&p, "is heard", |s| s.plays() && loud(s) == Some(default));
+        assert!(r.s.shown().is_none() && r.s.length().is_some_and(|l| (l - 1.2).abs() < 0.05));
+        for _ in 0..2 {
+            r.until(&p, "comes to its end", |s| s.part() > 0.7);
+            r.until(&p, "is heard again", |s| (0.05..0.4).contains(&s.part()) && loud(s) == Some(default));
+        }
+        r.quiet = true;
+        r.frame(Some(&p));
+        assert_eq!(loud(&r.s), Some(0.0), "it gives way");
+        r.frame(None);
+        assert!(!r.s.plays() && !r.s.leaves.is_empty(), "the sound fades");
+        (0..30).for_each(|_| r.frame(None));
+        assert!(r.s.leaves.is_empty());
+        let bad = d.0.join("bad.mp3");
+        std::fs::write(&bad, [7; 4000]).unwrap();
+        r.until(&bad, "gives up", |s| s.failed);
+        (0..100).for_each(|_| r.frame(Some(&bad)));
+        assert!(r.s.show.is_none());
     }
 
     #[test]

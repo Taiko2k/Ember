@@ -47,6 +47,11 @@ pub fn human(bytes: u64) -> String {
     if unit == "bytes" || v >= 100.0 { format!("{v:.0} {unit}") } else { format!("{v:.1} {unit}") }
 }
 
+/// Of a file, by its name.
+pub fn kind(file: &Path) -> Kind {
+    at_first(&[file.into()], None).kind
+}
+
 /// What the names tell. `was`: what is known about them already, as from another name.
 pub fn at_first(files: &[PathBuf], was: Option<&About>) -> About {
     let folder = files.len() == 1 && was.is_some_and(|w| w.kind == Kind::Folder);

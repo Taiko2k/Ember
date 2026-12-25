@@ -304,10 +304,12 @@ struct Large {
     failed: bool,
 }
 
-/// What the page is told about a film in the preview. Its picture is laid over the still one.
+/// What the page is told about a film or a song in the preview. A film's picture is laid over the
+/// still one.
 #[derive(Clone, Debug, PartialEq)]
 struct Playing {
-    size: (u32, u32),
+    /// None: only sound.
+    size: Option<(u32, u32)>,
     seconds: Option<f64>,
     /// How far it is, in steps that can be seen.
     part: f64,
@@ -652,7 +654,7 @@ impl Browser {
         // Nobody's preview is in front of a drawer that is being used.
         let free = self.seen && (!self.on_drawer || self.dragged.is_some());
         let want = self.wanted.iter().flatten().next().filter(|_| free).cloned();
-        self.film.step(want.as_deref().filter(|f| preview::at_first(&[f.to_path_buf()], None).kind == Kind::Video), now, self.quiet, stores);
+        self.film.step(want.as_deref().filter(|f| matches!(preview::kind(f), Kind::Video | Kind::Audio)), now, self.quiet, stores);
         let files = want.is_some();
         match want {
             Some(file) => {
@@ -687,10 +689,10 @@ impl Browser {
             self.large_loader.ask(PAGE, &l.file, What::Full);
         }
         if let Some(l) = &mut self.large {
-            let playing = self.film.shown().map(|s| {
+            let playing = self.film.plays().then(|| {
                 let seconds = self.film.length();
                 let step = seconds.map_or(1.0, |s| LINE_S / s).max(1.0 / LINE);
-                Playing { size: s.size, seconds, part: (self.film.part() / step).floor() * step }
+                Playing { size: self.film.shown().map(|s| s.size), seconds, part: (self.film.part() / step).floor() * step }
             });
             if l.film != playing || l.failed != self.film.failed() {
                 (l.film, l.failed) = (playing, self.film.failed());
@@ -784,7 +786,7 @@ impl Browser {
     /// file's icon for it.
     fn mark(&self) -> Option<Shot> {
         let l = self.large.as_ref()?;
-        self.still().or_else(|| Some((l.about.kind.icon().into(), l.film.as_ref()?.size)))
+        self.still().or_else(|| Some((l.about.kind.icon().into(), l.film.as_ref()?.size?)))
     }
 
     fn large_json(&self) -> Json {
@@ -796,15 +798,15 @@ impl Browser {
         }
         let Some(l) = &self.large else { return json!({}) };
         // Nothing may look out from behind the film.
-        let hidden = l.film.as_ref().is_some_and(|f| self.still().is_none_or(|(_, s)| {
+        let hidden = l.film.as_ref().and_then(|f| f.size).is_some_and(|size| self.still().is_none_or(|(_, s)| {
             let shape = |s: (u32, u32)| s.0 as f32 / s.1.max(1) as f32;
-            (shape(s) / shape(f.size) - 1.0).abs() > 0.02
+            (shape(s) / shape(size) - 1.0).abs() > 0.02
         }));
         json!({
             "name": l.about.name, "label": l.about.label, "size": l.about.size, "date": l.date,
             "icon": l.about.kind.icon(), "tint": hex(l.about.kind),
             "image": self.mark().map(|(id, (w, h))| json!({ "id": id, "w": w, "h": h, "hidden": hidden })),
-            "film": l.about.kind == Kind::Video, "part": l.film.as_ref().map_or(0.0, |f| f.part),
+            "film": matches!(l.about.kind, Kind::Video | Kind::Audio), "part": l.film.as_ref().map_or(0.0, |f| f.part),
             // Empty: it will never be known.
             "length": l.film.as_ref().map(|f| f.seconds.map(super::look::player::time).unwrap_or_default()).or_else(|| l.failed.then(String::new)),
             "pending": !l.looked && l.about.kind.has_picture() && self.mark().is_none(),
@@ -1921,6 +1923,31 @@ mod tests {
         let (now, icons, stores) = (r.now, r.files.icons.clone(), r.files.stage.stores.clone());
         r.files.browser.frame_large(&icons, &stores, now);
         assert!(r.files.browser.large.is_none());
+    }
+
+    #[test]
+    fn a_song_under_the_laser_plays_in_the_preview() {
+        let mut r = Rig::new("preview-song");
+        let made = crate::film::tests::Folder::new("preview-song");
+        let Some(p) = made.make("a.wav", "-f lavfi -i sine=d=2") else { return };
+        let frame = |r: &mut Rig, file: Option<PathBuf>| {
+            r.now += 1.0 / 90.0;
+            r.files.browser.dragged = file;
+            let (now, icons, stores) = (r.now, r.files.icons.clone(), r.files.stage.stores.clone());
+            r.files.browser.frame_large(&icons, &stores, now);
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        for _ in 0..4000 {
+            frame(&mut r, Some(p.clone()));
+            if r.files.browser.large_json()["part"].as_f64() > Some(0.2) {
+                break;
+            }
+        }
+        let j = r.files.browser.large_json();
+        assert!(j["film"] == true && j["part"].as_f64() > Some(0.2) && j["image"].is_null() && j["length"] == "0:02", "{j}");
+        assert!(r.files.preview_film().is_none(), "nothing is laid over the icon");
+        (0..60).for_each(|_| frame(&mut r, None));
+        assert!(!r.files.browser.film.plays() && r.files.browser.large.is_none());
     }
 
     #[test]

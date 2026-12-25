@@ -671,7 +671,8 @@ struct File {
     image: Option<Image>,
     /// It may still get a picture.
     pending: bool,
-    /// A video: the host plays it in the picture's place. How far it is (0 to 1), and how long.
+    /// A video, which the host plays in the picture's place, or a sound file. How far it is (0 to 1),
+    /// and how long.
     film: bool,
     part: f32,
     length: Option<String>,
@@ -738,7 +739,7 @@ impl Preview {
             ui.icon(area, &f.icon, LARGE_ICON, Some(if f.pending { "#00000000" } else { &f.tint }));
         }
         // Always there, so that nothing moves when a film starts.
-        let w = picture.map_or(0.0, |p| p.1);
+        let w = picture.map_or(LARGE_ICON, |p| p.1);
         let line = ui.add(column, Div::new().size(w, 3.0).no_shrink().margin_xy(0.0, LARGE_STEP));
         if f.film && f.part > 0.0 {
             let color = |c: &str| Fill::Solid(Rgba::from_hex(c).unwrap());
@@ -757,7 +758,7 @@ impl Preview {
         }
         // Until the length of a film is known, its place is kept.
         let length = f.length.as_deref().unwrap_or(if f.film { "–:––" } else { "" });
-        let day = f.date.split(',').next().filter(|_| !f.film && own >= 420.0).unwrap_or_default();
+        let day = f.date.split(',').next().filter(|_| (!f.film || f.icon == "file:audio") && own >= 420.0).unwrap_or_default();
         let facts: Vec<&str> = [&f.label, length, &f.size, day].into_iter().filter(|s| !s.is_empty()).collect();
         let style = TextStyle { color: ui.text_style("row_title").color.with_alpha(0.92), weight: 500, size: LARGE_FACTS, ..ui.text_style("help") };
         ui.label_styled(text, &facts.join("  ·  "), style, 0.0, false);

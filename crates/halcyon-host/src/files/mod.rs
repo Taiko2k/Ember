@@ -62,7 +62,7 @@ pub mod player;
 mod playing;
 mod printer;
 mod scaffolds;
-mod preview;
+pub mod preview;
 mod shown;
 mod spacing;
 mod target;
