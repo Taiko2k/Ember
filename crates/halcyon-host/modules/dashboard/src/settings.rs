@@ -72,7 +72,29 @@ pub struct Agents {
     /// Those that are on.
     pub agents_on: Vec<String>,
     pub agents: Vec<AgentChoice>,
+    /// Those that Ollama has on this computer; none before it was asked.
+    pub local_models: Option<Vec<LocalModel>>,
+    /// The one that the local agent uses.
+    pub local_model: Option<String>,
 }
+
+/// A model for the local agent.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct LocalModel {
+    pub name: String,
+    pub sees: bool,
+}
+
+impl LocalModel {
+    /// Without where it was loaded from.
+    fn label(&self) -> &str {
+        let name = self.name.rsplit('/').next().unwrap_or(&self.name);
+        name.strip_suffix(":latest").unwrap_or(name)
+    }
+}
+
+/// So many fit on the page.
+const MODELS: usize = 6;
 
 impl Agents {
     fn on(&self, id: &str) -> bool {
@@ -183,6 +205,7 @@ pub struct Page {
     skies: Vec<(Id, bool)>,
     agents: Agents,
     agent_buttons: Vec<(Id, String)>,
+    model_buttons: Vec<(Id, String)>,
     language_buttons: Vec<(Id, Preference)>,
     volume_sliders: Vec<(Id, Id, Volume)>,
     volume_drag: Option<(Hand, Id)>,
@@ -216,6 +239,7 @@ impl Page {
             skies: Vec::new(),
             agents: Agents::default(),
             agent_buttons: Vec::new(),
+            model_buttons: Vec::new(),
             language_buttons: Vec::new(),
             volume_sliders: Vec::new(),
             volume_drag: None,
@@ -267,6 +291,7 @@ impl Page {
             self.switches.clear();
             self.skies.clear();
             self.agent_buttons.clear();
+            self.model_buttons.clear();
             self.language_buttons.clear();
             self.volume_sliders.clear();
             self.volume_drag = None;
@@ -338,7 +363,7 @@ impl Page {
     }
 
     fn interactive(&self, id: Id) -> bool {
-        self.switches.iter().any(|(i, _)| *i == id) || self.skies.iter().any(|(i, _)| *i == id) || self.agent_buttons.iter().any(|(i, _)| *i == id)
+        self.switches.iter().any(|(i, _)| *i == id) || self.skies.iter().any(|(i, _)| *i == id) || self.agent_buttons.iter().chain(&self.model_buttons).any(|(i, _)| *i == id)
             || self.language_buttons.iter().any(|(i, _)| *i == id)
             || self.volume_sliders.iter().any(|(i, _, _)| *i == id)
     }
@@ -449,6 +474,18 @@ impl Page {
                             id: CommandId(0),
                             kind: CommandKind::SetSetting { key: KEY.into(), value_json: serde_json::json!({ "language": language }).to_string() },
                         });
+                        self.feedback(out, hand, true);
+                    }
+                    if let Some((_, model)) = self.model_buttons.iter().find(|(i, _)| *i == id)
+                        && self.agents.local_model.as_ref() != Some(model)
+                    {
+                        let model = model.clone();
+                        out.commands.push(Command {
+                            id: CommandId(0),
+                            kind: CommandKind::SetSetting { key: KEY.into(), value_json: serde_json::json!({ "local_model": model }).to_string() },
+                        });
+                        self.agents.local_model = Some(model);
+                        self.rebuild = true;
                         self.feedback(out, hand, true);
                     }
                     if let Some((_, agent)) = self.agent_buttons.iter().find(|(i, _)| *i == id) {
@@ -571,6 +608,48 @@ impl Page {
             ui.label_styled(id, &a.name, name, 0.0, false);
             self.agent_buttons.push((id, a.id.clone()));
         }
+        if self.agents.on("local") {
+            self.model_choices(card);
+        }
+    }
+
+    /// The models for the local agent, below each other: their names are long.
+    fn model_choices(&mut self, card: Id) {
+        let ui = &mut self.ui;
+        let language = self.values.ui_language;
+        let Some(models) = &self.agents.local_models else { return };
+        ui.label(card, &language.text("settings-local-model"), "card_row");
+        let help = ui.text_style("card_help");
+        if models.is_empty() {
+            ui.label_styled(card, &language.text("settings-local-model-none"), help, 0.0, true);
+            return;
+        }
+        let used = |m: &&LocalModel| self.agents.local_model.as_ref() == Some(&m.name);
+        // The one in use is always among them.
+        let mut shown: Vec<_> = models.iter().take(MODELS).collect();
+        if let Some(m) = models.iter().skip(MODELS).find(used) {
+            shown[MODELS - 1] = m;
+        }
+        let list = ui.add(card, Div::new().col().w_pct(1.0).gap(ui.dim("space.xs")));
+        for m in shown {
+            let button = Div::new().row().items(Align::CENTER).w_pct(1.0).h(36.0).pad_xy(ui.dim("space.sm"), 0.0).radius(ui.dim("radius.md")).press(ui.fill("press_fill")).lift(LIFT);
+            let button = if used(&m) {
+                button.fill(ui.fill("selected_fill")).border(2.0, ui.color("selected_border"))
+            } else {
+                button.border(1.0, ui.color("card_rule"))
+            };
+            let id = ui.add(list, button);
+            let text = if m.sees { m.label().to_string() } else { format!("{} · {}", m.label(), language.text("settings-local-model-blind")) };
+            let mut name = help.clone();
+            name.color = ui.color("text");
+            ui.label_styled(id, &text, name, 0.0, false);
+            self.model_buttons.push((id, m.name.clone()));
+        }
+        if models.len() > MODELS {
+            let mut args = FluentArgs::new();
+            args.set("count", models.len() - MODELS);
+            ui.label_styled(card, &language.message("settings-local-model-more", Some(&args)), help, 0.0, true);
+        }
     }
 
     fn language_choices(&mut self, card: Id) {
@@ -611,6 +690,7 @@ impl Page {
         self.switches.clear();
         self.skies.clear();
         self.agent_buttons.clear();
+        self.model_buttons.clear();
         self.language_buttons.clear();
         self.volume_sliders.clear();
         self.volume_drag = None;
@@ -991,5 +1071,34 @@ mod tests {
         show(&mut p);
         assert_eq!(p.page.skies.len(), 1);
         assert!(!p.page.skies[0].1);
+    }
+
+    #[test]
+    fn the_local_agent_s_model_is_chosen_from_a_list() {
+        let mut p = Panels::default();
+        let tell = |on: &[&str], n: usize, used: &str| {
+            let models: Vec<_> = (0..n).map(|i| serde_json::json!({ "name": format!("hf.co/someone/m{i}:latest"), "sees": i != 1 })).collect();
+            let agents = [("codex", "Codex"), ("local", "Local")].map(|(id, name)| serde_json::json!({ "id": id, "name": name, "installed": true }));
+            settings(&serde_json::json!({ "agents_on": on, "agents": agents, "local_models": models, "local_model": used }).to_string())
+        };
+        let mut out = Output::default();
+        p.page.toggle();
+        p.event(&tell(&["codex"], 3, "m"), &mut out);
+        p.page.build();
+        assert!(p.page.model_buttons.is_empty(), "only while the local agent is on");
+        // The one in use is shown, however many there are.
+        p.event(&tell(&["local"], 9, "hf.co/someone/m8:latest"), &mut out);
+        p.page.build();
+        assert_eq!((p.page.model_buttons.len(), p.page.model_buttons[MODELS - 1].1.as_str()), (MODELS, "hf.co/someone/m8:latest"));
+        assert_eq!(p.page.agents.local_models.as_ref().unwrap()[2].label(), "m2");
+        p.page.ui.layout();
+        for i in [5, 2] {
+            let r = p.page.ui.rect(p.page.model_buttons[i].0);
+            click(&mut p, PAGE, (r.x + r.w * 0.5, r.y + r.h * 0.5), &mut out);
+        }
+        assert_eq!(set_settings(&out), [r#"{"local_model":"hf.co/someone/m2:latest"}"#]);
+        p.event(&tell(&["local"], 0, ""), &mut out);
+        p.page.build();
+        assert!(p.page.model_buttons.is_empty());
     }
 }

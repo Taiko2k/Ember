@@ -67,6 +67,8 @@ pub enum Subject {
     /// A folder in memory, with the files that go into it.
     Folder(String, Vec<PathBuf>),
     Gizmo(String),
+    /// In the file manager: the folder it shows, and the file, folder or place under the laser.
+    Page { folder: PathBuf, item: Option<PathBuf> },
 }
 
 /// Looks at a file object, on a thread.
@@ -92,6 +94,14 @@ fn describe(s: &Subject) -> Seen {
         Subject::Files(f) => Seen::only(format!("{} files. Only their names are known:\n{}", f.len(), names(f))),
         Subject::Text(n, t) => Seen::only(format!("The text \"{n}\", which says:\n{}", cut(t))),
         Subject::Folder(n, f) => Seen::only(format!("The folder \"{n}\", not saved yet, with {} files. Only their names are known:\n{}", f.len(), names(f))),
+        Subject::Page { folder, item: None } => {
+            let seen = file(folder);
+            Seen::only(format!("The file manager, which shows the folder {}. The laser is on no file. {}", folder.display(), seen.text))
+        }
+        Subject::Page { folder, item: Some(item) } => {
+            let seen = file(item);
+            Seen { text: format!("In the file manager, which shows the folder {}: {}", folder.display(), seen.text), ..seen }
+        }
         Subject::Gizmo(n) => Seen::only(format!("A tool of Halcyon called \"{n}\". No picture of it is attached.")),
     }
 }
@@ -102,7 +112,10 @@ fn file(p: &Path) -> Seen {
     if m.is_dir() {
         let mut all: Vec<PathBuf> = std::fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| !name(p).starts_with('.')).take(10_000).collect();
         all.sort();
-        return Seen::only(format!("The folder \"{n}\" with {} files and folders. Only their names are known:\n{}", all.len(), names(&all)));
+        let folders = all.iter().filter(|p| p.is_dir()).count();
+        let list = all.iter().take(MOST_NAMES).map(|p| if p.is_dir() { format!("{}/", name(p)) } else { name(p) }).collect::<Vec<_>>().join("\n");
+        let more = if all.len() > MOST_NAMES { format!("\nand {} more", all.len() - MOST_NAMES) } else { String::new() };
+        return Seen::only(format!("The folder \"{n}\" with {folders} folders and {} files. Only their names are known; those of folders end in /:\n{list}{more}", all.len() - folders));
     }
     let unread = || Seen::only(format!("The file \"{n}\", {} bytes. You can't see what is in it.", m.len()));
     if !m.is_file() || m.len() > LARGEST_FILE {
@@ -214,7 +227,13 @@ mod tests {
         let c = one("c.png");
         assert!(c.text.contains("3200 x 100") && c.picture.is_some_and(|p| p.starts_with("iVBOR")));
         let all = describe(&Subject::Files(vec![d.clone()])).text;
-        assert!(all.contains("a.txt\nb.bin\nc.png\nsub") && !all.contains(".hidden"), "{all}");
+        assert!(all.contains("1 folders and 3 files") && all.contains("a.txt\nb.bin\nc.png\nsub/") && !all.contains(".hidden"), "{all}");
+        // In the file manager: the folder, or what the laser is on in it.
+        let page = |item: Option<&str>| describe(&Subject::Page { folder: d.clone(), item: item.map(|n| d.join(n)) });
+        let shown = d.display().to_string();
+        assert!(page(None).text.contains(&shown) && page(None).text.contains("c.png\nsub/"), "{}", page(None).text);
+        assert!(page(Some("a.txt")).text.contains(&shown) && page(Some("a.txt")).text.ends_with("Grüße"));
+        assert!(page(Some("c.png")).picture.is_some());
         std::fs::remove_dir_all(d).unwrap();
         assert!(cut(&"ä".repeat(LONGEST_TEXT + 1)).contains("goes on"));
     }

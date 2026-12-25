@@ -458,8 +458,12 @@ fn run_inner(
     let mut host_pressed = [None; 2];
     let mut voice: Option<VoiceCtl> = make_voice(args, model_flow.size());
     let start_backend = settings.effective().agent_backend;
+    if start_backend == Backend::Local {
+        settings.local_model_given = args.agent_model.clone();
+    }
+    let mut local_models = crate::agent::local::Models::default();
     let mut team = Team::default();
-    team.sync(settings.effective().agents_on, start_backend, |b| make_agent(args, b, b == start_backend));
+    team.sync(settings.effective().agents_on, start_backend, |b| make_agent(args, b, b == start_backend, settings.local_model()));
     if let Some(o) = orbs.as_mut() {
         o.sync(settings.effective().agents_on);
     }
@@ -2542,6 +2546,13 @@ fn run_inner(
             notices.set_for(crate::input::voice::NOTICE_KEY, n, Instant::now() + NOTICE_SECS);
             haptics.pulse(1, Haptic::Hover);
         }
+        if visible && !args.fake_agent && team.get(Backend::Local).is_some()
+            && let Some(list) = local_models.poll().map(Some)
+            && settings.local_models != list
+        {
+            settings.local_models = list;
+            modules.broadcast(Topic::Bridge, Event::BusSignal { name: crate::panels::settings::SIGNAL.into(), body: settings.to_json() });
+        }
         team.poll(now_i, |_, a, p| {
             if let Some(n) = a.take_notice() {
                 notices.set_for(crate::agent::NOTICE_KEY, n, Instant::now() + NOTICE_SECS);
@@ -2854,8 +2865,11 @@ fn run_inner(
                                 files.set_media_volume(new.media_volume);
                                 crate::panels::settings::apply_feedback(&new, &args.sound, &mut haptics);
                                 // Those that stay on keep their conversation; one that goes off ends its process.
-                                if team.sync(new.agents_on, new.agent_backend, |b| make_agent(args, b, b == start_backend)) {
+                                if team.sync(new.agents_on, new.agent_backend, |b| make_agent(args, b, b == start_backend, settings.local_model())) {
                                     log::info!("[agent] on: {:?}, talking to {:?}", new.agents_on.iter().collect::<Vec<_>>(), team.selected());
+                                }
+                                if let (Some(a), Some(m)) = (team.get_mut(Backend::Local), settings.local_model()) {
+                                    a.use_model(m);
                                 }
                                 if let Some(o) = orbs.as_mut() {
                                     o.sync(new.agents_on);
@@ -3957,7 +3971,7 @@ fn describe_target(
 
 /// The agent (its process starts on the first request). `--agent-model` is for the one selected
 /// at start (`at_start`): the others would not know the model.
-fn make_agent(args: &Args, backend: Backend, at_start: bool) -> Agent {
+fn make_agent(args: &Args, backend: Backend, at_start: bool, local_model: Option<&str>) -> Agent {
     let a = Agent::new(AgentCfg {
         fake: args.fake_agent.then(|| args.agent_script.clone()),
         backend,
@@ -3965,7 +3979,7 @@ fn make_agent(args: &Args, backend: Backend, at_start: bool) -> Agent {
         binary: match backend { Backend::Codex => args.codex.clone(), Backend::Claude => args.claude.clone(), Backend::Gemini | Backend::Qwen | Backend::Local => None },
         cwd: args.agent_cwd.clone(),
         allowed_tools: args.agent_allow.clone(),
-        model: args.agent_model.clone().filter(|_| at_start),
+        model: if backend == Backend::Local { local_model.map(Into::into) } else { args.agent_model.clone().filter(|_| at_start) },
     });
     log::info!("[agent] {}", if args.fake_agent { format!("fake: replaying {}", args.agent_script.display()) } else { format!("{:?} headless on the first voice request", backend) });
     a

@@ -123,6 +123,8 @@ Real run: `tools/halcyon-host-run.sh` (add `--fake-agent` to avoid spending usag
       file manager, too. Ask "and what is left of that?" without pointing at anything new. Forget clears the bubbles.
 - [ ] **Graphics memory.** The bar at the end of the status row (AMD only) follows the System page. It fills within 2 s of a
       model loading, is amber from 80% and red from 92%, and is readable at a small dashboard size.
+- [ ] **Its model.** With Local on, the Agents card lists the models of Ollama. Choose another one while it is loaded: the graphics memory bar falls, the next answer comes from the new one, and it is still chosen after a restart.
+- [ ] **The folder on show.** With the file manager open, point at an empty spot of it and ask the local agent what is in this folder; then at a file.
 - [ ] **Local agent and stutter.** In a game or a moving scene: ask it about a window, once right after switching it on (the
       model loads) and once more. Watch for stutter while it loads, while it reads the picture and while it writes. The log
       has the times of each part (`[agent] local: ...`), but nothing of what was said.
@@ -325,6 +327,7 @@ does, in every state and during a launch, and `cost_of_the_photo_printer -- --ig
 - [ ] It turns freely in the hand. Let go with its back to you, it turns around; seen from the side, it stays.
 - [ ] Press each cartridge: it rises, and its callout opens on the left with a line to it. A second press, or another one, closes it. The small empty bay is as easy to hit.
 - [ ] The menu button is easy to hit, and never Print by mistake.
+- [ ] From where you stand, drag a folder out of the file manager with the trigger and let go with the laser on the printer: it is connected. The same with a folder held with the grip: its bay lights up, and letting go of the grip connects it.
 - [ ] Print by button, and by holding A and speaking to it. A text file on the Prompt cartridge works too.
 - [ ] The picture develops in the window (ComfyUI's preview), the tube fills and the number counts down.
 - [ ] Each picture is shot out to the right within a second, never towards you, and is a file like any other then. It can be caught on its way.

@@ -120,7 +120,7 @@ impl Files {
             (_, true) => "Add to folder",
             _ => "Connect",
         });
-        let release = join.or(page).unwrap_or("Let go");
+        let release = join.or(page).or(self.aimed_input(hand).map(|_| "Connect")).unwrap_or("Let go");
         if self.by_trigger(hand) {
             // So only A presses.
             out.add(Button::Trigger, Way::Release, release);

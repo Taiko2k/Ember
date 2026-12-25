@@ -977,6 +977,18 @@ impl Files {
         self.browser.folder_at(on).map(Path::to_path_buf)
     }
 
+    /// For an agent: the file under this hand's laser and the folder on show, or only that folder.
+    pub(super) fn on_shown_page(&self, hand: usize) -> Option<crate::agent::sight::Subject> {
+        let b = &self.browser;
+        let on = b.spots.get(hand)?.as_ref()?.on;
+        let item = match on {
+            On::Item(i) => b.rows.get(i).map(|r| r.entry.path.clone()),
+            On::Shown => None,
+            On::Crumb(_) | On::Place(_) => b.folder_at(on).filter(|f| *f != b.folder).map(Path::to_path_buf),
+        };
+        Some(crate::agent::sight::Subject::Page { folder: b.folder.clone(), item })
+    }
+
     /// Shows a file in the large preview in front of the system icons, or takes it away. The gun's
     /// file wins over the one under the laser.
     pub fn show_preview(&mut self, owner: PreviewOwner, file: Option<PathBuf>) {

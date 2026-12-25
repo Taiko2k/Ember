@@ -197,7 +197,8 @@ impl Files {
             return if fits { Glow::Lit } else { Glow::Dim };
         }
         let meets = self.meets.iter().flatten().any(|m| m.to == id && matches!(node, Node::Input(i) if m.inputs.contains(&i)));
-        if meets { Glow::Lit } else { Glow::Idle }
+        let aimed = (0..2).any(|h| self.aimed_input(h).is_some_and(|(to, i)| to == id && node == Node::Input(i)));
+        if meets || aimed { Glow::Lit } else { Glow::Idle }
     }
 
     /// The wire of a hand's drag, or one that springs back. `end`: where its laser ends.

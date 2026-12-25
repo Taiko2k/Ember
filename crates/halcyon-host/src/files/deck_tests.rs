@@ -527,3 +527,61 @@ fn where_there_are_no_models_it_is_a_sheet() {
     assert!(object.distance(r.body(id).pos) > 0.1);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// A hand 1.5 m in front of the machine, with its laser on a place of that.
+fn from_afar(r: &Rig, id: u32, at: [f32; 2]) -> Pose {
+    let b = r.body(id);
+    (b.pos + b.rot * Vec3::new(at[0], at[1], 1.5), b.rot)
+}
+
+#[test]
+fn a_folder_is_given_to_it_with_the_laser_from_afar() {
+    let (mut r, id, root) = printer("afar");
+    let comfy = root.join("ComfyUI");
+    std::fs::create_dir_all(&comfy).unwrap();
+    let i = gizmo(&mut r, id).input("environment").unwrap();
+    let given = |r: &mut Rig| matches!(&gizmo(r, id).inputs[i].value, Value::Files(f) if f[..] == [comfy.clone()]);
+    // On its bay, and anywhere on the front, as nothing else takes a folder.
+    for (at, fits) in [(bay(3), true), ([0.0, 0.0], true), (bay(0), false)] {
+        // Dragged out of the file manager with the trigger.
+        let out = r.files.add(vec![comfy.clone()], Vec3::new(1.0, 1.0, 0.0), Some(EYE), State::Transient { hand: 1, tip: None }, r.now, Some((browser::PAGE, comfy.clone())));
+        r.files.objects.get_mut(&out).unwrap().about.kind = Kind::Folder;
+        r.files.node = Some(NodeDrag { out: Some(out), ..NodeDrag::new(1, browser::PAGE, Node::Copy, r.now) });
+        let hand = from_afar(&r, id, at);
+        r.files.catch_wire(1, hand, 9.0);
+        r.files.released(r.now, false, Some(hand));
+        assert_eq!(given(&mut r), fits, "dragged to {at:?}");
+        r.files.set_input(id, i, Value::None, None);
+        r.files.objects.remove(&out);
+
+        // Held with the grip.
+        let held = r.real(vec![comfy.clone()], Vec3::new(1.0, 1.0, 0.0));
+        r.files.objects.get_mut(&held).unwrap().about.kind = Kind::Folder;
+        r.files.hands[1] = Some(hand);
+        r.files.objects.get_mut(&held).unwrap().body.hold(1, hand, object::AT_HAND, Quat::IDENTITY);
+        r.files.gripping[1] = true;
+        let beam = r.files.aim_held(1, hand, None);
+        assert_eq!((beam.is_some(), r.files.glow(id, Node::Input(i)) == Glow::Lit), (fits, fits), "held at {at:?}");
+        r.files.grip_up(1);
+        assert_eq!(given(&mut r), fits, "held at {at:?}");
+        assert!(r.files.objects[&held].body.holder().is_none());
+        r.files.set_input(id, i, Value::None, None);
+        r.files.objects.remove(&held);
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_question_that_is_only_a_title_is_drawn() {
+    let (mut r, id, root) = printer("title");
+    let environment = gizmo(&mut r, id).input("environment");
+    for text in ["ComfyUI: ", "", "Starting"] {
+        gizmo(&mut r, id).needs = Some(Needs { input: environment, text: text.into(), actions: vec![choice("yes", "Yes")] });
+        r.files.reshape(id);
+        r.run(&[], 2);
+        for (side, ..) in r.files.objects[&id].beside(None).into_iter().flatten() {
+            r.files.look.side(&side);
+        }
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}

@@ -48,6 +48,7 @@ use halcyon_l10n::{Language, Preference, system_language};
 use halcyon_proto::{DEFAULT_MEDIA_VOLUME, DEFAULT_SYSTEM_VOLUME};
 use serde::{Deserialize, Serialize};
 
+use crate::agent::local::Model;
 use crate::agent::{AgentSet, Backend};
 
 pub const VERSION: u32 = 1;
@@ -172,11 +173,14 @@ struct Components {
     agents: Option<AgentSet>,
     /// A [`Backend::id`]; unknown names count as unset.
     agent_backend: String,
+    /// The local agent's model, by Ollama's name (unset: the best one there is).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    local_model: Option<String>,
 }
 
 impl Components {
     fn of(v: &Values) -> Self {
-        Self { agent: !v.agents_on.is_empty(), agents: Some(v.agents_on), agent_backend: v.agent_backend.id().into() }
+        Self { agent: !v.agents_on.is_empty(), agents: Some(v.agents_on), agent_backend: v.agent_backend.id().into(), local_model: None }
     }
 
     fn on(&self) -> AgentSet {
@@ -242,7 +246,7 @@ fn parse_voice_size(text: &str) -> Option<halcyon_voice::models::ModelSize> {
     toml::from_str::<File>(text).ok()?.voice_model_size.as_deref().and_then(halcyon_voice::models::ModelSize::parse)
 }
 
-fn render(v: &Values, audio: &[Option<String>; 2], voice_size: Option<halcyon_voice::models::ModelSize>) -> String {
+fn render(v: &Values, audio: &[Option<String>; 2], voice_size: Option<halcyon_voice::models::ModelSize>, local_model: Option<&str>) -> String {
     let f = File {
         version: VERSION,
         language: v.language,
@@ -253,7 +257,7 @@ fn render(v: &Values, audio: &[Option<String>; 2], voice_size: Option<halcyon_vo
         halcyon_screenshot_shortcut: v.screenshot_shortcut,
         halcyon_web_covers: v.web_covers,
         voice_model_size: voice_size.map(|m| m.as_str().to_string()),
-        components: Components::of(v),
+        components: Components { local_model: local_model.map(Into::into), ..Components::of(v) },
         feedback: Feedback { sounds: v.sounds, system_volume: v.system_volume, media_volume: v.media_volume, key_sounds: v.key_sounds, hover_haptics: v.hover_haptics },
     };
     let body = toml::to_string(&f).unwrap_or_default();
@@ -309,6 +313,11 @@ pub struct Store {
     overrides: Overrides,
     /// Agents whose binary was given on the command line (they need not be on PATH).
     pub given_agents: Vec<Backend>,
+    local_model: Option<String>,
+    /// `--agent-model` for the local agent, until another one is chosen.
+    pub local_model_given: Option<String>,
+    /// What Ollama has, as last heard.
+    pub local_models: Option<Vec<Model>>,
     afterglow_unavailable: bool,
     /// The file is from a newer Halcyon: never overwritten.
     read_only: bool,
@@ -321,7 +330,7 @@ pub struct Store {
 impl Store {
     /// Loads the file (missing: defaults). Problems are logged, never fatal.
     pub fn load(path: Option<PathBuf>, overrides: Overrides) -> Self {
-        let mut s = Store { system_language: system_language(), path, saved: Values::default(), audio: [None, None], voice_size: None, overrides, given_agents: Vec::new(), afterglow_unavailable: false, read_only: false, broken: false, pending: false };
+        let mut s = Store { system_language: system_language(), path, saved: Values::default(), audio: [None, None], voice_size: None, overrides, given_agents: Vec::new(), local_model: None, local_model_given: None, local_models: None, afterglow_unavailable: false, read_only: false, broken: false, pending: false };
         let Some(p) = s.path.clone() else {
             log::warn!("[settings] no config directory (HOME unset): settings are not saved");
             return s;
@@ -332,6 +341,7 @@ impl Store {
                     s.saved = v;
                     s.audio = parse_audio(&text);
                     s.voice_size = parse_voice_size(&text);
+                    s.local_model = toml::from_str::<File>(&text).ok().and_then(|f| f.components.local_model).filter(|m| !m.is_empty());
                     if version > VERSION {
                         s.read_only = true;
                         log::warn!("[settings] {} is version {version} (this Halcyon writes {VERSION}): read, changes are not saved", p.display());
@@ -389,24 +399,42 @@ impl Store {
             installed: bool,
         }
         #[derive(Serialize)]
-        struct Signal {
+        struct Signal<'a> {
             agents: Vec<Choice>,
             #[serde(flatten)]
             values: Values,
             ui_sound_commands: bool,
             ui_language: Language,
+            /// Not there before Ollama was asked.
+            #[serde(skip_serializing_if = "Option::is_none")]
+            local_models: Option<&'a [Model]>,
+            /// The one in use.
+            local_model: Option<&'a str>,
         }
 
         let agents = Backend::ALL.map(|b| Choice { id: b.id(), name: b.label(), installed: self.given_agents.contains(&b) || b.find().is_some() }).into();
         let values = self.effective();
         let ui_language = values.language.resolve(self.system_language);
-        serde_json::to_string(&Signal { agents, values, ui_sound_commands: true, ui_language }).unwrap_or_default()
+        let local_model = self.local_model().or_else(|| Some(crate::agent::local::usual(self.local_models.as_deref()?)?.name.as_str()));
+        serde_json::to_string(&Signal { agents, values, ui_sound_commands: true, ui_language, local_models: self.local_models.as_deref(), local_model }).unwrap_or_default()
     }
 
     /// Applies a module's change (a JSON object with any of the keys) and saves.
     /// The values change even when saving fails (the error is returned for the log).
     pub fn set(&mut self, patch_json: &str) -> Result<Change> {
-        let patch: Overrides = serde_json::from_str(patch_json).context("not a valid settings change")?;
+        let mut patch: serde_json::Value = serde_json::from_str(patch_json).context("not a valid settings change")?;
+        let model = patch.as_object_mut().and_then(|p| p.remove("local_model"));
+        if let Some(model) = model {
+            let name = model.as_str().filter(|n| !n.is_empty() && n.len() <= 300).context("not the name of a model")?;
+            (self.local_model, self.local_model_given) = (Some(name.into()), None);
+            if patch.as_object().is_some_and(|p| p.is_empty()) {
+                let same = self.effective();
+                self.pending = true;
+                self.save()?;
+                return Ok(Change { old: same, new: same });
+            }
+        }
+        let patch: Overrides = serde_json::from_value(patch).context("not a valid settings change")?;
         if patch == Overrides::default() {
             bail!("settings change names no known key");
         }
@@ -445,6 +473,11 @@ impl Store {
     /// The preferred audio devices: (output, input).
     pub fn audio_prefs(&self) -> (Option<String>, Option<String>) {
         (self.audio[0].clone(), self.audio[1].clone())
+    }
+
+    /// The model that was chosen for the local agent.
+    pub fn local_model(&self) -> Option<&str> {
+        self.local_model_given.as_deref().or(self.local_model.as_deref())
     }
 
     /// The chosen speech model size, if one was saved.
@@ -490,7 +523,7 @@ impl Store {
             }
             self.broken = false;
         }
-        write_atomic(&p, &render(&self.saved, &self.audio, self.voice_size))?;
+        write_atomic(&p, &render(&self.saved, &self.audio, self.voice_size, self.local_model.as_deref()))?;
         self.pending = false;
         Ok(())
     }
@@ -814,5 +847,24 @@ mod tests {
         s.set(r#"{"block_game_input":false}"#).unwrap();
         assert!(!parse(&std::fs::read_to_string(&p).unwrap()).unwrap().0.block_game_input);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_local_agent_s_model_is_kept_and_told() {
+        let dir = std::env::temp_dir().join(format!("halcyon-local-model-{}", std::process::id()));
+        let path = dir.join("settings.toml");
+        let mut s = Store::load(Some(path.clone()), Overrides::default());
+        let told = |s: &Store| serde_json::from_str::<serde_json::Value>(&s.to_json()).unwrap();
+        assert!(told(&s)["local_models"].is_null(), "Ollama was not asked yet");
+        s.local_models = Some(vec![Model { name: "b:1".into(), sees: true }, Model { name: "a:1".into(), sees: false }]);
+        assert_eq!((told(&s)["local_model"].as_str(), told(&s)["local_models"][1]["sees"].as_bool()), (Some("b:1"), Some(false)));
+        s.local_model_given = Some("given".into());
+        assert_eq!(s.local_model(), Some("given"));
+        s.set(r#"{"local_model":"a:1"}"#).unwrap();
+        assert!(s.set(r#"{"local_model":""}"#).is_err() && s.set(r#"{"local_model":3}"#).is_err());
+        s.set(r#"{"sounds":false}"#).unwrap();
+        let again = Store::load(Some(path), Overrides::default());
+        assert_eq!((again.local_model(), again.effective().sounds), (Some("a:1"), false));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

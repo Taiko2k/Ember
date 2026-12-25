@@ -58,7 +58,7 @@ fn part(t: &str, done: bool) -> String {
     json!({ "message": { "content": t }, "done": done, "prompt_eval_count": 10, "eval_count": 2 }).to_string()
 }
 
-fn usual(path: &str, _: &Value) -> Vec<String> {
+fn usual_replies(path: &str, _: &Value) -> Vec<String> {
     match path {
         "/api/tags" => vec![tags()],
         "/api/chat" => vec![part("A ", false), part("cat.", true)],
@@ -96,17 +96,20 @@ fn chat(asked: &Receiver<(String, Value)>) -> Value {
 #[test]
 fn only_models_on_this_computer_that_can_see() {
     let t: Value = serde_json::from_str(&tags()).unwrap();
-    assert_eq!(pick(&t, None).unwrap(), "qwen3.8:27b");
-    assert_eq!(pick(&t, Some("other:4b")).unwrap(), "other:4b");
+    assert_eq!(pick(&t, None).unwrap().name, "qwen3.8:27b");
+    assert_eq!(pick(&t, Some("other:4b")).unwrap().name, "other:4b");
     assert!(pick(&t, Some("sees:cloud")).is_err());
     let none = json!({ "models": [{ "name": "sees:cloud", "capabilities": ["vision"], "remote_host": "https://ollama.com" }] });
     assert!(pick(&none, None).is_err());
+    let list = models(&t);
+    assert_eq!(list.iter().map(|m| (m.name.as_str(), m.sees)).collect::<Vec<_>>(), [("other:4b", true), ("qwen3.8:27b", true), ("talks:7b", false)]);
+    assert_eq!(usual(&list).unwrap().name, "qwen3.8:27b");
     assert!(!on_this_computer(&json!({ "name": "big:120b-cloud" })));
 }
 
 #[test]
 fn it_sees_answers_remembers_and_forgets() {
-    let (address, asked) = ollama(usual, Duration::ZERO);
+    let (address, asked) = ollama(usual_replies, Duration::ZERO);
     let (tx, rx, sights) = start(address);
     let sight = Arc::new(Sight::default());
     sight.set(Seen { text: "A picture".into(), picture: Some("AAAA".into()) });
@@ -142,7 +145,7 @@ fn it_sees_answers_remembers_and_forgets() {
 #[test]
 fn a_stop_is_heard_at_once() {
     fn long(path: &str, v: &Value) -> Vec<String> {
-        if path == "/api/chat" { (0..200).map(|_| part("word ", false)).collect() } else { usual(path, v) }
+        if path == "/api/chat" { (0..200).map(|_| part("word ", false)).collect() } else { usual_replies(path, v) }
     }
     let (address, _asked) = ollama(long, Duration::from_millis(50));
     let (tx, rx, _) = start(address);
@@ -160,4 +163,47 @@ fn without_ollama_it_says_so() {
     let (tx, rx, _) = start(format!("http://{free}"));
     tx.send(Session.send_user("hello").remove(0)).unwrap();
     assert_eq!(turn(&rx), [Ev::Result { ok: false, interrupted: false, text: NOT_RUNNING.into() }]);
+}
+
+#[test]
+fn another_model_goes_on_with_the_conversation_and_one_that_is_blind_gets_no_picture() {
+    let (address, asked) = ollama(usual_replies, Duration::ZERO);
+    let (tx, rx, sights) = start(address);
+    let ask = |text: &str| {
+        let sight = Arc::new(Sight::default());
+        sight.set(Seen { text: "A picture".into(), picture: Some("AAAA".into()) });
+        sights.lock().unwrap().push_back(Some(sight));
+        Session.send_user(text).into_iter().for_each(|l| tx.send(l).unwrap());
+        assert!(matches!(turn(&rx).last(), Some(Ev::Result { ok: true, .. })));
+    };
+    ask("what is this");
+    assert_eq!(chat(&asked)["model"], "qwen3.8:27b");
+    tx.send(model_line("talks:7b")).unwrap();
+    ask("and now");
+    // The first one leaves the card before the other one is asked.
+    let next: Vec<_> = std::iter::from_fn(|| asked.recv_timeout(Duration::from_secs(10)).ok()).take(3).collect();
+    assert_eq!((next[0].0.as_str(), &next[0].1["model"]), ("/api/generate", &json!("qwen3.8:27b")));
+    let v = &next.iter().find(|n| n.0 == "/api/chat").unwrap().1;
+    assert_eq!((v["model"].as_str(), v["messages"].as_array().unwrap().len()), (Some("talks:7b"), 4));
+    assert!(!v.to_string().contains("AAAA") && v.to_string().contains("can't look at pictures"));
+}
+
+#[test]
+fn the_list_of_models_comes_by_itself() {
+    let (address, _asked) = ollama(usual_replies, Duration::ZERO);
+    let mut m = Models { address, ..Models::default() };
+    let end = Instant::now() + Duration::from_secs(10);
+    let list = loop {
+        if let Some(l) = m.poll() { break l }
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    assert_eq!(list.len(), 3);
+    // Without Ollama there are none.
+    let mut none = Models { address: "http://127.0.0.1:1".into(), ..Models::default() };
+    while Instant::now() < end {
+        if let Some(l) = none.poll() { return assert!(l.is_empty()) }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    panic!("no answer");
 }
