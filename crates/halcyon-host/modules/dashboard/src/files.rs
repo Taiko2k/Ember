@@ -37,6 +37,8 @@ const PLACE_GAP: f32 = 6.0;
 const MARKER: [f32; 2] = [4.0, 20.0];
 const BAR_H: f32 = 48.0;
 const FOOT_H: f32 = 26.0;
+/// The button for a new folder, at the right end of the bar.
+const NEW_W: f32 = 146.0;
 const PILL_CHARS: usize = 20;
 /// So wide is a character of a pill, at most, and its padding; pills that don't fit are left out.
 const PILL_CHAR_W: f32 = 10.0;
@@ -221,6 +223,7 @@ enum Target {
     Place(usize),
     Back,
     Forward,
+    New,
 }
 
 pub struct FilePage {
@@ -436,7 +439,7 @@ impl FilePage {
                 self.targets.push((b, target));
             }
         }
-        let out = left_out(&self.list.crumbs, grid.w - 2.0 * (BAR_H + 6.0));
+        let out = left_out(&self.list.crumbs, grid.w - 2.0 * (BAR_H + 6.0) - NEW_W - 6.0);
         for (i, name) in self.list.crumbs.iter().enumerate() {
             // The dots stand for the last one that is left out.
             if i > 0 && i < out {
@@ -453,6 +456,12 @@ impl FilePage {
             ui.label(pill, &name, if last { "label_selected" } else { "label" });
             self.targets.push((pill, Target::Crumb(i)));
         }
+        let new = Div::new().abs(None, Some(4.0), Some(0.0), None).row().center().gap(8.0).size(NEW_W, 40.0).radius(20.0)
+            .fill(ui.fill("hover_fill")).hover(ui.fill("press_fill")).press(ui.fill("press_fill"));
+        let new = ui.add(bar, new);
+        ui.icon(new, "file:folder-new", 22.0, Some("text"));
+        ui.label(new, "New folder", "label");
+        self.targets.push((new, Target::New));
 
         // The files: only those in view.
         let port = ui.add(page, Div::new().abs(Some(grid.x), Some(grid.y), None, None).size(grid.w, grid.h).clip());
@@ -552,6 +561,12 @@ impl FilePage {
                         Some(Target::Forward) => "forward".into(),
                         Some(Target::Crumb(i)) => format!("c{i}"),
                         Some(Target::Place(i)) => format!("p{i}"),
+                        Some(Target::New) => {
+                            sound(out, SoundCue::Click);
+                            let hand = if hand == Hand::Left { 0 } else { 1 };
+                            out.commands.push(call("files.new", json!({ "visit": self.list.visit, "hand": hand })));
+                            continue;
+                        }
                         // The host sees to those.
                         Some(Target::Item(_)) | None => continue,
                     };
@@ -582,6 +597,7 @@ impl FilePage {
                 Target::Place(i) => (format!("files:p:{}:{i}", self.list.visit), "a shortcut"),
                 Target::Back => ("files:back".into(), "back"),
                 Target::Forward => ("files:forward".into(), "forward"),
+                Target::New => ("files:new".into(), "new folder"),
             };
             (bottom > top).then(|| ObjectUpdate::OfferOnPanel {
                 panel: PANEL,
@@ -900,6 +916,7 @@ mod tests {
         };
         assert_eq!(click("files:c:1:0"), [("files.go".to_string(), json!({ "visit": 1, "to": "c0" }))]);
         assert_eq!(click("files:back"), [("files.go".to_string(), json!({ "visit": 1, "to": "back" }))]);
+        assert_eq!(click("files:new"), [("files.new".to_string(), json!({ "visit": 1, "hand": 1 }))]);
         assert!(click("files:i:1:3").is_empty());
     }
 

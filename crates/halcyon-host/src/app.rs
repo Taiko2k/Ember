@@ -1458,7 +1458,10 @@ fn run_inner(
             // A file object is in front of what is behind it, but not in the way of a drag.
             let dragging = files.carries(h) || pressed_by == Some(h) || right_down_by == Some(h) || mod_pressed[h].is_some() || resizer.is_dragging() || window_controls.dragging_hand() == Some(h) || win_grab.holding(h);
             let mut on_file = false;
-            if visible && focused && !dragging && grip_panel[h].is_none() {
+            // Only the keyboard is moved with a grip. On another panel it means nothing, and a hand often
+            // squeezes a little while it points.
+            let moves_keyboard = grip_panel[h].is_some_and(|k| Some(k) == keyboard_panel);
+            if visible && focused && !dragging && !moves_keyboard {
                 if let Some(p) = files.point(h, (origin, to_quat(aim.orientation)), len) {
                     len = p.distance;
                     (raw[h], mhit[h], orb_hit[h], bhit[h], control_hit[h]) = (None, None, None, None, None);

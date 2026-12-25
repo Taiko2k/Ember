@@ -17,6 +17,7 @@ pub enum Job {
     Show,
     Trash,
     Rename,
+    NewFolder,
 }
 
 pub struct Done {
@@ -54,7 +55,7 @@ impl Actions {
             Job::Open => done.problem = open(&files).err(),
             Job::Show => done.problem = show(&files, "ShowItems").err(),
             Job::Trash => (done.trashed, done.problem) = trash(&files, data_home.as_deref()),
-            Job::Rename => {}
+            Job::Rename | Job::NewFolder => {}
         });
     }
 
@@ -64,6 +65,11 @@ impl Actions {
             Ok(to) => done.renamed = Some((from, to)),
             Err(e) => done.problem = Some(e.into()),
         });
+    }
+
+    /// The same for a name in this folder.
+    pub fn new_folder(&self, object: u32, folder: PathBuf, name: String) {
+        self.run(object, Job::NewFolder, move |done| done.problem = new_folder(&folder, &name).err().map(Into::into));
     }
 
     fn run(&self, object: u32, job: Job, work: impl FnOnce(&mut Done) + Send + 'static) {
@@ -143,6 +149,19 @@ fn rename(from: &Path, name: &str) -> Result<PathBuf, &'static str> {
         Some(libc::EACCES | libc::EPERM | libc::EROFS) => "You may not rename this",
         // Not every file system can do it in one step; and some refuse certain characters.
         Some(libc::EINVAL | libc::ENOSYS | libc::EOPNOTSUPP) => "This drive can't do that",
+        _ => "That didn't work",
+    })
+}
+
+/// Only if nothing has the name.
+fn new_folder(folder: &Path, name: &str) -> Result<(), &'static str> {
+    std::fs::create_dir(folder.join(name)).map_err(|e| match e.raw_os_error() {
+        Some(libc::EEXIST) => "This name is taken",
+        Some(libc::ENOENT | libc::ENOTDIR) => "This folder is no longer there",
+        Some(libc::ENAMETOOLONG) => "This name is too long",
+        Some(libc::EACCES | libc::EPERM | libc::EROFS) => "You may not make a folder here",
+        Some(libc::ENOSPC | libc::EDQUOT) => "The drive is full",
+        Some(libc::EINVAL) => "This drive doesn't take this name",
         _ => "That didn't work",
     })
 }

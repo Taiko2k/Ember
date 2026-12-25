@@ -21,6 +21,8 @@ pub const PUT_AWAY: &str = "halcyon.put-away";
 pub const CONTENTS: &str = "halcyon.contents";
 pub const UNDO: &str = "halcyon.undo";
 pub const TRASH: &str = "halcyon.trash";
+/// Not an item: the name of a folder that is made in the one on the page.
+pub const NEW_FOLDER: &str = "halcyon.new-folder";
 /// Not an item: what is chosen or entered at an input.
 pub const INPUT: &str = "halcyon.input";
 /// The last row of a list of settings: the ordinary menu.
@@ -276,6 +278,19 @@ impl Menu {
         let mut m = Self { text, alone: Some(input), second: Some(Place::default()), ..Self::new(vec![item], Default::default(), now) };
         m.hover_answer(at);
         m
+    }
+
+    /// The box for the name of a new folder, with one that can be typed over.
+    pub fn new_folder(name: &str, now: f64) -> Self {
+        let panel = Panel::Text { title: "New folder".into(), confirm: "Create".into(), start: None };
+        let mut m = Self::alone(0, panel, Some(TextBox::new(name, true)), 1, now);
+        m.items[0].id = NEW_FOLDER.into();
+        m
+    }
+
+    /// It is that box.
+    pub fn makes_folder(&self) -> bool {
+        self.items.first().is_some_and(|i| i.id == NEW_FOLDER)
     }
 
     /// The settings of a gizmo. `at_more`: back from the ordinary menu.

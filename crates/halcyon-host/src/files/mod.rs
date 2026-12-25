@@ -146,6 +146,8 @@ const REPEAT: [f64; 2] = [0.45, 0.13];
 const FADE: f64 = 0.12;
 /// How long a context menu stays open without input.
 const MENU_IDLE: f64 = 8.0;
+/// The box for a new folder's name is so far below the middle of the button, m.
+const BELOW_BUTTON: f32 = 0.035;
 /// The menu of a file in the file manager closes once the laser is this much further from it than it
 /// has been, m, for this long, s. On the way to the menu it only comes closer.
 const MENU_AWAY: f32 = 0.05;
@@ -343,7 +345,7 @@ impl Object {
 
     /// The same for the node of what is in it.
     fn places_contents(&self) -> String {
-        format!("Moves {}, without the folder", self.counted().0)
+        "Moves the contents of this folder".into()
     }
 
     /// "3 files", and whether that is known.
@@ -2095,6 +2097,37 @@ impl Files {
         }
     }
 
+    /// Asks for the name of a new folder in this one, beside the button at `at`. Again: takes that away.
+    fn ask_folder(&mut self, hand: usize, folder: PathBuf, name: &str, at: Vec3) {
+        if self.menu.as_ref().is_some_and(|m| m.1.makes_folder()) {
+            return self.close_menu();
+        }
+        self.open_proxy(hand, folder, Kind::Folder, at, browser::PAGE);
+        let Some((id, m)) = &mut self.menu else { return };
+        *m = Menu::new_folder(name, self.now);
+        m.hand = hand;
+        // The button is at the page's right edge: the box hangs below it, to the left.
+        let (o, eye) = (self.objects.get_mut(id).unwrap(), self.eye);
+        if let [_, Some((side, center, _))] = o.beside(Some(m)) {
+            let by = Vec3::new(-center.x - side.half_m().x, -center.y - side.half_m().y - BELOW_BUTTON, 0.0);
+            o.body.pos += o.body.shown_rot(eye) * by;
+        }
+    }
+
+    /// The name of a new folder is confirmed. The box stays until it is there.
+    fn create_folder(&mut self, id: u32, name: &str) {
+        let (Some(o), Some((_, m))) = (self.objects.get_mut(&id), &mut self.menu) else { return };
+        let Some(text) = m.text.as_mut().filter(|_| !o.busy) else { return };
+        match name::check(name) {
+            Err(why) => text.message = Some((why.into(), true)),
+            Ok(name) => {
+                o.busy = true;
+                text.message = Some(("Creating".into(), false));
+                self.actions.new_folder(id, o.files[0].clone(), name);
+            }
+        }
+    }
+
     /// The trigger went down with the hand at a menu or a three-dot button; true if it was.
     pub fn press(&mut self, hand: usize) -> bool {
         self.clicked = hand;
@@ -2170,6 +2203,7 @@ impl Files {
                 self.set(id, item, choice);
             }
             Outcome::Chosen(Chosen { item, choice: Some(name), source: Source::Halcyon }) if item == menu::RENAME => self.rename(id, &name),
+            Outcome::Chosen(Chosen { item, choice: Some(name), .. }) if item == menu::NEW_FOLDER => self.create_folder(id, &name),
             Outcome::Chosen(Chosen { item, choice, source: Source::Halcyon }) if item == menu::INPUT => {
                 let input = self.menu.as_ref().and_then(|m| m.1.alone);
                 self.close_menu();
@@ -2246,10 +2280,10 @@ impl Files {
             if let Some(o) = self.objects.get_mut(&done.object) {
                 match done.job {
                     Job::Trash => (o.busy, o.note) = (false, None),
-                    Job::Rename => o.busy = false,
+                    Job::Rename | Job::NewFolder => o.busy = false,
                     Job::Open | Job::Show => {}
                 }
-                let text = self.menu.as_mut().filter(|m| m.0 == done.object && done.job == Job::Rename).and_then(|(_, m)| m.text.as_mut());
+                let text = self.menu.as_mut().filter(|m| m.0 == done.object && matches!(done.job, Job::Rename | Job::NewFolder)).and_then(|(_, m)| m.text.as_mut());
                 match (&done.problem, text) {
                     (Some(problem), Some(text)) => text.message = Some((problem.clone(), true)),
                     (Some(problem), None) => o.tell(problem, true, now, PROBLEM_S),
@@ -3140,6 +3174,33 @@ mod tests {
         r.run(&[], 60);
         assert_eq!(r.files.objects.len(), 2);
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 38, "nothing on the disk has changed");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_in_an_open_folder_is_in_the_large_preview() {
+        let (mut r, dir) = open_folder("folder-preview", 4);
+        r.files.show_large(true);
+        let shown = |r: &mut Rig| {
+            r.files.frame_page();
+            let news = r.files.page_signals();
+            news.into_iter().rev().find(|n| n.0 == browser::PREVIEW_SIGNAL).map(|n| serde_json::from_str::<serde_json::Value>(&n.1).unwrap()["name"].as_str().unwrap_or("").to_string())
+        };
+        for i in [2, 1] {
+            let at = r.files.aim_tile(0, i).unwrap();
+            let other = r.point(at);
+            assert_eq!(shown(&mut r), Some(format!("00{i}.txt")));
+            if i == 1 {
+                // Taken hold of, and out of the folder, it stays.
+                assert!(r.files.start_drag(0, r.now));
+                r.files.drag_in_folder(0, (other.0 + Vec3::X, other.1), r.now);
+                r.files.frame_page();
+                assert!(shown(&mut r).is_none_or(|n| n == "001.txt"));
+                r.files.released(r.now, false, Some(HAND));
+            }
+        }
+        r.run(&[], 60);
+        assert_eq!(shown(&mut r), Some(String::new()), "off the folder it goes");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

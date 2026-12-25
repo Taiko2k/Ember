@@ -86,7 +86,7 @@ const HISTORY: usize = 60;
 pub enum PreviewOwner {
     /// The file that the sort gun has loaded.
     Gun,
-    /// The one under a laser on the page.
+    /// The one under a laser on the page, or in an open folder in the room.
     Browser,
 }
 
@@ -368,6 +368,8 @@ pub(super) struct Browser {
     aimed: Option<(On, Action)>,
     out: Vec<PathBuf>,
     dragged: Option<PathBuf>,
+    /// A laser is on this file in an open folder in the room.
+    in_folder: Option<PathBuf>,
     /// When a click last opened a folder.
     entered: f64,
     /// Hands with a file, whose lasers look at nothing, and one that leaves the page to the other.
@@ -432,6 +434,7 @@ impl Browser {
             aimed: None,
             out: Vec::new(),
             dragged: None,
+            in_folder: None,
             entered: f64::NEG_INFINITY,
             carrying: [false; 2],
             wanted: [None, None],
@@ -523,6 +526,12 @@ impl Browser {
     /// Of a folder that is on show.
     pub(super) fn visit_here(&mut self, folder: PathBuf, now: f64) {
         self.go(folder, now);
+    }
+
+    /// This name, or with a number behind it if something here has it.
+    fn free_name(&self, name: &str) -> String {
+        let taken = |n: &str| self.rows.iter().any(|r| r.entry.name == n);
+        (1..).map(|i| if i == 1 { name.to_string() } else { format!("{name} {i}") }).find(|n| !taken(n)).unwrap()
     }
 
     fn step(&mut self, back: bool, now: f64) {
@@ -649,7 +658,7 @@ impl Browser {
     fn frame_large(&mut self, icons: &Icons, stores: &Stores, now: f64) {
         let on = |s: &Option<Spot>| if let Some(Spot { on: On::Item(i), .. }) = s { self.rows.get(*i).filter(|r| r.entry.kind != Kind::Folder).map(|r| r.entry.path.clone()) } else { None };
         // What is dragged stays, whatever it is dragged over.
-        let hovered = self.dragged.clone().or_else(|| self.spots.iter().zip(self.carrying).filter(|(_, carrying)| !carrying).find_map(|(s, _)| on(s)));
+        let hovered = self.dragged.clone().or_else(|| self.spots.iter().zip(self.carrying).filter(|(_, carrying)| !carrying).find_map(|(s, _)| on(s))).or_else(|| self.in_folder.clone());
         self.wanted[PreviewOwner::Browser as usize] = hovered;
         // Nobody's preview is in front of a drawer that is being used.
         let free = self.seen && (!self.on_drawer || self.dragged.is_some());
@@ -906,11 +915,22 @@ impl Files {
             self.browser.out = out;
             self.browser.news[0] = true;
         }
-        let dragged = self.node.as_ref().filter(|n| n.object == PAGE).and_then(|n| self.objects.get(&n.out?));
+        let dragged = self.node.as_ref().and_then(|n| self.objects.get(&n.out?));
         self.browser.dragged = dragged.filter(|o| o.about.kind != Kind::Folder).and_then(|o| o.files.first().cloned());
+        self.browser.in_folder = self.file_in_folder();
         self.browser.quiet = self.objects.values().filter_map(|o| o.show.as_ref()).any(|s| s.sounds());
         let (now, b) = (self.now, &mut self.browser);
         b.frame(&self.icons, &self.stage.stores, now);
+    }
+
+    /// The file under a laser, or taken hold of, in an open folder in the room.
+    fn file_in_folder(&self) -> Option<PathBuf> {
+        let held = self.tile_drag.as_ref().map(|d| &d.entry);
+        let entry = held.or_else(|| [self.clicked, 1 - self.clicked].into_iter().filter(|h| !self.carries(*h)).find_map(|h| {
+            let (id, tile) = self.on_tile[h]?;
+            Some(&self.objects.get(&id)?.open_folder()?.files.get(tile)?.entry)
+        }))?;
+        (entry.kind != Kind::Folder).then(|| entry.path.clone())
     }
 
     /// The ids of what stands for this file or folder on the page, the best first: itself, then the
@@ -961,6 +981,11 @@ impl Files {
             visit: u64,
             to: String,
         }
+        #[derive(serde::Deserialize)]
+        struct New {
+            visit: u64,
+            hand: usize,
+        }
         let (now, b) = (self.now, &mut self.browser);
         if !b.open {
             return Err("the page is not open".into());
@@ -978,6 +1003,17 @@ impl Files {
                     b.news[0] = true;
                     b.want();
                 }
+            }
+            "files.new" => {
+                let n: New = serde_json::from_str(args).map_err(|e| e.to_string())?;
+                if n.visit != b.visit {
+                    return Err("that is an old page".into());
+                }
+                let hand = n.hand.min(1);
+                let at = b.spots[hand].ok_or("no laser is on the page")?.at;
+                let (folder, name) = (b.folder.clone(), b.free_name("New Folder"));
+                let at = self.before_page(at);
+                self.ask_folder(hand, folder, &name, at);
             }
             "files.go" => {
                 let g: Go = serde_json::from_str(args).map_err(|e| e.to_string())?;
@@ -1000,6 +1036,10 @@ impl Files {
                         };
                         b.go(folder.ok_or("no such place")?, now);
                     }
+                }
+                // It would be made where the user no longer is.
+                if self.menu.as_ref().is_some_and(|m| m.1.makes_folder()) {
+                    self.close_menu();
                 }
             }
             _ => return Err(format!("unknown call {name}")),
@@ -1307,6 +1347,8 @@ impl Browser {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    use crate::files::name::Typed;
     use glam::Quat;
 
     const HAND: super::super::Pose = (Vec3::new(0.2, 1.2, -0.3), Quat::IDENTITY);
@@ -1519,6 +1561,56 @@ mod tests {
         let o = &r.files.objects[id];
         assert!(o.menu_proxy && o.body.pos.z > TIP.z + 0.1, "it stands clear of the page");
         assert!(r.home("new.txt").exists());
+    }
+
+    #[test]
+    fn a_new_folder_gets_its_name_first() {
+        let mut r = Rig::new("new-folder");
+        let ask = |r: &mut Rig| {
+            r.point(Some("files:new".into()));
+            let visit = r.files.browser.visit;
+            r.files.page_call("files.new", &json!({ "visit": visit, "hand": 1 }).to_string()).unwrap();
+        };
+        let text = |r: &Rig| r.files.menu.as_ref().and_then(|m| m.1.text.clone()).unwrap();
+        ask(&mut r);
+        let id = r.files.menu.as_ref().unwrap().0;
+        let o = &r.files.objects[&id];
+        let [None, Some((side, center, _))] = o.beside(r.files.menu.as_ref().map(|m| &m.1)) else { panic!() };
+        let box_at = o.body.place(center, r.files.eye);
+        let button = r.files.before_page(TIP);
+        let inv = o.body.shown_rot(r.files.eye).inverse();
+        let edge = inv * (box_at - button) + side.half_m().extend(0.0);
+        assert!(edge.y < 0.0 && edge.x.abs() < 0.02, "below the button, and not beyond it: {edge}");
+        assert!(r.files.text_box().is_some() && text(&r).selected && text(&r).text() == "New Folder");
+        (0..300).for_each(|_| r.frame());
+        assert!(r.files.menu.is_some() && !r.home("New Folder").exists(), "nothing before the name");
+        r.files.typed(&Typed::Enter);
+        r.until(|f| f.menu.is_none());
+        assert!(r.home("New Folder").is_dir());
+        r.until(|f| f.browser.rows.iter().any(|r| r.entry.name == "New Folder"));
+        assert_eq!(r.names()[0], "New Folder", "the newest comes first");
+
+        // Another one: a name of its own, and one that is taken or not allowed is refused.
+        ask(&mut r);
+        assert_eq!(text(&r).text(), "New Folder 2");
+        for (name, why) in [("Music", "This name is taken"), ("a/b", "A name can't contain /")] {
+            let editor = r.files.text_box().unwrap();
+            assert!(r.files.said(editor, name));
+            r.files.typed(&Typed::Enter);
+            r.until(|f| f.menu.as_ref().unwrap().1.text.as_ref().unwrap().message.as_ref().is_some_and(|m| m.1));
+            assert_eq!(text(&r).message.unwrap().0, why);
+        }
+        r.files.typed(&Typed::Escape);
+        assert!(r.files.menu.is_none());
+        // The button again, and another folder, take the box away.
+        ask(&mut r);
+        ask(&mut r);
+        assert!(r.files.menu.is_none());
+        ask(&mut r);
+        let visit = r.files.browser.visit;
+        r.files.page_call("files.go", &json!({ "visit": visit, "to": "p0" }).to_string()).unwrap();
+        assert!(r.files.menu.is_none() && !r.home("New Folder 2").exists());
+        r.until(|f| f.objects.is_empty());
     }
 
     #[test]

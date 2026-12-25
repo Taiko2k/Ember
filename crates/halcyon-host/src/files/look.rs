@@ -156,6 +156,7 @@ pub fn icon_svg(id: &str) -> Option<String> {
         "copy" => "M8.500 8.500h12v12h-12zM15.500 8.500v-5h-12v12h5",
         "move" => "M3 12h17M13.500 5.500L20 12l-6.500 6.500",
         "folder" | "folder-small" => "M3.500 6h6l2 2.500h9V19h-17z",
+        "folder-new" => "M3.500 6h6l2 2.500h9V19h-17zM12 11v5.500M9.250 13.750h5.500",
         "manager" => "M3.500 5h6l2 2.500h9V19h-17zM3.500 11h17M8 15h5",
         "download" => "M12 4v11M7 10.500l5 5 5-5M4.500 20h15",
         "up" => "M12 18V6M7 11l5-5 5 5",
@@ -170,6 +171,7 @@ pub fn icon_svg(id: &str) -> Option<String> {
         "gun" => "M12 4.500L19.500 18.500H4.500zM1.500 13.500L8 11.500M16 11.500L22.500 9.500M17 13.500L22.500 14.500",
         "legend" => "M8 3.500h8a2 2 0 012 2V11a6 6 0 01-3 5.200V20a1 1 0 01-1 1h-4a1 1 0 01-1-1v-3.800A6 6 0 016 11V5.500a2 2 0 012-2zM12 10.500a1.800 1.800 0 10.01 0M9.500 6.500h.01M14.500 6.500h.01",
         "into" => "M3 12h13M11 6.500L16.500 12 11 17.500M20.500 4.500v15",
+        "empty" => "M12 4v14.500M6.500 13L12 18.500 17.500 13",
         "out" => "M12 3v13M6.500 11L12 16.500 17.500 11M4.500 20.500h15",
         "clock" => "M20.500 12a8.500 8.500 0 11-17 0 8.500 8.500 0 0117 0zM12 7v5.500l3.500 2",
         "no" => "M20.500 12a8.500 8.500 0 11-17 0 8.500 8.500 0 0117 0zM6 6l12 12",
@@ -188,7 +190,7 @@ pub fn icon_svg(id: &str) -> Option<String> {
         return Some(format!("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='{path}' fill='#fff' stroke='#fff' stroke-width='2' stroke-linejoin='round'/></svg>"));
     }
     // Those of the nodes and the menu are shown small.
-    let width = if matches!(id, "file:crop-tool" | "file:turn-left" | "file:turn-right" | "file:flip" | "file:flop") { 1.8 } else if id == "file:dots" { 3.4 } else if id == "file:check" { 2.6 } else if id == "file:sliders" { 2.1 } else if matches!(id, "file:video-large" | "file:crop-large") { 1.2 } else if matches!(id, "file:copy" | "file:move" | "file:folder-small" | "file:open" | "file:away" | "file:trash" | "file:more" | "file:rename" | "file:no" | "file:into" | "file:gizmos" | "file:manager" | "file:legend" | "file:out" | "file:prompt" | "file:question" | "file:printer" | "file:clock" | "file:again") { 2.0 } else { 1.3 };
+    let width = if matches!(id, "file:crop-tool" | "file:turn-left" | "file:turn-right" | "file:flip" | "file:flop") { 1.8 } else if id == "file:dots" { 3.4 } else if id == "file:check" { 2.6 } else if id == "file:sliders" { 2.1 } else if matches!(id, "file:video-large" | "file:crop-large") { 1.2 } else if matches!(id, "file:copy" | "file:move" | "file:folder-small" | "file:folder-new" | "file:open" | "file:away" | "file:trash" | "file:more" | "file:rename" | "file:no" | "file:into" | "file:gizmos" | "file:manager" | "file:legend" | "file:out" | "file:empty" | "file:prompt" | "file:question" | "file:printer" | "file:clock" | "file:again") { 2.0 } else { 1.3 };
     Some(format!(
         "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='{path}' fill='none' stroke='#fff' stroke-width='{width}' stroke-linecap='round' stroke-linejoin='round'/></svg>"
     ))
@@ -506,7 +508,7 @@ impl Look {
             // Each with where its line begins.
             let below = |side: f32| ([cx + side * NODE_SIDE_EM * PX, sheet.bottom()], [0.0, NODE_DROP_EM * PX]);
             let beside = ([sheet.right(), sheet.y + CONTENTS_EM.y * PX], [CONTENTS_EM.x * PX, 0.0]);
-            let nodes = [(below(-1.0), AMBER, "file:copy", Some(v.node_lit[0])), (below(1.0), RED, "file:move", Some(v.node_lit[1])), (beside, RED, "file:out", v.contents)];
+            let nodes = [(below(-1.0), AMBER, "file:copy", Some(v.node_lit[0])), (below(1.0), RED, "file:move", Some(v.node_lit[1])), (beside, RED, "file:empty", v.contents)];
             for ((from, way), color, icon, glow) in nodes {
                 let Some(glow) = glow else { continue };
                 if !v.node && !matches!(glow, Glow::Pulse(_)) {
@@ -687,7 +689,7 @@ mod tests {
         for k in [Kind::Document, Kind::Image, Kind::Video, Kind::Audio, Kind::Archive, Kind::Code, Kind::Folder] {
             assert!(icon_svg(k.icon()).is_some(), "{k:?}");
         }
-        for id in ["copy", "crop", "crop-tool", "crop-large", "turn-left", "turn-right", "flip", "flop", "move", "open", "folder-small", "away", "trash", "more", "rename", "no", "dots", "sliders", "check", "video-large", "play", "pause", "again"] {
+        for id in ["copy", "crop", "crop-tool", "crop-large", "turn-left", "turn-right", "flip", "flop", "move", "open", "folder-small", "folder-new", "empty", "away", "trash", "more", "rename", "no", "dots", "sliders", "check", "video-large", "play", "pause", "again"] {
             assert!(icon_svg(&format!("file:{id}")).is_some(), "{id}");
         }
     }
