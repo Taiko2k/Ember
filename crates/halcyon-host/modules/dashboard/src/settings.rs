@@ -66,7 +66,7 @@ pub struct AgentChoice {
     pub installed: bool,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Agents {
     /// Those that are on.
@@ -74,6 +74,7 @@ pub struct Agents {
     pub agents: Vec<AgentChoice>,
     /// Those that Ollama has on this computer; none before it was asked.
     pub local_models: Option<Vec<LocalModel>>,
+    pub local_offers: Vec<Offer>,
     /// The one that the local agent uses.
     pub local_model: Option<String>,
 }
@@ -83,6 +84,26 @@ pub struct Agents {
 pub struct LocalModel {
     pub name: String,
     pub sees: bool,
+}
+
+/// A model that Ollama could download.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Offer {
+    pub name: String,
+    pub gb: f32,
+    pub memory_gb: u32,
+    pub percent: Option<u8>,
+    pub problem: Option<String>,
+}
+
+/// What a button of a suggested model does.
+#[derive(Clone, Debug, PartialEq)]
+enum Get {
+    /// Shows how large it is, and asks.
+    Ask(String),
+    Yes(String),
+    No,
+    Stop,
 }
 
 impl LocalModel {
@@ -206,6 +227,9 @@ pub struct Page {
     agents: Agents,
     agent_buttons: Vec<(Id, String)>,
     model_buttons: Vec<(Id, String)>,
+    get_buttons: Vec<(Id, Get)>,
+    /// The suggested model that the user is asked about.
+    asked: Option<String>,
     language_buttons: Vec<(Id, Preference)>,
     volume_sliders: Vec<(Id, Id, Volume)>,
     volume_drag: Option<(Hand, Id)>,
@@ -240,6 +264,8 @@ impl Page {
             agents: Agents::default(),
             agent_buttons: Vec::new(),
             model_buttons: Vec::new(),
+            get_buttons: Vec::new(),
+            asked: None,
             language_buttons: Vec::new(),
             volume_sliders: Vec::new(),
             volume_drag: None,
@@ -279,6 +305,7 @@ impl Page {
 
     pub fn close(&mut self) {
         self.open = false;
+        self.asked = None;
         self.hand = None;
         self.volume_drag = None;
         self.ui.pointer_leave();
@@ -292,6 +319,7 @@ impl Page {
             self.skies.clear();
             self.agent_buttons.clear();
             self.model_buttons.clear();
+            self.get_buttons.clear();
             self.language_buttons.clear();
             self.volume_sliders.clear();
             self.volume_drag = None;
@@ -363,7 +391,7 @@ impl Page {
     }
 
     fn interactive(&self, id: Id) -> bool {
-        self.switches.iter().any(|(i, _)| *i == id) || self.skies.iter().any(|(i, _)| *i == id) || self.agent_buttons.iter().chain(&self.model_buttons).any(|(i, _)| *i == id)
+        self.switches.iter().any(|(i, _)| *i == id) || self.skies.iter().any(|(i, _)| *i == id) || self.agent_buttons.iter().chain(&self.model_buttons).any(|(i, _)| *i == id) || self.get_buttons.iter().any(|(i, _)| *i == id)
             || self.language_buttons.iter().any(|(i, _)| *i == id)
             || self.volume_sliders.iter().any(|(i, _, _)| *i == id)
     }
@@ -474,6 +502,19 @@ impl Page {
                             id: CommandId(0),
                             kind: CommandKind::SetSetting { key: KEY.into(), value_json: serde_json::json!({ "language": language }).to_string() },
                         });
+                        self.feedback(out, hand, true);
+                    }
+                    if let Some((_, get)) = self.get_buttons.iter().find(|(i, _)| *i == id).cloned() {
+                        let call = match &get {
+                            Get::Yes(name) => Some(("agent.download_model", serde_json::json!({ "name": name }))),
+                            Get::Stop => Some(("agent.stop_download", serde_json::json!({}))),
+                            _ => None,
+                        };
+                        if let Some((name, args)) = call {
+                            out.commands.push(Command { id: CommandId(0), kind: CommandKind::Host { name: name.into(), args_json: args.to_string() } });
+                        }
+                        self.asked = if let Get::Ask(name) = get { Some(name) } else { None };
+                        self.rebuild = true;
                         self.feedback(out, hand, true);
                     }
                     if let Some((_, model)) = self.model_buttons.iter().find(|(i, _)| *i == id)
@@ -610,6 +651,54 @@ impl Page {
         }
         if self.agents.on("local") {
             self.model_choices(card);
+            self.suggestions(card);
+        }
+    }
+
+    /// Models that Ollama could download. The first press only asks.
+    fn suggestions(&mut self, card: Id) {
+        if self.agents.local_models.is_none() || self.agents.local_offers.is_empty() {
+            return;
+        }
+        let ui = &mut self.ui;
+        let language = self.values.ui_language;
+        let help = ui.text_style("card_help");
+        ui.label(card, &language.text("settings-suggested-models"), "card_row");
+        let list = ui.add(card, Div::new().col().w_pct(1.0).gap(ui.dim("space.xs")));
+        let busy = self.agents.local_offers.iter().any(|o| o.percent.is_some());
+        for o in &self.agents.local_offers {
+            let say = |id: &str| {
+                let mut args = FluentArgs::new();
+                args.set("size", format!("{:.1}", o.gb));
+                args.set("memory", o.memory_gb);
+                args.set("percent", o.percent.unwrap_or(0));
+                language.message(id, Some(&args))
+            };
+            let asks = self.asked.as_ref() == Some(&o.name) && !busy;
+            let row = ui.add(list, Div::new().row().items(Align::CENTER).w_pct(1.0).gap(ui.dim("space.xs")));
+            let text = ui.add(row, Div::new().col().w(0.0).grow(1.0));
+            let mut name = help.clone();
+            name.color = ui.color("text");
+            ui.label_styled(text, &o.name, name.clone(), 0.0, false);
+            let line = match (&o.problem, o.percent) {
+                (_, Some(_)) => say("settings-model-percent"),
+                (Some(p), _) if !asks => p.clone().into(),
+                _ => say("settings-model-size"),
+            };
+            ui.label_styled(text, &line, help.clone(), 0.0, true);
+            let buttons = match o.percent {
+                Some(_) => vec![("settings-model-stop", Get::Stop, false)],
+                None if asks => vec![("settings-model-no", Get::No, false), ("settings-model-yes", Get::Yes(o.name.clone()), true)],
+                None if busy => Vec::new(),
+                None => vec![("settings-model-get", Get::Ask(o.name.clone()), false)],
+            };
+            for (label, get, strong) in buttons {
+                let button = Div::new().no_shrink().h(36.0).pad_xy(ui.dim("space.sm"), 0.0).center().radius(ui.dim("radius.md")).press(ui.fill("press_fill")).lift(LIFT);
+                let button = if strong { button.fill(ui.fill("selected_fill")).border(2.0, ui.color("selected_border")) } else { button.border(1.0, ui.color("card_rule")) };
+                let id = ui.add(row, button);
+                ui.label_styled(id, &language.text(label), name.clone(), 0.0, false);
+                self.get_buttons.push((id, get));
+            }
         }
     }
 
@@ -691,6 +780,7 @@ impl Page {
         self.skies.clear();
         self.agent_buttons.clear();
         self.model_buttons.clear();
+        self.get_buttons.clear();
         self.language_buttons.clear();
         self.volume_sliders.clear();
         self.volume_drag = None;
@@ -1100,5 +1190,46 @@ mod tests {
         p.event(&tell(&["local"], 0, ""), &mut out);
         p.page.build();
         assert!(p.page.model_buttons.is_empty());
+    }
+
+    #[test]
+    fn a_suggested_model_is_only_downloaded_after_a_yes() {
+        let mut p = Panels::default();
+        let tell = |percent: Option<u8>, problem: Option<&str>| {
+            let offers = [("gemma4:12b", percent, problem), ("gemma4:e4b", None, None)].map(|(n, p, w)| serde_json::json!({ "name": n, "gb": 8.0, "memory_gb": 10, "percent": p, "problem": w }));
+            settings(&serde_json::json!({ "agents_on": ["local"], "agents": [{ "id": "local", "name": "Local", "installed": true }], "local_models": [], "local_offers": offers }).to_string())
+        };
+        let mut out = Output::default();
+        p.page.toggle();
+        let mut press = |p: &mut Panels, get: Get| {
+            p.page.build();
+            p.page.ui.layout();
+            let r = p.page.ui.rect(p.page.get_buttons.iter().find(|b| b.1 == get).expect("the button").0);
+            click(p, PAGE, (r.x + r.w * 0.5, r.y + r.h * 0.5), &mut out);
+            out.commands.drain(..).filter_map(|c| if let CommandKind::Host { name, args_json } = c.kind { Some(name + &args_json) } else { None }).collect::<Vec<_>>()
+        };
+        p.event(&tell(None, None), &mut Output::default());
+        let name = || "gemma4:12b".to_string();
+        assert!(press(&mut p, Get::Ask(name())).is_empty());
+        assert!(press(&mut p, Get::No).is_empty() && p.page.asked.is_none());
+        press(&mut p, Get::Ask(name()));
+        assert_eq!(press(&mut p, Get::Yes(name())), [r#"agent.download_model{"name":"gemma4:12b"}"#]);
+        // Only that one, which can be stopped.
+        p.event(&tell(Some(40), None), &mut Output::default());
+        p.page.build();
+        assert_eq!(p.page.get_buttons.len(), 1);
+        assert_eq!(press(&mut p, Get::Stop), ["agent.stop_download{}"]);
+        p.event(&tell(None, Some("no space left")), &mut Output::default());
+        p.page.build();
+        assert_eq!(p.page.get_buttons.len(), 2);
+        if let Some(dir) = std::env::var_os("HALCYON_SETTINGS_OUT") {
+            p.page.asked = Some("gemma4:e4b".into());
+            p.page.agents.local_models = Some([("gemma4:26b", true), ("hf.co/Someone/Qwen3.8-27B-Q4_K_M-GGUF:Q4_K_M", true), ("talks:7b", false)].map(|(n, sees)| LocalModel { name: n.into(), sees }).into());
+            p.page.agents.local_model = Some("gemma4:26b".into());
+            p.page.agents.agents = [("codex", "Codex"), ("claude", "Claude"), ("local", "Local")].map(|(id, name)| AgentChoice { id: id.into(), name: name.into(), installed: true }).into();
+            p.page.build();
+            let _ = p.page.ui.update();
+            std::fs::write(std::path::Path::new(&dir).join("settings.json"), serde_json::to_string(p.page.ui.current().unwrap()).unwrap()).unwrap();
+        }
     }
 }

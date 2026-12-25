@@ -18,6 +18,8 @@ pub mod acp;
 pub mod codex;
 pub mod event;
 pub mod local;
+pub mod page;
+pub mod pull;
 pub mod parse;
 pub mod proc;
 pub mod sight;
@@ -200,12 +202,17 @@ impl Agent {
         }
     }
 
+    /// The bubble that says which address was sent.
+    pub fn note_address(&mut self, address: &str) {
+        self.push(BubbleKind::Note, format!("With the page {}", event::clip(address, 120)));
+    }
+
     /// What the next request points at. Only the local agent is shown anything.
     pub fn show(&mut self, sight: Option<std::sync::Arc<sight::Sight>>) {
         self.sight = sight.filter(|_| self.is_local());
     }
 
-    fn is_local(&self) -> bool {
+    pub fn is_local(&self) -> bool {
         self.cfg.backend == Backend::Local && self.cfg.fake.is_none()
     }
 

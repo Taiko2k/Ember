@@ -207,3 +207,46 @@ fn the_list_of_models_comes_by_itself() {
     }
     panic!("no answer");
 }
+
+#[test]
+fn a_suggested_model_is_downloaded_and_the_reason_told_if_not() {
+    use super::super::pull::Pulls;
+    fn loads(path: &str, v: &Value) -> Vec<String> {
+        assert_eq!(path, "/api/pull");
+        let part = |digest: &str, gb: u64| json!({ "status": "pulling", "digest": digest, "total": 9, "completed": gb * 1_000_000_000 }).to_string();
+        match v["model"].as_str().unwrap() {
+            "gemma4:12b" => vec![json!({ "status": "pulling manifest" }).to_string(), part("a", 2), part("b", 2), part("a", 6), json!({ "status": "success" }).to_string()],
+            _ => vec![part("a", 1), json!({ "error": "no space left on device" }).to_string()],
+        }
+    }
+    let (address, asked) = ollama(loads, Duration::from_millis(20));
+    let mut p = Pulls::default();
+    p.address = address;
+    let have = [Model { name: "hf.co/x/Qwen3.8-27B-GGUF:Q4".into(), sees: true }];
+    let names = |p: &Pulls| p.offers(&have).iter().map(|o| o.name).collect::<Vec<_>>();
+    assert_eq!(names(&p), ["gemma4:26b", "gemma4:12b", "gemma4:e4b"], "not what is here already");
+    assert!(p.start("somebody/else:1b").is_err());
+    let run = |p: &mut Pulls, name: &str| {
+        p.start(name).unwrap();
+        assert!(p.start("gemma4:26b").is_err(), "one at a time");
+        let (mut seen, end) = (Vec::new(), Instant::now() + Duration::from_secs(10));
+        loop {
+            assert!(Instant::now() < end);
+            if p.poll() {
+                let o = p.offers(&have).into_iter().find(|o| o.name == name).unwrap();
+                match o.percent {
+                    Some(n) => seen.push(n),
+                    None => return (seen, o.problem),
+                }
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    let (seen, problem) = run(&mut p, "gemma4:12b");
+    assert!(seen.is_sorted() && seen.last() == Some(&99) && problem.is_none(), "{seen:?} {problem:?}");
+    assert_eq!(run(&mut p, "gemma4:e4b").1.as_deref(), Some("no space left on device"));
+    assert_eq!(asked.try_iter().count(), 2);
+    p.start("gemma4:12b").unwrap();
+    p.stop();
+    assert!(!p.poll() && p.offers(&have).iter().all(|o| o.percent.is_none() && o.problem.is_none()));
+}

@@ -180,6 +180,17 @@ pub fn window(title: Option<&str>, at: (f32, f32), p: &Pixels) -> Seen {
     Seen { text: format!("The window \"{title}\". Its picture is attached. The laser is on the spot {} % from its left edge and {} % from its top edge.", pct(at.0), pct(at.1)), picture }
 }
 
+/// The page in that window, once it is read.
+pub fn with_page(mut seen: Seen, page: Option<super::page::Page>) -> Seen {
+    if let Some(p) = page {
+        seen.text.push_str(&format!("\nIt shows the web page {}", p.address));
+        if let Some(t) = p.text.filter(|t| !t.is_empty()) {
+            seen.text.push_str(&format!(", which says, with what is scrolled out of view:\n{t}"));
+        }
+    }
+    seen
+}
+
 pub fn hidden(title: Option<&str>) -> Seen {
     Seen::only(format!("The window \"{}\". There is no picture of it.", title.unwrap_or("without a title")))
 }

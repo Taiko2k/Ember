@@ -19,7 +19,7 @@ use super::Rpc;
 use super::event::Ev;
 use super::sight::{Seen, Sight};
 
-const ADDRESS: &str = "http://127.0.0.1:11434";
+pub(super) const ADDRESS: &str = "http://127.0.0.1:11434";
 /// The model's window, in tokens. All requests have to name the same, or Ollama loads it anew.
 const CONTEXT: u32 = 8192;
 /// Older questions are dropped from this many tokens on.
@@ -122,6 +122,11 @@ impl Default for Models {
 }
 
 impl Models {
+    /// Something has changed: it is asked for again at once.
+    pub fn again(&mut self) {
+        self.asked = None;
+    }
+
     /// Once per frame, while the local agent is on and Halcyon is open. The list, when it has come:
     /// empty if Ollama isn't running, too.
     pub fn poll(&mut self) -> Option<Vec<Model>> {
@@ -189,7 +194,7 @@ fn spawn_at(address: String, model: Option<String>, sights: Sights, alive: Arc<A
 // ---------------------------------------------------------------- Ollama
 
 #[derive(Clone)]
-struct Ollama {
+pub(super) struct Ollama {
     agent: ureq::Agent,
     address: String,
 }
@@ -197,13 +202,13 @@ struct Ollama {
 const NOT_RUNNING: &str = "Ollama isn't running on this computer. Start it, then ask again.";
 
 impl Ollama {
-    fn new(address: String) -> Self {
+    pub(super) fn new(address: String) -> Self {
         // A proxy from the environment would take the conversation off this computer.
         let agent = ureq::Agent::config_builder().proxy(None).max_redirects(0).http_status_as_error(false).timeout_connect(Some(Duration::from_secs(3))).build().into();
         Self { agent, address }
     }
 
-    fn post(&self, path: &str, body: &Value) -> Result<impl BufRead + use<>, String> {
+    pub(super) fn post(&self, path: &str, body: &Value) -> Result<impl BufRead + use<>, String> {
         let r = self.agent.post(format!("{}{path}", self.address)).content_type("application/json").send(body.to_string()).map_err(|_| NOT_RUNNING.to_string())?;
         let ok = r.status().is_success();
         let mut body = r.into_body();
