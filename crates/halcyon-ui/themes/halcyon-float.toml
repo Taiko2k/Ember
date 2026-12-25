@@ -199,6 +199,7 @@ status.pad = 12
 status.icon = 32
 status.battery_w = 35
 status.battery_h = 20
+status.memory_w = 96
 gizmo_drawer.w = 116
 gizmo_drawer.h = 78
 gizmo_drawer.icon = 36
@@ -391,6 +392,11 @@ tabular = true
 size = 22
 weight = 600
 color = "battery_low"
+tabular = true
+[text.status_memory_full]
+size = 22
+weight = 600
+color = "danger"
 tabular = true
 
 [text.media_title]

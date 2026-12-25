@@ -121,6 +121,8 @@ Real run: `tools/halcyon-host-run.sh` (add `--fake-agent` to avoid spending usag
 - [ ] **Local agent.** With Ollama and a model that can see (such as `qwen3.8`): Settings, Agents card, switch Local on and
       choose its orb. Point at a window, tap and hold B and ask what it shows; ask about a picture and a text file from the
       file manager, too. Ask "and what is left of that?" without pointing at anything new. Forget clears the bubbles.
+- [ ] **Graphics memory.** The bar at the end of the status row (AMD only) follows the System page. It fills within 2 s of a
+      model loading, is amber from 80% and red from 92%, and is readable at a small dashboard size.
 - [ ] **Local agent and stutter.** In a game or a moving scene: ask it about a window, once right after switching it on (the
       model loads) and once more. Watch for stutter while it loads, while it reads the picture and while it writes. The log
       has the times of each part (`[agent] local: ...`), but nothing of what was said.
