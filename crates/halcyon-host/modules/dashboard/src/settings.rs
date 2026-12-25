@@ -75,6 +75,8 @@ pub struct Agents {
     /// Those that Ollama has on this computer; none before it was asked.
     pub local_models: Option<Vec<LocalModel>>,
     pub local_offers: Vec<Offer>,
+    /// Ollama did not answer when it was asked last.
+    pub ollama_down: bool,
     /// The one that the local agent uses.
     pub local_model: Option<String>,
 }
@@ -94,6 +96,15 @@ pub struct Offer {
     pub memory_gb: u32,
     pub percent: Option<u8>,
     pub problem: Option<String>,
+}
+
+/// The pages of the settings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Tab {
+    #[default]
+    General,
+    Agents,
+    Display,
 }
 
 /// What a button of a suggested model does.
@@ -228,6 +239,8 @@ pub struct Page {
     agent_buttons: Vec<(Id, String)>,
     model_buttons: Vec<(Id, String)>,
     get_buttons: Vec<(Id, Get)>,
+    tab: Tab,
+    tabs: Vec<(Id, Tab)>,
     /// The suggested model that the user is asked about.
     asked: Option<String>,
     language_buttons: Vec<(Id, Preference)>,
@@ -265,6 +278,8 @@ impl Page {
             agent_buttons: Vec::new(),
             model_buttons: Vec::new(),
             get_buttons: Vec::new(),
+            tab: Tab::General,
+            tabs: Vec::new(),
             asked: None,
             language_buttons: Vec::new(),
             volume_sliders: Vec::new(),
@@ -320,6 +335,7 @@ impl Page {
             self.agent_buttons.clear();
             self.model_buttons.clear();
             self.get_buttons.clear();
+            self.tabs.clear();
             self.language_buttons.clear();
             self.volume_sliders.clear();
             self.volume_drag = None;
@@ -391,7 +407,7 @@ impl Page {
     }
 
     fn interactive(&self, id: Id) -> bool {
-        self.switches.iter().any(|(i, _)| *i == id) || self.skies.iter().any(|(i, _)| *i == id) || self.agent_buttons.iter().chain(&self.model_buttons).any(|(i, _)| *i == id) || self.get_buttons.iter().any(|(i, _)| *i == id)
+        self.switches.iter().any(|(i, _)| *i == id) || self.skies.iter().any(|(i, _)| *i == id) || self.agent_buttons.iter().chain(&self.model_buttons).any(|(i, _)| *i == id) || self.get_buttons.iter().any(|(i, _)| *i == id) || self.tabs.iter().any(|(i, _)| *i == id)
             || self.language_buttons.iter().any(|(i, _)| *i == id)
             || self.volume_sliders.iter().any(|(i, _, _)| *i == id)
     }
@@ -504,14 +520,28 @@ impl Page {
                         });
                         self.feedback(out, hand, true);
                     }
+                    if let Some(&(_, tab)) = self.tabs.iter().find(|(i, _)| *i == id)
+                        && self.tab != tab
+                    {
+                        (self.tab, self.asked, self.rebuild) = (tab, None, true);
+                        self.feedback(out, hand, true);
+                    }
                     if let Some((_, get)) = self.get_buttons.iter().find(|(i, _)| *i == id).cloned() {
                         let call = match &get {
-                            Get::Yes(name) => Some(("agent.download_model", serde_json::json!({ "name": name }))),
-                            Get::Stop => Some(("agent.stop_download", serde_json::json!({}))),
+                            Get::Yes(name) => Some(("models.download", serde_json::json!({ "name": name }))),
+                            Get::Stop => Some(("models.stop", serde_json::json!({}))),
                             _ => None,
                         };
                         if let Some((name, args)) = call {
                             out.commands.push(Command { id: CommandId(0), kind: CommandKind::Host { name: name.into(), args_json: args.to_string() } });
+                        }
+                        // It shows at once that it was heard; Halcyon says how it goes on.
+                        for o in &mut self.agents.local_offers {
+                            match &get {
+                                Get::Yes(name) if o.name == *name => (o.percent, o.problem) = (Some(0), None),
+                                Get::Stop => o.percent = None,
+                                _ => {}
+                            }
                         }
                         self.asked = if let Get::Ask(name) = get { Some(name) } else { None };
                         self.rebuild = true;
@@ -649,10 +679,6 @@ impl Page {
             ui.label_styled(id, &a.name, name, 0.0, false);
             self.agent_buttons.push((id, a.id.clone()));
         }
-        if self.agents.on("local") {
-            self.model_choices(card);
-            self.suggestions(card);
-        }
     }
 
     /// Models that Ollama could download. The first press only asks.
@@ -663,7 +689,6 @@ impl Page {
         let ui = &mut self.ui;
         let language = self.values.ui_language;
         let help = ui.text_style("card_help");
-        ui.label(card, &language.text("settings-suggested-models"), "card_row");
         let list = ui.add(card, Div::new().col().w_pct(1.0).gap(ui.dim("space.xs")));
         let busy = self.agents.local_offers.iter().any(|o| o.percent.is_some());
         for o in &self.agents.local_offers {
@@ -675,8 +700,8 @@ impl Page {
                 language.message(id, Some(&args))
             };
             let asks = self.asked.as_ref() == Some(&o.name) && !busy;
-            let row = ui.add(list, Div::new().row().items(Align::CENTER).w_pct(1.0).gap(ui.dim("space.xs")));
-            let text = ui.add(row, Div::new().col().w(0.0).grow(1.0));
+            let row = ui.add(list, Div::new().row().items(Align::CENTER).w_pct(1.0).gap(ui.dim("space.md")));
+            let text = ui.add(row, Div::new().col().w(0.0).grow(1.0).gap(2.0));
             let mut name = help.clone();
             name.color = ui.color("text");
             ui.label_styled(text, &o.name, name.clone(), 0.0, false);
@@ -686,6 +711,10 @@ impl Page {
                 _ => say("settings-model-size"),
             };
             ui.label_styled(text, &line, help.clone(), 0.0, true);
+            if let Some(percent) = o.percent {
+                let bar = ui.add(text, Div::new().row().w_pct(1.0).h(8.0).radius(4.0).fill(ui.fill("card_rule")).no_shrink());
+                ui.add(bar, Div::new().h(8.0).w_pct(f32::from(percent.clamp(1, 100)) / 100.0).radius(4.0).fill(Fill::Solid(ui.color("selected_border"))));
+            }
             let buttons = match o.percent {
                 Some(_) => vec![("settings-model-stop", Get::Stop, false)],
                 None if asks => vec![("settings-model-no", Get::No, false), ("settings-model-yes", Get::Yes(o.name.clone()), true)],
@@ -707,10 +736,9 @@ impl Page {
         let ui = &mut self.ui;
         let language = self.values.ui_language;
         let Some(models) = &self.agents.local_models else { return };
-        ui.label(card, &language.text("settings-local-model"), "card_row");
         let help = ui.text_style("card_help");
         if models.is_empty() {
-            ui.label_styled(card, &language.text("settings-local-model-none"), help, 0.0, true);
+            ui.label_styled(card, &language.text(if self.agents.ollama_down { "settings-ollama-down" } else { "settings-local-model-none" }), help, 0.0, true);
             return;
         }
         let used = |m: &&LocalModel| self.agents.local_model.as_ref() == Some(&m.name);
@@ -743,10 +771,10 @@ impl Page {
 
     fn language_choices(&mut self, card: Id) {
         let ui = &mut self.ui;
+        ui.label(card, &self.values.ui_language.text("settings-language"), "card_row");
         let row = ui.add(card, Div::new().row().items(Align::CENTER).w_pct(1.0).gap(ui.dim("space.xs")));
-        ui.label(row, &self.values.ui_language.text("settings-language"), "card_row");
         for preference in Preference::ALL {
-            let button = Div::new().grow(1.0).h(40.0).center().radius(ui.dim("radius.md"))
+            let button = Div::new().grow(1.0).h(40.0).pad_xy(ui.dim("space.xs"), 0.0).center().radius(ui.dim("radius.md"))
                 .press(ui.fill("press_fill")).lift(LIFT);
             let button = if preference == self.values.language {
                 button.fill(ui.fill("selected_fill")).border(2.0, ui.color("selected_border"))
@@ -781,6 +809,7 @@ impl Page {
         self.agent_buttons.clear();
         self.model_buttons.clear();
         self.get_buttons.clear();
+        self.tabs.clear();
         self.language_buttons.clear();
         self.volume_sliders.clear();
         self.volume_drag = None;
@@ -794,13 +823,40 @@ impl Page {
         let column_w = ((width - 2.0 * pad - 2.0 * gap) / 3.0).floor();
         let inner_w = column_w - 2.0 * ui.dim("space.lg");
         let root = ui.root();
-        let board = ui.add(root, Div::new().row().items(Align::FLEX_START).w(width).pad(pad).gap(gap));
+        let page = ui.add(root, Div::new().col().w(width).pad(pad).gap(gap));
+        let tabs = ui.add(page, Div::new().row().gap(ui.dim("space.xs")));
+        for (tab, label) in [(Tab::General, "settings-tab-general"), (Tab::Agents, "settings-agent"), (Tab::Display, "settings-display")] {
+            let button = Div::new().h(44.0).pad_xy(ui.dim("space.lg"), 0.0).center().card(ui.theme(), smoke).radius(ui.dim("radius.md")).press(ui.fill("press_fill")).lift(LIFT);
+            let button = if self.tab == tab { button.fill(ui.fill("selected_fill")).border(2.0, ui.color("selected_border")) } else { button };
+            let id = ui.add(tabs, button);
+            ui.label(id, &language.text(label), "card_row");
+            self.tabs.push((id, tab));
+        }
+        let board = ui.add(page, Div::new().row().items(Align::FLEX_START).gap(gap));
+        if self.tab == Tab::Agents {
+            let [first, second] = [column_w, 2.0 * column_w + gap].map(|w| ui.add(board, Div::new().col().w(w).gap(gap)));
+            let agent = Self::card(ui, first, &language.text("settings-agent"), smoke);
+            self.agent_choices(agent);
+            if self.agents.on("local") && self.agents.local_models.is_some() {
+                let models = Self::card(&mut self.ui, second, &language.text("settings-local-model"), smoke);
+                self.model_choices(models);
+                if !self.agents.local_offers.is_empty() && !self.agents.ollama_down {
+                    let offers = Self::card(&mut self.ui, second, &language.text("settings-suggested-models"), smoke);
+                    self.suggestions(offers);
+                }
+            }
+            return;
+        }
+        if self.tab == Tab::Display {
+            let [first, second] = std::array::from_fn(|_| ui.add(board, Div::new().col().w(column_w).gap(gap)));
+            self.display_card(first, smoke);
+            self.about_card(second, smoke);
+            return;
+        }
         let [first, second, third] = std::array::from_fn(|_| ui.add(board, Div::new().col().w(column_w).gap(gap)));
 
         let feedback = Self::card(ui, first, &language.text("settings-feedback"), smoke);
         self.switch_rows(feedback, &FEEDBACK);
-        let agent = Self::card(&mut self.ui, first, &language.text("settings-agent"), smoke);
-        self.agent_choices(agent);
 
         let sky = Self::card(&mut self.ui, second, &language.text("settings-sky"), smoke);
         self.sky(sky, false, "Aurora", "asset:sky-aurora", inner_w);
@@ -813,7 +869,11 @@ impl Page {
         let controls = Self::card(&mut self.ui, third, &language.text("settings-controls"), smoke);
         self.volume_controls(controls);
         self.switch_rows(controls, &CONTROLS);
-        let display = Self::card(&mut self.ui, second, &language.text("settings-display"), smoke);
+    }
+
+    fn display_card(&mut self, column: Id, smoke: f32) {
+        let language = self.values.ui_language;
+        let display = Self::card(&mut self.ui, column, &language.text("settings-display"), smoke);
         self.switch_rows(display, &[Field::WebCovers]);
         if self.ui_scales.len() > 1 {
             let ui = &mut self.ui;
@@ -829,8 +889,12 @@ impl Page {
             self.ui_slider = Some(ui.slider(track, 0.0, last, 1.0, self.ui_index as f32));
         }
 
+    }
+
+    fn about_card(&mut self, column: Id, smoke: f32) {
+        let language = self.values.ui_language;
         let ui = &mut self.ui;
-        let about = ui.add(third, Div::new().col().w_pct(1.0).pad(ui.dim("space.lg")).gap(ui.dim("page.card_gap")).card(ui.theme(), smoke));
+        let about = ui.add(column, Div::new().col().w_pct(1.0).pad(ui.dim("space.lg")).gap(ui.dim("page.card_gap")).card(ui.theme(), smoke));
         let brand = ui.add(about, Div::new().row().items(Align::CENTER).gap(ui.dim("space.md")));
         ui.icon(brand, "asset:halcyon-icon", 64.0, None);
         let credits = ui.add(brand, Div::new().col());
@@ -981,6 +1045,12 @@ mod tests {
         assert_eq!(v, Values { key_sounds: false, ..Values::default() });
     }
 
+    fn turn_to(p: &mut Panels, tab: Tab) {
+        (p.page.tab, p.page.rebuild) = (tab, true);
+        show(p);
+        p.page.ui.layout();
+    }
+
     fn show(p: &mut Panels) -> Output {
         let mut out = Output::default();
         p.page.output(&MainFrame::default(), &mut out);
@@ -1031,6 +1101,7 @@ mod tests {
         assert!(Values::default().screenshot_shortcut);
         let mut p = opened();
         for field in [Field::KeySounds, Field::Sounds, Field::KeySounds, Field::HoverHaptics, Field::BlockGameInput, Field::ScreenshotShortcut, Field::WebCovers] {
+            turn_to(&mut p, if field == Field::WebCovers { Tab::Display } else { Tab::General });
             let xy = p.page.switch_center(field).unwrap_or_else(|| panic!("{field:?} is missing"));
             let on = !field.get(&p.page.values);
             let mut out = Output::default();
@@ -1043,6 +1114,7 @@ mod tests {
     #[test]
     fn language_choice_sends_the_preference_and_japanese_fits_the_board() {
         let mut p = opened();
+        turn_to(&mut p, Tab::Display);
         let (id, _) = p.page.language_buttons.iter().find(|(_, choice)| *choice == Preference::Ja).unwrap();
         let r = p.page.ui.rect(*id);
         let mut out = Output::default();
@@ -1050,11 +1122,13 @@ mod tests {
         assert_eq!(set_settings(&out), [r#"{"language":"ja"}"#]);
 
         p.event(&settings(r#"{"language":"ja","ui_language":"ja"}"#), &mut out);
-        show(&mut p);
+        for tab in [Tab::Display, Tab::Agents, Tab::General] {
+            turn_to(&mut p, tab);
+            let [w, h] = p.page.ui.current().unwrap().size;
+            let frame = MainFrame::default().size;
+            assert!(h / w <= frame.y / frame.x, "the Japanese {tab:?} board is {w} x {h} px");
+        }
         let display = p.page.ui.current().unwrap();
-        let [w, h] = display.size;
-        let frame = MainFrame::default().size;
-        assert!(h / w <= frame.y / frame.x, "the Japanese board is {w} x {h} px");
         assert!(display.prims.iter().any(|p| matches!(p, halcyon_ui::display::Primitive::Text(run) if run.font.0 == 1)));
     }
 
@@ -1066,7 +1140,7 @@ mod tests {
         let frame = MainFrame::default().size;
         assert!(h / w <= frame.y / frame.x, "the board is {w} x {h} px, the window {frame} m");
         let display = p.page.ui.current().unwrap();
-        // Six cards and nothing behind them.
+        // Three tabs, three cards and nothing behind them.
         let cards = display.prims.iter().filter(|p| matches!(p, halcyon_ui::display::Primitive::Glass { .. })).count();
         assert_eq!(cards, 6);
         assert!(display.prims.iter().all(|p| !matches!(p, halcyon_ui::display::Primitive::Rect { rect, fill, .. } if rect.w > w * 0.5 && *fill != Fill::None)));
@@ -1075,6 +1149,8 @@ mod tests {
     #[test]
     fn agents_can_be_switched_and_missing_ones_are_hidden() {
         let mut p = opened();
+        p.page.tab = Tab::Agents;
+        p.page.rebuild = true;
         let mut out = Output::default();
         let signal = |current: &[&str], all: bool| {
             let agents: Vec<_> = [("codex", "Codex", true), ("claude", "Claude", all), ("gemini", "Gemini", all), ("qwen", "Qwen", true)]
@@ -1125,6 +1201,7 @@ mod tests {
     #[test]
     fn app_ui_scale_slider_applies_when_let_go() {
         let mut p = opened();
+        turn_to(&mut p, Tab::Display);
         let r = p.page.ui_slider_rect().expect("the App UI scale slider");
         let y = r.y + r.h * 0.5;
         let bridge = |out: &Output| -> Vec<(String, String)> {
@@ -1173,6 +1250,7 @@ mod tests {
         };
         let mut out = Output::default();
         p.page.toggle();
+        p.page.tab = Tab::Agents;
         p.event(&tell(&["codex"], 3, "m"), &mut out);
         p.page.build();
         assert!(p.page.model_buttons.is_empty(), "only while the local agent is on");
@@ -1201,6 +1279,7 @@ mod tests {
         };
         let mut out = Output::default();
         p.page.toggle();
+        p.page.tab = Tab::Agents;
         let mut press = |p: &mut Panels, get: Get| {
             p.page.build();
             p.page.ui.layout();
@@ -1213,12 +1292,15 @@ mod tests {
         assert!(press(&mut p, Get::Ask(name())).is_empty());
         assert!(press(&mut p, Get::No).is_empty() && p.page.asked.is_none());
         press(&mut p, Get::Ask(name()));
-        assert_eq!(press(&mut p, Get::Yes(name())), [r#"agent.download_model{"name":"gemma4:12b"}"#]);
+        assert_eq!(press(&mut p, Get::Yes(name())), [r#"models.download{"name":"gemma4:12b"}"#]);
+        assert_eq!(p.page.agents.local_offers[0].percent, Some(0), "it shows at once");
+        // Halcyon refuses calls that the module has no capability for.
+        assert!(include_str!("lib.rs").contains(r#"Capability::Other("models".into())"#));
         // Only that one, which can be stopped.
         p.event(&tell(Some(40), None), &mut Output::default());
         p.page.build();
         assert_eq!(p.page.get_buttons.len(), 1);
-        assert_eq!(press(&mut p, Get::Stop), ["agent.stop_download{}"]);
+        assert_eq!(press(&mut p, Get::Stop), ["models.stop{}"]);
         p.event(&tell(None, Some("no space left")), &mut Output::default());
         p.page.build();
         assert_eq!(p.page.get_buttons.len(), 2);
@@ -1227,6 +1309,7 @@ mod tests {
             p.page.agents.local_models = Some([("gemma4:26b", true), ("hf.co/Someone/Qwen3.8-27B-Q4_K_M-GGUF:Q4_K_M", true), ("talks:7b", false)].map(|(n, sees)| LocalModel { name: n.into(), sees }).into());
             p.page.agents.local_model = Some("gemma4:26b".into());
             p.page.agents.agents = [("codex", "Codex"), ("claude", "Claude"), ("local", "Local")].map(|(id, name)| AgentChoice { id: id.into(), name: name.into(), installed: true }).into();
+            p.page.agents.local_offers[0].percent = Some(40);
             p.page.build();
             let _ = p.page.ui.update();
             std::fs::write(std::path::Path::new(&dir).join("settings.json"), serde_json::to_string(p.page.ui.current().unwrap()).unwrap()).unwrap();

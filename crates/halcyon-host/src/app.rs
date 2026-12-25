@@ -2572,9 +2572,10 @@ fn run_inner(
         }
         let list = if visible && !args.fake_agent && team.get(Backend::Local).is_some() { local_models.poll() } else { None };
         let offers = local_pulls.offers(list.as_deref().or(settings.local_models.as_deref()).unwrap_or_default());
-        if list.is_some() && settings.local_models != list || pulled || settings.local_models.is_some() && settings.local_offers != offers {
+        if list.is_some() && (settings.local_models != list || settings.ollama_down != local_models.down) || pulled || settings.local_models.is_some() && settings.local_offers != offers {
             settings.local_models = list.or(settings.local_models.take());
             settings.local_offers = offers;
+            settings.ollama_down = local_models.down;
             modules.broadcast(Topic::Bridge, Event::BusSignal { name: crate::panels::settings::SIGNAL.into(), body: settings.to_json() });
         }
         team.poll(now_i, |_, a, p| {
@@ -2839,10 +2840,10 @@ fn run_inner(
                                     media.call(name, args_json)
                                 } else if name == "games.quit" {
                                     games.as_ref().zip(rt.as_ref()).ok_or_else(|| "no games watcher in this mode".to_string()).and_then(|(g, r)| r.quit_game(g, args_json))
-                                } else if name == "agent.download_model" {
+                                } else if name == "models.download" {
                                     let v: serde_json::Value = serde_json::from_str(args_json).unwrap_or_default();
                                     v["name"].as_str().ok_or("missing name".to_string()).and_then(|n| local_pulls.start(n)).map(|()| String::new())
-                                } else if name == "agent.stop_download" {
+                                } else if name == "models.stop" {
                                     local_pulls.stop();
                                     Ok(String::new())
                                 } else {

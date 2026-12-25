@@ -114,17 +114,17 @@ Real run: `tools/halcyon-host-run.sh` (add `--fake-agent` to avoid spending usag
 - [ ] **Release off a window.** Start dictating on a window, then point at the empty sky: the panel keeps showing the
       starting window and the text is typed there on release. Pointing at another window instead types into that one.
 - [ ] **Dictate into nothing.** Point at the empty sky for the whole dictation: after release the widget says "Not typed: the laser pointed at nothing".
-- [ ] **Several agents.** Settings, Agents card: switch two on. Each has an orb with a label (sign, name, status); the
+- [ ] **Several agents.** Settings, Agents tab: switch two on. Each has an orb with a label (sign, name, status); the
       chosen one's label is outlined and only its bubbles show. Double-tap B with the laser on the other orb: the outline
       and the bubbles move to it. Tap and hold B: the widget names who hears you. Ask the second while the first is
       working: it says that it waits, and starts when the first is done. Move both orbs, restart: they are where they were.
-- [ ] **Local agent.** With Ollama and a model that can see (such as `qwen3.8`): Settings, Agents card, switch Local on and
+- [ ] **Local agent.** With Ollama and a model that can see (such as `qwen3.8`): Settings, Agents tab, switch Local on and
       choose its orb. Point at a window, tap and hold B and ask what it shows; ask about a picture and a text file from the
       file manager, too. Ask "and what is left of that?" without pointing at anything new. Forget clears the bubbles.
 - [ ] **Graphics memory.** The bar at the end of the status row (AMD only) follows the System page. It fills within 2 s of a
       model loading, is amber from 80% and red from 92%, and is readable at a small dashboard size.
-- [ ] **Its model.** With Local on, the Agents card lists the models of Ollama. Choose another one while it is loaded: the graphics memory bar falls, the next answer comes from the new one, and it is still chosen after a restart.
-- [ ] **Suggested models.** Get shows the size and asks; Download shows the percentage, Stop ends it, and the finished model is in the list above.
+- [ ] **Its model.** With Local on, the Agents tab lists the models of Ollama. Choose another one while it is loaded: the graphics memory bar falls, the next answer comes from the new one, and it is still chosen after a restart.
+- [ ] **Suggested models.** Get shows the size and asks; Download shows a progress bar at once, Stop ends it, and the finished model is in the list above. Without Ollama running, the tab says so.
 - [ ] **The page in a browser.** Restart the browser while an agent is on. Point at it and ask the local agent about something further down the page than what shows. Ask a cloud agent for the address: a bubble shows the one that was sent. The same with Chrome.
 - [ ] **What it can do.** Ask where a folder is: the file manager shows it. Ask for a note, for a folder with some files, and to move an object. "Make me a picture of a unicorn" uses the printer. Ask it to save a real file: nothing is written before Allow.
 - [ ] **A folder's files.** On a folder object choose Place only the files, then drag Move to a folder with the same names in it: all arrive, none is overwritten, the note says how many. Undo move brings them back. With a window of another file manager, too.

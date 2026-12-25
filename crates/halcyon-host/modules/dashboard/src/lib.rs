@@ -235,7 +235,7 @@ fn info() -> ModuleInfo {
         version: env!("CARGO_PKG_VERSION").into(),
         state_version: STATE_VERSION,
         subscriptions: vec![Topic::Overlay, Topic::Bridge, Topic::Theme, Topic::Clock, Topic::Frames, Topic::Poses],
-        capabilities: vec![Capability::Bridge, Capability::Windows, Capability::Settings, Capability::Other("games".into()), Capability::Other("gizmos".into()), Capability::Other("files".into())],
+        capabilities: vec![Capability::Bridge, Capability::Windows, Capability::Settings, Capability::Other("games".into()), Capability::Other("gizmos".into()), Capability::Other("models".into()), Capability::Other("files".into())],
     }
 }
 

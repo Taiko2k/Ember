@@ -320,6 +320,8 @@ pub struct Store {
     pub local_models: Option<Vec<Model>>,
     /// Others that it could load, and how far one is that it loads now.
     pub local_offers: Vec<crate::agent::pull::Offer>,
+    /// It did not answer when it was asked last.
+    pub ollama_down: bool,
     afterglow_unavailable: bool,
     /// The file is from a newer Halcyon: never overwritten.
     read_only: bool,
@@ -332,7 +334,7 @@ pub struct Store {
 impl Store {
     /// Loads the file (missing: defaults). Problems are logged, never fatal.
     pub fn load(path: Option<PathBuf>, overrides: Overrides) -> Self {
-        let mut s = Store { system_language: system_language(), path, saved: Values::default(), audio: [None, None], voice_size: None, overrides, given_agents: Vec::new(), local_model: None, local_model_given: None, local_models: None, local_offers: Vec::new(), afterglow_unavailable: false, read_only: false, broken: false, pending: false };
+        let mut s = Store { system_language: system_language(), path, saved: Values::default(), audio: [None, None], voice_size: None, overrides, given_agents: Vec::new(), local_model: None, local_model_given: None, local_models: None, local_offers: Vec::new(), ollama_down: false, afterglow_unavailable: false, read_only: false, broken: false, pending: false };
         let Some(p) = s.path.clone() else {
             log::warn!("[settings] no config directory (HOME unset): settings are not saved");
             return s;
@@ -411,6 +413,7 @@ impl Store {
             #[serde(skip_serializing_if = "Option::is_none")]
             local_models: Option<&'a [Model]>,
             local_offers: &'a [crate::agent::pull::Offer],
+            ollama_down: bool,
             /// The one in use.
             local_model: Option<&'a str>,
         }
@@ -419,7 +422,7 @@ impl Store {
         let values = self.effective();
         let ui_language = values.language.resolve(self.system_language);
         let local_model = self.local_model().or_else(|| Some(crate::agent::local::usual(self.local_models.as_deref()?)?.name.as_str()));
-        serde_json::to_string(&Signal { agents, values, ui_sound_commands: true, ui_language, local_models: self.local_models.as_deref(), local_offers: &self.local_offers, local_model }).unwrap_or_default()
+        serde_json::to_string(&Signal { agents, values, ui_sound_commands: true, ui_language, local_models: self.local_models.as_deref(), local_offers: &self.local_offers, ollama_down: self.ollama_down, local_model }).unwrap_or_default()
     }
 
     /// Applies a module's change (a JSON object with any of the keys) and saves.

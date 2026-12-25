@@ -146,6 +146,7 @@ pub fn grants_for(name: &str) -> Vec<Capability> {
             Capability::Other("audio".into()),
             Capability::Other("games".into()),
             Capability::Other("gizmos".into()),
+            Capability::Other("models".into()),
             Capability::Other("files".into()),
             Capability::Other("anchor".into()),
             Capability::Other("system".into()),

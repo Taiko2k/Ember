@@ -15,6 +15,7 @@ menu-new-window = Open new window
 menu-close = Close
 
 settings-feedback = Feedback
+settings-tab-general = General
 settings-agent = Agents
 settings-sky = Sky
 settings-controls = Controls
@@ -26,7 +27,8 @@ settings-license = GNU GPL v3 or later
 settings-missing-program = The `{ $program }` program is not installed.
 settings-voice-agent-help = Each one that is on has an orb. Double-tap B on an orb to choose who you talk to. Local runs on this computer.
 settings-local-model = Model of the local agent
-settings-local-model-none = Ollama has no models on this computer, or it isn't running.
+settings-local-model-none = Ollama has no models that can be used yet.
+settings-ollama-down = Ollama isn't running. Start it, and the models appear here.
 settings-local-model-blind = text only
 settings-local-model-more = And { $count } more in Ollama.
 settings-suggested-models = Suggested models
