@@ -88,7 +88,7 @@ impl Maker for Converter {
             // As long as the drawer has room for.
             label: "Convert video".into(),
             icon: "file:video".into(),
-            inputs: vec![InputDesign { id: INPUT.into(), label: "Video".into(), takes: Takes::Files, kinds: vec![Kind::Video], extensions: Vec::new(), moves: false }],
+            inputs: vec![InputDesign { id: INPUT.into(), label: "Video".into(), takes: Takes::Files, kinds: vec![Kind::Video], extensions: Vec::new(), empty: None, moves: false }],
             output: true,
             run: Some("Convert".into()),
             menu: Vec::new(),

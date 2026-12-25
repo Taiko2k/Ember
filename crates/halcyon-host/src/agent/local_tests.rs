@@ -414,8 +414,8 @@ fn the_real_model_uses_the_tools() {
         for c in desk {
             println!("  -> {} {}", c.name, c.args);
             let _ = c.reply.send(Ok(match c.name.as_str() {
-                "look" => json!({ "objects": [{ "id": 4, "kind": "gizmo", "name": "Photo printer", "held": false, "pointed_at": false }], "gizmos_to_make": [{ "id": "comfy-printer/printer", "name": "Photo printer" }] }).to_string(),
-                "describe" => json!({ "id": 4, "name": "Photo printer", "inputs": [{ "id": "prompt", "name": "Prompt", "takes": "text", "is": "" }], "settings": [], "action": "Print", "missing": null }).to_string(),
+                "look" => json!({ "objects": [{ "id": 4, "kind": "gizmo", "name": "Comfy printer", "held": false, "pointed_at": false }], "gizmos_to_make": [{ "id": "comfy-printer/printer", "name": "Comfy printer" }] }).to_string(),
+                "describe" => json!({ "id": 4, "name": "Comfy printer", "inputs": [{ "id": "prompt", "name": "Prompt", "takes": "text", "is": "" }], "settings": [], "action": "Print", "missing": null }).to_string(),
                 "make" => "It is object 5, beside the user. It is temporary.".into(),
                 _ => "Done.".into(),
             }));

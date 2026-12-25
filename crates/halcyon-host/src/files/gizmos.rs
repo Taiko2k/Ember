@@ -283,7 +283,7 @@ impl Files {
                 let how = format!("Drop {what} on it, or draw a line from its ring.");
                 let text = match &input.short()[..] {
                     "" if folder => format!("It is ready. For another one: {}", how.replacen('D', "d", 1)),
-                    "" => format!("Nothing is in it. {how}"),
+                    "" => input.design.empty.clone().unwrap_or_else(|| format!("Nothing is in it. {how}")),
                     name => name.to_owned(),
                 };
                 Some(Menu::alone(i, Panel::Shows { title, text, edits: false, clears: !folder && input.set() }, None, 0, now))

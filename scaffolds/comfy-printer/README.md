@@ -1,16 +1,16 @@
-# ComfyUI photo printer
+# Comfy printer
 
 A small photo printer to hold. Give it a prompt, by voice, by typing or from a text file, and it prints the picture. [ComfyUI](https://docs.comfy.org) on this computer makes it.
 
 ## Using it
 
-- **Prompt:** type it, connect a text file (`.txt`, `.md`, up to 64 KB), or hold `A` and speak, which prints at once. A connected file is read again for every print.
+- **Prompt:** type it, connect a text file (`.txt`, `.md`, up to 64 KB), or hold `A` and speak, which prints at once. A connected file is read again for every print. It also prints without a prompt: whatever the model comes up with.
 - **Model:** choose one from the list, or connect a model file. Without a choice it is the model used last, or else the first one the printer can use.
-- **Print** uses the prompt and model of that moment. Pressing it again queues another picture. Every picture gets a new random seed. If something isn't set, the printer says what.
+- **Print** uses the prompt and model of that moment. Pressing it again queues another picture. Every picture gets a new random seed. If there is no model, the printer says so.
 - While it works, the picture develops behind the window, as ComfyUI shows it so far, and the glass tube fills. If ComfyUI shows nothing of it, there is a neutral effect instead. The finished file is shot out of the slot on the right.
 - There can be several printers, each with a model and prompt of its own. Putting a printer away cancels its pictures that aren't finished.
 - Cancelling takes the picture out of ComfyUI's queue, or stops it if it is being made right now. Other people's and programs' jobs are never touched.
-- **Picture:** connect a PNG made with ComfyUI, and the printer uses its workflow, model and prompt, each time with a new seed. Prompt and model can still be changed. Without the picture the printer has its own settings again.
+- **Graph:** connect a PNG made with ComfyUI, and the printer uses its workflow, model and prompt, each time with a new seed. Prompt and model can still be changed. Without the picture, the printer has its own settings again.
 - **Shape,** in the printer's settings: square, portrait or landscape, in a size that suits the model. A new printer has the one chosen last. A connected picture keeps its own size.
 - **The queue:** the number on the printer shows how many pictures are left. Press it for the list, each picture with its prompt, how far it is and a button that takes it out. It opens by itself when a print fails.
 - **The prompt stays on the print,** above it. **Change prompt** in the print's menu opens it in a text box, and **Print again** prints the new one with the same workflow.
@@ -21,9 +21,9 @@ A small photo printer to hold. Give it a prompt, by voice, by typing or from a t
 The printer picks a simple graph by the kind of model. It has graphs for:
 
 - checkpoints, which have everything in one file: Stable Diffusion 1.5, 2, 3 and XL, and FLUX.1;
-- models in separate files: FLUX.1, Z-Image and Qwen-Image. Their text encoder and decoder have to be in ComfyUI too; the printer picks them by name and says which is missing.
+- models in separate files: FLUX.1, Z-Image, Qwen-Image and Anima. Their text encoder and decoder have to be in ComfyUI too; the printer picks them by name and says which is missing.
 
-It goes by the file's name, or by what the file says about itself. Models it has no graph for, such as those for video or for editing, are marked "can't print". For a checkpoint it doesn't recognise it assumes SDXL and offers to choose the type.
+It goes by the file's name, or by what the file says about itself, or by what is in it if ComfyUI is on this computer. Models it has no graph for, such as those for video or for editing, are marked "can't print". For a checkpoint it doesn't recognise it assumes SDXL, and for a Z-Image model that doesn't say which it is the turbo one, and offers to choose the type.
 
 A **model file** that is connected is looked up among ComfyUI's models. If it isn't there and the printer knows ComfyUI's folder, it offers to put a link there: the file isn't copied or moved, and nothing is overwritten. It never links a `.ckpt` file, because those can contain program code. If a file can't be used, the printer says why and keeps what was set.
 

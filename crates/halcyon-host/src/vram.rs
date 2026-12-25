@@ -41,7 +41,7 @@ impl Who {
         match self {
             Who::Speech => "Dictation",
             Who::Agent => "The local agent",
-            Who::Pictures => "The photo printer",
+            Who::Pictures => "The Comfy printer",
         }
     }
 }

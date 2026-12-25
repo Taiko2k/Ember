@@ -191,6 +191,13 @@ fn choice(id: &str, label: &str) -> Choice {
     Choice { id: id.into(), label: label.into(),  }
 }
 
+const WRONG: &str = "This picture's workflow doesn't show for certain which model it uses, so it can't be changed here. Take a new printer for another model, or take the picture out.";
+
+fn shape() -> gizmo::Setting {
+    let picks = super::menu::Picks { chosen: Some("square".into()), ..Default::default() };
+    gizmo::Setting { id: "shape".into(), label: "Shape".into(), choices: vec![choice("square", "Square"), choice("portrait", "Portrait")], picks, ..Default::default() }
+}
+
 fn fill(r: &mut Rig, id: u32) {
     let g = gizmo(r, id);
     let at = |g: &gizmo::Gizmo, name: &str| g.input(name).unwrap();
@@ -240,6 +247,7 @@ fn photo_printer_pictures() {
         }
         r.files.close_menu();
     }
+    gizmo(&mut r, id).options = vec![shape()];
     r.files.on_part[0] = Some((id, Part::Dots));
     r.files.press(0);
     r.run(&[], 40);
@@ -260,6 +268,22 @@ fn photo_printer_pictures() {
     shot(&mut r, "04-printing-with-queue", 0.0, 0.2, left, 0.62);
     r.files.on_part[0] = Some((id, Part::Queue));
     r.files.press(0);
+
+    // Something went wrong.
+    let running = std::mem::take(&mut gizmo(&mut r, id).bars);
+    gizmo(&mut r, id).bars = vec![Bar { detail: WRONG.into(), ..bar(4, "A quiet harbour at dusk", "", Doing::Failed) }, running[1].clone()];
+    r.files.on_part[0] = Some((id, Part::Queue));
+    r.files.press(0);
+    r.run(&[], 20);
+    shot(&mut r, "13-failed-in-the-queue", 0.0, 0.2, left, 0.62);
+    r.files.on_part[0] = Some((id, Part::Queue));
+    r.files.press(0);
+    let now = r.now;
+    r.files.objects.get_mut(&id).unwrap().tell(WRONG, true, now, PROBLEM_S);
+    r.run(&[], 20);
+    shot(&mut r, "14-failed-note", 0.0, 0.2, left, 0.62);
+    r.files.objects.get_mut(&id).unwrap().note = None;
+    gizmo(&mut r, id).bars = running;
 
     // With what ComfyUI shows of it, here of the same made-up kind.
     let so_far = super::pictures::hills(128, 128);
@@ -583,5 +607,56 @@ fn a_question_that_is_only_a_title_is_drawn() {
             r.files.look.side(&side);
         }
     }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn its_settings_and_its_menu_are_one_list() {
+    let (mut r, id, root) = printer("one-list");
+    fill(&mut r, id);
+    gizmo(&mut r, id).options = vec![shape()];
+    r.run(&[], 5);
+    click(&mut r, id, at::MENU.0);
+    let labels = |r: &Rig| r.files.menu.as_ref().unwrap().1.items.iter().map(|i| i.label.clone()).collect::<Vec<_>>();
+    assert_eq!(labels(&r), ["Shape", "Dismiss", "Open folder", "Open models", "Open outputs"]);
+    // It stays one when the settings change, and every row can be pressed.
+    let mut other = shape();
+    other.picks.chosen = Some("portrait".into());
+    gizmo(&mut r, id).options = vec![other];
+    r.files.renew_settings(id);
+    assert_eq!(labels(&r).len(), 5);
+    let press = |r: &mut Rig, i: usize| {
+        let to = r.files.aim_menu(0, false, Some(i)).unwrap();
+        r.files.point(0, super::tests::front(to), 9.0);
+        assert_eq!(r.files.on_part[0], Some((id, Part::Item(i))));
+        assert!(r.files.press(0));
+        r.run(&[], 2);
+    };
+    press(&mut r, 0);
+    assert!(r.files.menu.as_ref().unwrap().1.second.is_some());
+    press(&mut r, 1);
+    assert!(r.files.menu.is_none() && !r.body(id).real(), "dismissed");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn why_a_print_failed_is_there_in_full_and_once() {
+    let (mut r, id, root) = printer("why");
+    fill(&mut r, id);
+    let now = r.now;
+    r.files.objects.get_mut(&id).unwrap().tell(WRONG, true, now, PROBLEM_S);
+    let notes = |r: &Rig| printer::beside(&r.files.objects[&id], None);
+    let short = Side::note("It cracked", true, Kind::Document).half_m();
+    let [None, Some((note, ..))] = notes(&r) else { panic!() };
+    assert!(note.half_m().y > short.y * 2.5 && note.half_m().x > short.x);
+    assert!(r.files.objects[&id].note.as_ref().unwrap().until > now + PROBLEM_S, "long enough to read it");
+    // The open queue says it as well.
+    gizmo(&mut r, id).bars = vec![Bar { id: 1, label: "A fox".into(), detail: WRONG.into(), status: String::new(), doing: Doing::Failed }];
+    gizmo(&mut r, id).machine.as_mut().unwrap().queue = true;
+    assert!(matches!(notes(&r), [None, None]));
+    // An empty Graph says what it is for.
+    click(&mut r, id, bay(2));
+    let Some(super::menu::Panel::Shows { title, text, .. }) = r.files.menu.as_ref().unwrap().1.panel().cloned() else { panic!() };
+    assert_eq!((title.as_str(), text.as_str()), ("Graph", "Drop in a picture made with ComfyUI to extract its graph."));
     std::fs::remove_dir_all(root).unwrap();
 }

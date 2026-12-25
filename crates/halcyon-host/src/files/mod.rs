@@ -157,6 +157,8 @@ const FOLDER_HOLD: f64 = 0.5;
 /// How long a note beside an object stays: that something is on its way, or that it failed, s.
 const NOTE_S: f64 = 2.5;
 const PROBLEM_S: f64 = 8.0;
+/// For each letter of what went wrong.
+const READ_S: f64 = 0.07;
 /// Old temporary files are looked for this often, s.
 const TIDY_S: f64 = 6.0 * 60.0 * 60.0;
 
@@ -527,6 +529,8 @@ impl Object {
     }
 
     fn tell(&mut self, text: &str, bad: bool, now: f64, lasts: f64) {
+        // A long one takes a while to read.
+        let lasts = if bad { lasts.max(text.chars().count() as f64 * READ_S) } else { lasts };
         self.note = Some(Note { text: text.into(), bad, since: now, until: now + lasts });
     }
 
@@ -1942,9 +1946,12 @@ impl Files {
         if settings.is_empty() {
             return self.close_menu();
         }
+        // With one button for both, they are one list.
+        let one = printer::deck(o).is_some();
         o.note = None;
         self.writing = None;
-        self.menu = Some((id, Menu::of_settings(settings, at_more, now)));
+        let own = one.then(|| self.menu_items(id));
+        self.menu = Some((id, Menu::of_settings(settings, own, at_more, now)));
         self.feel.push(Feel::Click(hand));
         log::info!("[files] settings of object {id} opened");
     }

@@ -12,6 +12,7 @@ use glam::Vec2;
 use super::super::gizmo::{Bar, Board, Doing};
 use super::super::object::EM;
 use super::super::printer::Flag;
+use super::super::shown;
 use super::{AMBER, CYAN, DARK, Look, PALE, PX, RADIUS, RED, WHITE, disc, plate, vertical};
 
 pub(super) const SIZE: Vec2 = Vec2::new(300.0, 285.0);
@@ -33,6 +34,10 @@ const BARS: usize = 4;
 const BAR: f32 = 38.0;
 const BAR_GAP: f32 = 6.0;
 const MORE: f32 = 20.0;
+/// Why something failed: so many letters are sure to fit in a line, and the most lines.
+const WHY_CHARS: usize = 42;
+const WHY_LINES: usize = 9;
+const WHY_LINE: f32 = 13.0;
 /// Between the gizmo and the lowest bar.
 const ABOVE: f32 = 18.0;
 const CAPTION_LINE: f32 = 15.0;
@@ -79,12 +84,21 @@ impl Stack {
         Self { shown: Vec::new(), more: 0, lit: None, caption: Some((text.to_owned(), lines.clamp(1, if all { 8 } else { 2 }))) }
     }
 
+    /// The lines of why something failed.
+    fn why(b: &Bar) -> Vec<String> {
+        if b.doing == Doing::Failed { shown::by_letters(&b.detail, WHY_CHARS, WHY_LINES) } else { Vec::new() }
+    }
+
+    fn height(b: &Bar) -> f32 {
+        BAR + Self::why(b).len().saturating_sub(1) as f32 * WHY_LINE
+    }
+
     fn size(&self) -> Vec2 {
         if let Some((_, lines)) = &self.caption {
             return Vec2::new(SIZE.x, *lines as f32 * CAPTION_LINE + 13.0);
         }
         let more = if self.more > 0 { MORE + BAR_GAP } else { 0.0 };
-        Vec2::new(SIZE.x, self.shown.len() as f32 * (BAR + BAR_GAP) - BAR_GAP + more)
+        Vec2::new(SIZE.x, self.shown.iter().map(|b| Self::height(b) + BAR_GAP).sum::<f32>() - BAR_GAP + more)
     }
 
     pub fn half_m(&self) -> Vec2 {
@@ -98,11 +112,13 @@ impl Stack {
 
     /// How far its centre is above that of the first bar, m.
     pub fn above_first(&self) -> f32 {
-        self.half_m().y - BAR * 0.5 / PX * EM
+        self.half_m().y - self.shown.first().map_or(BAR, Self::height) * 0.5 / PX * EM
     }
 
     fn bar(&self, i: usize) -> Rect {
-        Rect::new(0.0, self.size().y - BAR - i as f32 * (BAR + BAR_GAP), SIZE.x, BAR)
+        let below: f32 = self.shown[..i].iter().map(|b| Self::height(b) + BAR_GAP).sum();
+        let h = Self::height(&self.shown[i]);
+        Rect::new(0.0, self.size().y - below - h, SIZE.x, h)
     }
 
     /// What a point meets, given from the centre in m, y up: a bar, and whether it is its button.
@@ -115,7 +131,7 @@ impl Stack {
     /// The middle of the button of the `i`th bar, like the point of [`Self::at`].
     pub fn button(&self, i: usize) -> Option<Vec2> {
         let r = (i < self.shown.len()).then(|| self.bar(i))?;
-        let p = Vec2::new(r.right() - 21.0, r.y + BAR * 0.5) - self.size() * 0.5;
+        let p = Vec2::new(r.right() - 21.0, r.y + r.h * 0.5) - self.size() * 0.5;
         Some(Vec2::new(p.x, -p.y) / PX * EM)
     }
 }
@@ -269,7 +285,13 @@ impl Look {
             self.on_line(&b.status, 11.5, 600, WHITE.with_alpha(ink), end - used, y + 19.0 + 0.364 * 11.5, used + 1.0, out);
             let room = end - used - if used > 0.0 { 10.0 } else { 0.0 } - x;
             self.on_line(&b.label, 12.5, 700, WHITE.with_alpha(ink), x, y + 16.0, room, out);
-            self.on_line(&b.detail, 10.5, 500, if b.doing == Doing::Failed { RED } else { PALE.with_alpha(ink) }, x, y + 29.5, room, out);
+            if b.doing == Doing::Failed {
+                for (k, line) in Stack::why(b).iter().enumerate() {
+                    self.on_line(line, 10.5, 500, RED, x, y + 29.5 + k as f32 * WHY_LINE, end - x + 2.0, out);
+                }
+            } else {
+                self.on_line(&b.detail, 10.5, 500, PALE.with_alpha(ink), x, y + 29.5, room, out);
+            }
             let (x, y, lit) = (size.x - 21.0, r.y + r.h * 0.5, s.lit == Some(b.id));
             out.push(rounded(Rect::new(x - 12.0, y - 12.0, 24.0, 24.0), 12.0, if lit { AMBER } else { WHITE.with_alpha(0.03) }, Some((1.2, if lit { AMBER } else { WHITE.with_alpha(0.18) }))));
             for side in [-4.3, 4.3] {

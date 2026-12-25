@@ -60,7 +60,7 @@ pub struct Maker;
 
 impl gizmo::Maker for Maker {
     fn designs(&self) -> Vec<Design> {
-        let folder = InputDesign { id: "folder".into(), label: "Folder to sort".into(), takes: Takes::Folder, kinds: Vec::new(), extensions: Vec::new(), moves: true };
+        let folder = InputDesign { id: "folder".into(), label: "Folder to sort".into(), takes: Takes::Folder, kinds: Vec::new(), extensions: Vec::new(), empty: None, moves: true };
         vec![Design { id: ID.into(), label: "Sort gun".into(), icon: "file:gun".into(), inputs: vec![folder], output: false, run: None, menu: Vec::new() }]
     }
 

@@ -59,10 +59,9 @@ def find(path, listed, root):
     return same[0] if same else None
 
 
-def inspect(path):
-    """(folder it belongs in, architecture it states). Reads only the header,
+def _header(path, unclear):
+    """What the file says about itself, and what is in it. Reads only the header,
     whose layout the safetensors format defines: its length, then JSON."""
-    unclear = FileError("It isn't clear what kind of model this file is, so it can't be linked.")
     with open(path, "rb") as file:
         size = int.from_bytes(file.read(8), "little")
         if not 2 <= size <= min(MAX_HEADER, os.path.getsize(path) - 8):
@@ -74,8 +73,35 @@ def inspect(path):
         raise unclear from error
     if not isinstance(header, dict):
         raise unclear
-    about = header.pop("__metadata__", None)
+    return header.pop("__metadata__", None), header
+
+
+def inside(root, model):
+    """(architecture a listed model states, the shape of each tensor by its name).
+    None if it can't be read."""
+    for path in _on_disk(root, model):
+        if path.lower().endswith((".safetensors", ".sft")):
+            try:
+                about, header = _header(path, FileError())
+            except (FileError, OSError):
+                continue
+            return _stated(about), _shapes(header)
+    return None
+
+
+def _stated(about):
     stated = about.get("modelspec.architecture") if isinstance(about, dict) else None
+    return stated if isinstance(stated, str) else None
+
+
+def _shapes(header):
+    return {name: t.get("shape") for name, t in header.items() if isinstance(t, dict)}
+
+
+def inspect(path):
+    """(folder it belongs in, architecture it states, the shape of each tensor)."""
+    unclear = FileError("It isn't clear what kind of model this file is, so it can't be linked.")
+    about, header = _header(path, unclear)
     names = list(header)
 
     def has(*starts):
@@ -86,12 +112,12 @@ def inspect(path):
     network = has("model.diffusion_model.")
     encoder = has("cond_stage_model.", "conditioner.", "text_encoders.")
     decoder = has("first_stage_model.", "vae.")
-    bare = has("double_blocks.", "transformer_blocks.", "context_refiner.", "cap_embedder.")
-    stated = stated if isinstance(stated, str) else None
+    bare = has("double_blocks.", "transformer_blocks.", "context_refiner.", "cap_embedder.", "net.")
+    stated = _stated(about)
     if network and encoder and decoder:
-        return models.CHECKPOINTS, stated
+        return models.CHECKPOINTS, stated, _shapes(header)
     if (network or bare) and not encoder and not decoder:
-        return models.DIFFUSION, stated
+        return models.DIFFUSION, stated, _shapes(header)
     raise unclear
 
 

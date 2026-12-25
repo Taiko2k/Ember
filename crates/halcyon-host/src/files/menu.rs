@@ -251,9 +251,11 @@ pub struct Menu {
     name: (String, bool),
     /// Only the second panel is there, for this input of a gizmo.
     pub alone: Option<usize>,
-    /// It is the list of a gizmo's settings: these, and then [`MORE`]. It stays when something
+    /// It is the list of a gizmo's settings: these, and then `after`. It stays when something
     /// is chosen.
     pub settings: Option<Vec<Setting>>,
+    /// What follows the settings: [`MORE`], or the ordinary menu itself.
+    after: Vec<Item>,
     /// It was opened with [`MORE`], and back leads there.
     pub from_settings: bool,
     /// When it, and the second panel, opened, s.
@@ -269,7 +271,7 @@ pub struct Menu {
 
 impl Menu {
     pub fn new(items: Vec<Item>, name: (String, bool), now: f64) -> Self {
-        Self { items, place: Place::default(), second: None, text: None, name, alone: None, settings: None, from_settings: false, since: now, second_since: now, interacted: now, hand: 0, nearest: f32::INFINITY, left: None }
+        Self { items, place: Place::default(), second: None, text: None, name, alone: None, settings: None, after: Vec::new(), from_settings: false, since: now, second_since: now, interacted: now, hand: 0, nearest: f32::INFINITY, left: None }
     }
 
     /// A list or a text box for an input of a gizmo.
@@ -293,17 +295,19 @@ impl Menu {
         self.items.first().is_some_and(|i| i.id == NEW_FOLDER)
     }
 
-    /// The settings of a gizmo. `at_more`: back from the ordinary menu.
-    pub fn of_settings(settings: Vec<Setting>, at_more: bool, now: f64) -> Self {
+    /// The settings of a gizmo. `own`: its ordinary menu, if that is to be in the same list.
+    /// `at_more`: back from the ordinary menu.
+    pub fn of_settings(settings: Vec<Setting>, own: Option<Vec<Item>>, at_more: bool, now: f64) -> Self {
         let mut m = Self::new(Vec::new(), Default::default(), now);
+        let more = || Item { id: MORE.into(), label: "More".into(), icon: "file:dots".into(), source: Source::Halcyon, applies: Applies::default(), panel: None };
+        m.after = own.unwrap_or_else(|| vec![more()]);
         m.list(settings);
         m.place.at = if at_more { m.items.len() - 1 } else { m.settable(0, true).unwrap_or(0) };
         m
     }
 
     fn list(&mut self, settings: Vec<Setting>) {
-        let more = Item { id: MORE.into(), label: "More".into(), icon: "file:dots".into(), source: Source::Halcyon, applies: Applies::default(), panel: None };
-        self.items = settings.iter().map(Setting::item).chain([more]).collect();
+        self.items = settings.iter().map(Setting::item).chain(self.after.iter().cloned()).collect();
         self.settings = Some(settings);
     }
 
@@ -363,7 +367,7 @@ impl Menu {
 
     /// The one that opens the ordinary menu.
     fn is_more(&self, i: usize) -> bool {
-        self.settings.is_some() && i + 1 == self.items.len()
+        self.items.get(i).is_some_and(|i| i.id == MORE)
     }
 
     pub fn panel(&self) -> Option<&Panel> {
@@ -384,7 +388,8 @@ impl Menu {
             None if self.from_settings => "Settings",
             _ => "Back",
         });
-        if self.settings.is_some() {
+        // What follows them is as in an ordinary menu.
+        if self.settings.as_ref().is_some_and(|s| self.place.at < s.len()) || self.is_more(self.place.at) {
             out.add(Button::Stick, Way::Right, match self.second {
                 Some(_) => "Set",
                 None if self.is_more(self.place.at) => "Menu",

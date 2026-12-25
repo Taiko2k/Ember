@@ -179,6 +179,7 @@ pub fn icon_svg(id: &str) -> Option<String> {
         "play" => "M7.500 4.500v15l12.500-7.500z",
         "pause" => "M6.500 5h3v14h-3zM14.500 5h3v14h-3z",
         "again" => "M19.500 12a7.500 7.500 0 11-2.200-5.300L19.500 9M19.500 4v5h-5",
+        "graph" => "M3.500 5h6v5h-6zM3.500 15h6v5h-6zM15 9.500h6v5.500h-6zM9.500 7.500h2.500l3 3.500M9.500 17.500h2.500l3-4",
         "prompt" => "M4.500 6.500h15M4.500 12h11M4.500 17.500h7",
         "question" => "M7.500 8.500a4.500 4.500 0 119 0c0 3-4.500 3.500-4.500 6.500M12 19.500h.01",
         "printer" => "M7 9V3.500h10V9M6.500 17H3.500V9h17v8h-3M7 14h10v6.500H7z",
@@ -689,7 +690,7 @@ mod tests {
         for k in [Kind::Document, Kind::Image, Kind::Video, Kind::Audio, Kind::Archive, Kind::Code, Kind::Folder] {
             assert!(icon_svg(k.icon()).is_some(), "{k:?}");
         }
-        for id in ["copy", "crop", "crop-tool", "crop-large", "turn-left", "turn-right", "flip", "flop", "move", "open", "folder-small", "folder-new", "empty", "away", "trash", "more", "rename", "no", "dots", "sliders", "check", "video-large", "play", "pause", "again"] {
+        for id in ["copy", "crop", "crop-tool", "crop-large", "turn-left", "turn-right", "flip", "flop", "move", "open", "folder-small", "folder-new", "empty", "graph", "away", "trash", "more", "rename", "no", "dots", "sliders", "check", "video-large", "play", "pause", "again"] {
             assert!(icon_svg(&format!("file:{id}")).is_some(), "{id}");
         }
     }

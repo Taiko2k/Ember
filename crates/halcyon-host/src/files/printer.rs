@@ -68,7 +68,7 @@ const LINE: usize = 12;
 
 /// What the bays are for, from left to right: the input, a word, and an image.
 const BAYS: [(&str, &str, &str); 4] =
-    [("prompt", "Prompt", "file:prompt"), ("model", "Model", "file:gizmos"), ("picture", "Picture", "file:image"), ("environment", "Comfy", "file:folder")];
+    [("prompt", "Prompt", "file:prompt"), ("model", "Model", "file:gizmos"), ("picture", "Graph", "file:graph"), ("environment", "Comfy", "file:folder")];
 
 fn shape() -> &'static PhotoPrinter {
     static SHAPE: OnceLock<PhotoPrinter> = OnceLock::new();
@@ -235,7 +235,9 @@ pub(super) fn beside(o: &Object, menu: Option<&Menu>) -> [Option<(Side, Vec3, f6
         (side, at, since)
     };
     let Some(menu) = menu else {
-        let note = o.note.as_ref().map(|n| put(Side::note(&n.text, n.bad, kind), LEFT, menu_y, n.since));
+        // Why something failed is in the open list.
+        let listed = |n: &super::Note| m.queue && g.bars.iter().any(|b| b.doing == Doing::Failed && b.detail == n.text);
+        let note = o.note.as_ref().filter(|n| !listed(n)).map(|n| put(Side::note(&n.text, n.bad, kind), LEFT, menu_y, n.since));
         // What is missing, or the question, is there by itself.
         let asks = g.needs.as_ref().filter(|_| !m.queue).map(|n| {
             // As in "Not set up: it needs ComfyUI".

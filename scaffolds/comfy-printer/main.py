@@ -1,4 +1,4 @@
-"""Halcyon's photo printer: prompts become pictures, made by ComfyUI.
+"""Halcyon's Comfy printer: prompts become pictures, made by ComfyUI.
 
 Speaks Halcyon's scaffold protocol: one JSON object per line on stdin and stdout.
 README.md describes how it should behave.
@@ -33,7 +33,6 @@ MAX_PROMPT = 64 * 1024
 GIB = 1 << 30
 WORK = 2 * GIB        # what ComfyUI needs on the graphics card besides the largest model
 UNKNOWN = 6 * GIB     # a model whose size it doesn't say
-NO_PROMPT = "What should be printed? Enter a prompt or say it."
 
 
 class PromptError(Exception):
@@ -93,6 +92,7 @@ class App(Finder):
         self.printers = {}
         self.uses = 0
         self.tasks = {}
+        self.held = {}           # what is in the files of models: see look_inside
         self.origins = None      # what is kept of the pictures that printers were made from
         self.made_by = {}        # seed -> printer, to find the one that made a picture
         self.to_submit = queue.Queue()
@@ -565,7 +565,7 @@ class App(Finder):
                 printer.busy = False
                 printer.model = choice
                 self.save(model=choice)
-            elif option == "kind" and choice in models.CHOICES and printer.model:
+            elif option == "kind" and choice in models.CHOICES + models.Z_IMAGES and printer.model:
                 printer.kinds[printer.model] = choice
                 self.save(**{"kind:" + printer.model: choice})
             elif option == "shape" and choice in dict(models.SHAPES):
@@ -599,15 +599,38 @@ class App(Finder):
     def kind_of(self, server, printer, model):
         """(family, "known", "chosen" by the user or only "assumed"). Raises Unfit
         if there is no graph."""
-        found = models.family(model) or models.family(model, server.architecture(model))
-        if found:
+        found, sure = models.family(model), True
+        if not found:
+            held = self.look_inside(model)
+            found = models.family(model, held[0] if held else server.architecture(model))
+            if held and not found:
+                found, sure = models.inside(held[1])
+        if found and sure:
             return found, "known"
-        if models.split(model)[0] != models.CHECKPOINTS:
+        if not found and models.split(model)[0] != models.CHECKPOINTS:
             raise models.Unfit(f"{models.label(model)} is of a kind this printer doesn't know.")
-        chosen = printer.kinds.get(model) or self.settings.get("kind:" + model)
-        if chosen in models.CHOICES:
+        chosen = (printer.kinds.get(model) if printer else None) or self.settings.get("kind:" + model)
+        choices = models.Z_IMAGES if found else models.CHOICES
+        if chosen in choices:
             return chosen, "chosen"
-        return models.CHOICES[0], "assumed"
+        return choices[0], "assumed"
+
+    def look_inside(self, model):
+        """What a model's file has in it, if it is on this computer. Kept, as it is asked often."""
+        root = self.installation()
+        if root and (root, model) not in self.held:
+            found = modelfile.inside(root, model)
+            if not found:
+                return None
+            self.held[root, model] = found
+        return self.held.get((root, model))
+
+    def can_print(self, server, printer, model):
+        try:
+            self.kind_of(server, printer, model)
+            return True
+        except models.Unfit:
+            return False
 
     @staticmethod
     def parts_for(server, settings):
@@ -629,10 +652,10 @@ class App(Finder):
         last = self.settings.get("model")
         ready = {}   # by graph: whether its further files are there
         for model in ([last] if last in listed else []) + listed:
-            kind = models.family(model) if models.has_graph(model) else None
-            if kind is None and not models.has_graph(model):
+            try:
+                wanted = models.settings(model, self.kind_of(server, None, model)[0])
+            except models.Unfit:
                 continue
-            wanted = models.settings(model, kind or models.CHOICES[0])
             if wanted.graph not in ready:
                 try:
                     self.parts_for(server, wanted)
@@ -669,7 +692,7 @@ class App(Finder):
                 "id": "model", "label": "Model",
                 "choices": [{
                     "id": m,
-                    "label": (l if labels.count(l) == 1 else m) + ("" if models.has_graph(m) else " (can't print)"),
+                    "label": (l if labels.count(l) == 1 else m) + ("" if self.can_print(server, printer, m) else " (can't print)"),
                 } for m, l in zip(listed, labels)],
                 "chosen": model if model in listed else None,
             }]
@@ -680,7 +703,8 @@ class App(Finder):
                     if how != "known" and not (printer.origin and model == printer.origin.model):
                         options.append({
                             "id": "kind", "label": "Type of model (not recognised)",
-                            "choices": [{"id": k, "label": models.FAMILIES[k][0]} for k in models.CHOICES],
+                            "choices": [{"id": k, "label": models.FAMILIES[k][0]}
+                                        for k in (models.Z_IMAGES if kind in models.Z_IMAGES else models.CHOICES)],
                             "chosen": kind,
                         })
                 except models.Unfit:
@@ -755,9 +779,9 @@ class App(Finder):
             raise modelfile.FileError(
                 "ComfyUI doesn't have this model, and the printer doesn't know where ComfyUI's "
                 "folder is. Put the file into its models folder.")
-        folder, stated = modelfile.inspect(path)
+        folder, stated, shapes = modelfile.inspect(path)
         model = f"{folder}/{os.path.basename(path)}"
-        kind = models.family(model, stated)
+        kind = models.family(model, stated) or models.inside(shapes)[0]
         if kind is None and folder != models.CHECKPOINTS:
             raise models.Unfit(f"{models.label(model)} is of a kind this printer doesn't know.")
         target = modelfile.destination(path, root, folder)
@@ -834,18 +858,16 @@ class App(Finder):
                 return found
         listed = server.models()
         model = model or self.default_model(server, listed)
-        missing = ([] if model else ["model"]) + ([] if text else ["prompt"])
-        if missing:
-            error = ComfyError(NO_PROMPT if model else "ComfyUI has no model this printer can use." if text
-                               else "The printer needs a model and a prompt.")
-            error.inputs = missing
+        if not model:
+            error = ComfyError("ComfyUI has no model this printer can use.")
+            error.inputs = ["model"]
             raise error
         if model not in listed:
             raise ComfyError(f"ComfyUI doesn't have {models.label(model)}. Choose another model.")
         settings = models.settings(model, self.kind_of(server, printer, model)[0])
-        graph = workflow.build(text, model, settings, self.parts_for(server, settings), shape)
+        graph = workflow.build(text or "", model, settings, self.parts_for(server, settings), shape)
         types = self.check_graph(server, graph)
-        return graph, workflow.reseed(graph, types), workflow.file_stem(text), 1
+        return graph, workflow.reseed(graph, types), workflow.file_stem(text or ""), 1
 
     def prepare_from_picture(self, server, printer, origin, text, model):
         """The graph of the picture the printer was made from, with what was changed
@@ -872,12 +894,9 @@ class App(Finder):
                 raise workflow.WorkflowError(
                     "This picture's workflow doesn't show for certain where its prompt is, so it "
                     "can't be changed. Clear the prompt to print it as it was.")
-            if places and not text and origin.text:
-                error = ComfyError(NO_PROMPT)
-                error.inputs = ["prompt"]
-                raise error
-            for inputs, name in places or () if text else ():
-                inputs[name] = text
+            # Without a prompt it prints without one. Where none was found, the picture's stays.
+            for inputs, name in places or () if text or origin.text else ():
+                inputs[name] = text or ""
         stem, number = (workflow.file_stem(text), 1) if text else (origin.stem, origin.number)
         return self.from_picture(server, graph, stem, number)
 

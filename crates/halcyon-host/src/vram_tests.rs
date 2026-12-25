@@ -106,7 +106,7 @@ fn what_is_in_use_stays_and_the_other_is_refused() {
     let r = Rig::new();
     let prints = r.load(Who::Pictures, 19);
     let no = r.try_load(Who::Agent, 7).err().unwrap();
-    assert!(no.starts_with("Insufficient VRAM: model 7 needs about") && no.contains("The photo printer is using its model"), "{no}");
+    assert!(no.starts_with("Insufficient VRAM: model 7 needs about") && no.contains("The Comfy printer is using its model"), "{no}");
     assert!(r.vram.refusal(Who::Speech, SPEECH).is_some_and(|n| n.starts_with("Insufficient VRAM: Dictation")));
     // Another picture is ComfyUI's own business.
     drop(r.load(Who::Pictures, 14));

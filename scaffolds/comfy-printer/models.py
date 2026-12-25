@@ -4,7 +4,7 @@ A model is named by the folder ComfyUI keeps it in and its name there:
 `checkpoints/sd_xl_base_1.0.safetensors` (one file with everything in it) or
 `diffusion_models/z_image_turbo_bf16.safetensors` (its text encoder and decoder
 are files of their own). Its kind is told from its name, or else from what the
-file says about itself. What isn't recognised is said to be so.
+file says about itself or has in it. What isn't recognised is said to be so.
 """
 
 import re
@@ -28,7 +28,7 @@ class Settings(NamedTuple):
     guidance: float | None = None   # only for FLUX dev, by a node of its own
 
 
-# Those for FLUX, Z-Image and Qwen-Image follow ComfyUI's documentation and
+# Those for FLUX, Z-Image, Qwen-Image and Anima follow ComfyUI's documentation and
 # templates, the others are common values for these models.
 FAMILIES = {
     "sd15": ("Stable Diffusion 1.5", Settings("checkpoint", 512, 25, 7.0)),
@@ -40,9 +40,12 @@ FAMILIES = {
     "z-image": ("Z-Image", Settings("z-image", 1024, 25, 4.0, "res_multistep", "simple")),
     "z-image-turbo": ("Z-Image Turbo", Settings("z-image", 1024, 8, 1.0, "res_multistep", "simple")),
     "qwen-image": ("Qwen-Image", Settings("qwen-image", 1328, 20, 4.0, "euler", "simple")),
+    "anima": ("Anima", Settings("anima", 1024, 30, 4.0, "euler", "simple")),
 }
 # What a checkpoint of unknown kind can be set to, first the one assumed.
 CHOICES = ("sdxl", "sd15", "sd3", "flux-dev", "flux-schnell")
+# The same for a Z-Image model that doesn't say which of the two it was made from.
+Z_IMAGES = ("z-image-turbo", "z-image")
 
 # The shapes a picture can have, first the usual one.
 SHAPES = (("square", "Square"), ("portrait", "Portrait"), ("landscape", "Landscape"))
@@ -57,7 +60,7 @@ def sides(size, shape):
     return {"portrait": (short, long), "landscape": (long, short)}.get(shape, (size, size))
 
 
-_AE = r"^ae\b|flux.*vae|vae.*flux"
+_AE = r"^ae\b|\bae$|flux.*vae|vae.*flux|z ?image.*vae"
 # The further files a graph needs: title in the graph, input, node that lists
 # them, what the name looks like, and what to call it.
 PARTS = {
@@ -73,6 +76,10 @@ PARTS = {
     ),
     "qwen-image": (
         ("Encoder", "clip_name", "CLIPLoader", r"qwen ?2 5 vl", "the text encoder qwen_2.5_vl_7b"),
+        ("Decoder", "vae_name", "VAELoader", r"qwen ?image.*vae", "the decoder qwen_image_vae"),
+    ),
+    "anima": (
+        ("Encoder", "clip_name", "CLIPLoader", r"qwen ?3 0?6b", "the text encoder qwen_3_06b_base"),
         ("Decoder", "vae_name", "VAELoader", r"qwen ?image.*vae", "the decoder qwen_image_vae"),
     ),
 }
@@ -139,7 +146,9 @@ def family(model, architecture=None):
     folder, words = split(model)[0], plain(model)
     if folder == DIFFUSION:
         table = (
-            (r"z ?image.*turbo", "z-image-turbo"), (r"z ?image", "z-image"),
+            # Often shortened to ZIT and ZIB, for turbo and base.
+            (r"z ?image.*turbo|\bzit(?![a-uw-z])", "z-image-turbo"),
+            (r"z ?image|\bzib(?![a-uw-z])", "z-image"), (r"anima\b", "anima"),
             (r"qwen ?image", "qwen-image"),
             (r"flux.*schnell", "flux-schnell"), (r"\bflux ?1|flux.*dev", "flux-dev"),
         )
@@ -170,6 +179,35 @@ def family(model, architecture=None):
     return None
 
 
+def inside(tensors):
+    """(family, whether that is certain) by what is in a model file: the shape of
+    each tensor by its name. (None, False) if it can't be told."""
+    names = {re.sub(r"^(model\.diffusion_model|net)\.", "", n): shape for n, shape in tensors.items()}
+
+    def has(start):
+        return any(n.startswith(start) for n in names)
+
+    def takes(name):
+        shape = names.get(name)
+        return shape[1] if isinstance(shape, list) and len(shape) > 1 else None
+
+    if has("cap_embedder.") and takes("cap_embedder.1.weight") == 2560:
+        return Z_IMAGES[0], False
+    if has("llm_adapter.") and has("blocks.0.mlp.layer1."):
+        return "anima", True
+    # Those with more inputs, such as for filling in, need more than a prompt.
+    if has("double_blocks.") and has("vector_in.") and takes("img_in.weight") == 64:
+        return ("flux-dev" if has("guidance_in.") else "flux-schnell"), True
+    if takes("input_blocks.0.0.weight") == 4 and not any("time_stack" in n for n in names):
+        if has("conditioner.embedders.1."):
+            return "sdxl", True
+        if has("cond_stage_model.transformer."):
+            return "sd15", True
+        if has("cond_stage_model.model."):
+            return "sd2", True
+    return None, False
+
+
 def settings(model, kind):
     """The settings for a model of this family."""
     folder, words = split(model)[0], plain(model)
@@ -189,12 +227,3 @@ def settings(model, kind):
         sampler = "lcm" if re.search(r"\blcm\b|\bdmd", words) else "euler"
         return found._replace(steps=steps, cfg=1.0, sampler=sampler, scheduler="sgm_uniform")
     return found
-
-
-def has_graph(model):
-    """Whether it can be printed with, as far as its name tells. A checkpoint of
-    unknown kind can: the user is asked which it is. Another model can't."""
-    try:
-        return family(model) is not None or split(model)[0] == CHECKPOINTS
-    except Unfit:
-        return False

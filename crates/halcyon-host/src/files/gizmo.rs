@@ -35,6 +35,8 @@ pub struct InputDesign {
     /// `File` input without any takes all files.
     pub kinds: Vec<Kind>,
     pub extensions: Vec<String>,
+    /// What to say of it while nothing is in it.
+    pub empty: Option<String>,
     /// It changes what it is given: a move wire fits too, and what is brought to it by hand is to be
     /// moved. It stays connected when the two part. Other inputs only read.
     pub moves: bool,
@@ -425,7 +427,7 @@ mod tests {
 
     #[test]
     fn inputs_take_what_they_name() {
-        let input = |takes, kinds: &[Kind], ext: &[&str]| InputDesign { id: "i".into(), label: "In".into(), takes, kinds: kinds.to_vec(), extensions: ext.iter().map(|e| (*e).into()).collect(), moves: false };
+        let input = |takes, kinds: &[Kind], ext: &[&str]| InputDesign { id: "i".into(), label: "In".into(), takes, kinds: kinds.to_vec(), extensions: ext.iter().map(|e| (*e).into()).collect(), empty: None, moves: false };
         let png = Path::new("/a.PNG");
         assert!(input(Takes::File, &[], &[]).accepts(Kind::Image, png) && !input(Takes::File, &[], &[]).accepts(Kind::Folder, png));
         assert!(input(Takes::File, &[Kind::Image], &[]).accepts(Kind::Image, png) && !input(Takes::File, &[Kind::Audio], &[]).accepts(Kind::Image, png));

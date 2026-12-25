@@ -99,12 +99,50 @@ fn in_order(line: &str) -> String {
     format!("\u{200e}{}", parts.join("/"))
 }
 
+/// Lines of at most so many letters, broken between words where that is possible. An empty text has
+/// none, and what doesn't fit into `most` lines ends with dots.
+pub fn by_letters(text: &str, letters: usize, most: usize) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        let mut word: Vec<char> = word.chars().collect();
+        if let Some(line) = out.last_mut().filter(|l| l.chars().count() + 1 + word.len() <= letters) {
+            line.push(' ');
+            line.extend(word);
+            continue;
+        }
+        while word.len() > letters {
+            let rest = word.split_off(letters);
+            out.push(word.into_iter().collect());
+            word = rest;
+        }
+        out.push(word.into_iter().collect());
+    }
+    if out.len() > most {
+        out.truncate(most);
+        if let Some(last) = out.last_mut() {
+            *last = last.chars().take(letters - 1).chain(['…']).collect();
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn at(room: usize) -> impl FnMut(&str) -> bool {
         move |s| s.chars().count() <= room
+    }
+
+    #[test]
+    fn lines_by_letters_hold_everything_up_to_the_last() {
+        let all = "This picture's workflow uses add-ons, and a_very_long_name_without_any_space_in_it";
+        let lines = by_letters(all, 20, 9);
+        assert!(lines.iter().all(|l| l.chars().count() <= 20), "{lines:?}");
+        assert_eq!(lines.concat().replace(' ', ""), all.replace(' ', ""));
+        let cut = by_letters(all, 20, 2);
+        assert!(cut.len() == 2 && cut[1].ends_with('…') && cut[1].chars().count() <= 20);
+        assert!(by_letters(" ", 20, 2).is_empty());
     }
 
     #[test]

@@ -438,13 +438,13 @@ class Models(Case):
         app = self.halcyon(fake)
         app.take()
         app.wait("options")
-        app.send("run", job="a", object="p1")
-        error = app.wait("error", job="a", object="p1")
-        self.assertEqual(error["inputs"], ["prompt"])
+        app.send("run", job="a", object="p1")          # a prompt is not needed
+        app.wait("result", job="a")
+        self.assertEqual(self.inputs(fake, "CLIPTextEncode")["text"], "")
         fake.checkpoints.clear()
         app.take("p2")
         app.send("run", job="b", object="p2")
-        self.assertEqual(app.wait("error", job="b")["inputs"], ["model", "prompt"])
+        self.assertEqual(app.wait("error", job="b")["inputs"], ["model"])
         app.send("spoken", job="c", object="p2", text="x")
         self.assertEqual(app.wait("error", job="c")["inputs"], ["model"])
 
@@ -454,12 +454,17 @@ class Models(Case):
                            ("checkpoints/sd3.5_large_fp8.safetensors", "sd3"),
                            ("checkpoints/flux1-dev-fp8.safetensors", "flux-dev"),
                            ("checkpoints/dreamshaper_8.safetensors", None),
-                           ("diffusion_models/z_image_bf16.safetensors", "z-image")):
+                           ("diffusion_models/z_image_bf16.safetensors", "z-image"),
+                           ("diffusion_models/something_zitV3.safetensors", "z-image-turbo"),
+                           ("diffusion_models/deposit_v2.safetensors", None),
+                           ("diffusion_models/SomeAnima_v1_bf16.safetensors", "anima"),
+                           ("checkpoints/animagine_v4.safetensors", None)):
             self.assertEqual(models.family(name), kind, name)
         for name in ("checkpoints/sd_xl_refiner_1.0.safetensors", "checkpoints/svd_xt.safetensors",
                      "diffusion_models/flux2-dev.safetensors", "checkpoints/sd-v1-5-inpainting.ckpt",
                      "diffusion_models/qwen_image_edit_2511.safetensors"):
-            self.assertFalse(models.has_graph(name), name)
+            with self.assertRaises(models.Unfit, msg=name):
+                models.family(name)
         fast = models.settings("checkpoints/sdxl_lightning_4step.safetensors", "sdxl")
         self.assertEqual((fast.steps, fast.cfg, fast.size), (4, 1.0, 1024))
         self.assertEqual(workflow.file_stem("../..\0/:*"), "Picture")
@@ -504,7 +509,8 @@ class Inputs(Case):
         app.wait("result", job="e")
         app.send("input", object="p1", input="prompt")
         app.send("run", job="f", object="p1")
-        self.assertEqual(app.wait("error", job="f")["inputs"], ["prompt"])
+        app.wait("result", job="f")
+        self.assertEqual(self.inputs(fake, "CLIPTextEncode")["text"], "")
 
     def test_runs_keep_the_values_of_their_moment(self):
         fake = self.comfy()
@@ -678,6 +684,56 @@ class Installation(Case):
         app.stop()
         self.assertTrue(answers(fake.port))
         self.assertEqual(self.starts(root), [])
+
+    def test_a_model_is_known_by_what_is_in_it(self):
+        """Names often say nothing. ComfyUI's folder is known here, so the files are read."""
+        def model(place, **shapes):
+            header = json.dumps({n: {"dtype": "F16", "shape": s, "data_offsets": [0, 0]}
+                                 for n, s in shapes.items()}).encode()
+            self.file(f"place/ComfyUI/models/{place}", len(header).to_bytes(8, "little") + header)
+        unet, net = "model.diffusion_model.", "input_blocks.0.0.weight"
+        root, fake = self.install(), self.comfy()
+        old = {"cond_stage_model.transformer.x": [1]}
+        model("checkpoints/dream.safetensors", **{unet + net: [320, 4, 3, 3]}, **old)
+        model("checkpoints/fill.safetensors", **{unet + net: [320, 9, 3, 3]}, **old)
+        model("checkpoints/large.safetensors",
+              **{unet + net: [320, 4, 3, 3], "conditioner.embedders.1.x": [1]})
+        model("diffusion_models/real.safetensors", **{unet + "cap_embedder.1.weight": [3840, 2560]})
+        model("diffusion_models/drawn.safetensors",
+              **{"net.llm_adapter.embed.weight": [1, 1], "net.blocks.0.mlp.layer1.weight": [1, 1]})
+        model("diffusion_models/odd.safetensors", **{"net.other": [1]})
+        fake.checkpoints = ["dream.safetensors", "large.safetensors"]
+        fake.unets = ["real.safetensors", "drawn.safetensors", "odd.safetensors"]
+        fake.clips = ["qwen_3_4b.safetensors", "qwen_3_06b_base.safetensors"]
+        fake.vaes = ["qwen_image_vae.safetensors", "z_image_ae.safetensors"]
+        app = self.halcyon(fake, {"path": root})
+        app.take()
+        choices = app.wait("options")["options"][0]["choices"]
+        self.assertEqual([c["label"] for c in choices if "can't" in c["label"]], ["odd (can't print)"])
+
+        def prints(name, **settings):
+            app.send("choose", object="p1", option="model", choice=name)
+            job = name.rsplit("/")[-1]
+            app.send("run", job=job, object="p1")
+            app.wait("result", job=job)
+            sampler = self.inputs(fake, "KSampler")
+            self.assertEqual({k: sampler[k] for k in settings}, settings, name)
+        prints("checkpoints/dream.safetensors", steps=25, cfg=7.0)
+        self.assertEqual(self.inputs(fake, "EmptyLatentImage")["width"], 512)
+        prints("checkpoints/large.safetensors", steps=25, cfg=6.0)
+        prints("diffusion_models/real.safetensors", steps=8, cfg=1.0)
+        self.assertEqual(self.inputs(fake, "CLIPLoader")["clip_name"], "qwen_3_4b.safetensors")
+        prints("diffusion_models/drawn.safetensors", steps=30, cfg=4.0)
+        self.assertEqual(self.inputs(fake, "CLIPLoader")["clip_name"], "qwen_3_06b_base.safetensors")
+        # Which Z-Image it is can't be told, so it can be set.
+        app.send("choose", object="p1", option="model", choice="diffusion_models/real.safetensors")
+        app.send("choose", object="p1", option="kind", choice="z-image")
+        app.send("run", job="base", object="p1")
+        app.wait("result", job="base")
+        self.assertEqual(self.inputs(fake, "KSampler")["steps"], 25)
+        app.send("choose", object="p1", option="model", choice="diffusion_models/odd.safetensors")
+        app.send("run", job="odd", object="p1")
+        self.assertIn("doesn't know", app.wait("error", job="odd")["text"])
 
     def test_agent_setup(self):
         app = self.halcyon()

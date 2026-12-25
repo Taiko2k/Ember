@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use halcyon_proto::display::{Border, DisplayList, Fill, Image, Primitive, Radii, Rect, Rgba};
 use glam::Vec2;
 
-use super::super::menu::{CHOICES, Detail, Menu, Panel, Picks, ROWS, Setting, TRASH};
+use super::super::menu::{CHOICES, Detail, MORE, Menu, Panel, Picks, ROWS, Setting, TRASH};
 use super::super::name::TextBox;
 use super::super::object::EM;
 use super::super::shown;
@@ -58,8 +58,8 @@ pub enum Content {
     Items { rows: Rows, trash: Option<(Row, usize)> },
     Confirm { title: String, line: String, detail: Option<String>, lit: usize },
     Choices { title: String, rows: Rows, picks: Picks, ids: Vec<String> },
-    /// The settings of a gizmo, all of them, and a row for its ordinary menu.
-    List { settings: Vec<Setting>, more: Row, lit: usize },
+    /// The settings of a gizmo, all of them, and what follows them.
+    List { settings: Vec<Setting>, more: Vec<Row>, lit: usize },
     Text { title: String, confirm: String, text: TextBox, lit: usize },
     Note { text: String, bad: bool },
     /// Some lines, and buttons below each other.
@@ -81,6 +81,18 @@ pub struct Side {
 /// So many letters are sure to fit in a line of what is asked.
 const ASKS_CHARS: usize = 34;
 
+const NOTE_LINE: f32 = 15.5;
+/// The most lines of the first sentence of a note, and of the rest.
+const NOTE_LINES: [usize; 2] = [6, 10];
+
+/// A note is as large as it has to be: its width, and the lines of its first sentence and of the
+/// others.
+fn noted(text: &str) -> (f32, Vec<String>, Vec<String>) {
+    let (first, then) = text.split_once(". ").unwrap_or((text, ""));
+    let (wide, letters) = if text.chars().count() > 110 { (310.0, [44, 48]) } else { (232.0, [32, ASKS_CHARS]) };
+    (wide, shown::by_letters(first, letters[0], NOTE_LINES[0]), shown::by_letters(then, letters[1], NOTE_LINES[1]))
+}
+
 fn rows(all: Vec<Row>, first: usize, lit: usize, most: usize) -> Rows {
     let below = all.len() > first + most;
     Rows { shown: all.into_iter().skip(first).take(most).collect(), first, below, lit }
@@ -91,9 +103,10 @@ impl Side {
     pub fn items(m: &Menu, kind: Kind) -> Self {
         let row = |i: &super::super::menu::Item| Row { label: i.label.clone(), icon: Some(i.icon.clone()), danger: i.id == TRASH, more: i.panel.is_some() };
         let scrolled = m.scrolled();
-        if let (Some(settings), Some(more)) = (&m.settings, m.items.last()) {
+        if let Some(settings) = &m.settings {
+            let more = m.items[settings.len()..].iter().map(|i| Row { more: i.panel.is_some() || i.id == MORE, ..row(i) }).collect();
             // Gizmos have this colour themselves.
-            return Self { kind, content: Content::List { settings: settings.clone(), more: Row { more: true, ..row(more) }, lit: m.place.at }, stem: 0.0, bare: false };
+            return Self { kind, content: Content::List { settings: settings.clone(), more, lit: m.place.at }, stem: 0.0, bare: false };
         }
         let trash = m.items.get(scrolled).map(|i| (row(i), scrolled));
         Self { kind, content: Content::Items { rows: rows(m.items[..scrolled].iter().map(row).collect(), m.place.first, m.place.at, ROWS), trash }, stem: 0.0, bare: false }
@@ -143,12 +156,15 @@ impl Side {
             Content::Items { rows, trash } => (158.0, 2.0 * PAD + rows.shown.len() as f32 * ROW + if trash.is_some() { APART + ROW } else { 0.0 }),
             Content::Confirm { detail, .. } => (if detail.is_some() { 232.0 } else { 190.0 }, self.buttons_at() + BUTTON + 10.0),
             Content::Text { .. } => (250.0, FIELD.1 + BUTTON + 10.0),
-            Content::List { settings, .. } => (186.0, 2.0 * PAD + self.list_row(settings.len()).1 + ROW),
+            Content::List { settings, more, .. } => (186.0, 2.0 * PAD + self.list_row(settings.len() + more.len() - 1).1 + ROW),
             Content::Choices { rows, picks, .. } => (if picks.hints.is_empty() { 150.0 } else { 176.0 }, 30.0 + rows.shown.len() as f32 * ROW + PAD),
             // About as wide as its text.
             Content::Refused(why) => (44.0 + 7.2 * why.chars().count() as f32, 30.0),
             Content::Asks { buttons, .. } => (232.0, self.buttons_at() + buttons.len() as f32 * (BUTTON + 6.0) + 6.0),
-            Content::Note { text, .. } => (232.0, if text.contains(". ") { 48.0 } else { 34.0 }),
+            Content::Note { text, .. } => {
+                let (w, first, then) = noted(text);
+                (w, 18.5 + NOTE_LINE * (first.len() + then.len()) as f32)
+            }
         };
         Vec2::new(w + STEM, h)
     }
@@ -156,7 +172,7 @@ impl Side {
     /// Of a list, how far a row is below the first, and whether a line is above it.
     fn list_row(&self, i: usize) -> (bool, f32) {
         let Content::List { settings, .. } = &self.content else { return (false, 0.0) };
-        let above = |i: usize| i > 0 && (i == settings.len() || settings[i - 1].apart);
+        let above = |i: usize| i > 0 && (i == settings.len() || settings.get(i - 1).is_some_and(|s| s.apart));
         (above(i), i as f32 * ROW + (0..=i).filter(|i| above(*i)).count() as f32 * APART)
     }
 
@@ -214,7 +230,7 @@ impl Side {
                 }
                 (rows.first..rows.first + rows.shown.len()).contains(&i).then(|| row(PAD, i - rows.first))
             }
-            Content::List { settings, .. } => (i <= settings.len()).then(|| row(PAD + self.list_row(i).1, 0)),
+            Content::List { settings, more, .. } => (i < settings.len() + more.len()).then(|| row(PAD + self.list_row(i).1, 0)),
             Content::Choices { rows, .. } => (rows.first..rows.first + rows.shown.len()).contains(&i).then(|| row(30.0, i - rows.first)),
             Content::Confirm { .. } | Content::Text { .. } => {
                 let top = self.buttons_at();
@@ -229,7 +245,7 @@ impl Side {
     fn parts(&self) -> impl Iterator<Item = (usize, Rect)> + '_ {
         let (first, count) = match &self.content {
             Content::Items { rows, .. } | Content::Choices { rows, .. } => (rows.first, rows.shown.len()),
-            Content::List { settings, .. } => (0, settings.len() + 1),
+            Content::List { settings, more, .. } => (0, settings.len() + more.len()),
             Content::Confirm { .. } | Content::Text { .. } => (0, 2),
             Content::Asks { buttons, .. } => (0, buttons.len()),
             Content::Note { .. } | Content::Refused(_) => (0, 0),
@@ -289,7 +305,10 @@ impl Look {
                 for (i, set) in settings.iter().enumerate() {
                     self.setting(set, s.part(i).unwrap(), *lit == i, out);
                 }
-                self.row(more, s.part(settings.len()).unwrap(), *lit == settings.len(), out);
+                for (k, row) in more.iter().enumerate() {
+                    let i = settings.len() + k;
+                    self.row(row, s.part(i).unwrap(), *lit == i, out);
+                }
                 for i in (0..=settings.len()).filter(|i| s.list_row(*i).0) {
                     let r = s.part(i).unwrap();
                     let y = r.y - APART * 0.5;
@@ -348,9 +367,11 @@ impl Look {
             }
             Content::Note { text, .. } => {
                 let (x, room) = (STEM + 12.0, size.x - STEM - 20.0);
-                let (first, then) = text.split_once(". ").unwrap_or((text, ""));
-                self.text(first, 12.0, 700, WHITE, x, 9.0, room, out);
-                self.text(then, 11.5, 500, PALE, x, 25.0, room, out);
+                let (_, first, then) = noted(text);
+                let lines = first.iter().map(|l| (l, 12.0, 700, WHITE)).chain(then.iter().map(|l| (l, 11.5, 500, PALE)));
+                for (i, (line, size, weight, color)) in lines.enumerate() {
+                    self.text(line, size, weight, color, x, 9.0 + NOTE_LINE * i as f32, room, out);
+                }
             }
         }
         list.font_table_hash = Some(self.fonts.table_info().hash);
@@ -567,7 +588,7 @@ mod tests {
 
     #[test]
     fn a_list_of_settings_has_all_its_rows_and_choices_in_view() {
-        let mut m = Menu::of_settings(settings(), false, 0.0);
+        let mut m = Menu::of_settings(settings(), None, false, 0.0);
         let s = check(Side::items(&m, Kind::Code));
         assert_eq!((s.parts().count(), s.size().y), (5, 14.0 + 5.0 * 28.0 + 2.0 * 9.0));
         let rows: Vec<Rect> = s.parts().map(|p| p.1).collect();

@@ -589,6 +589,7 @@ impl Maker for Scaffolds {
                     },
                     kinds: kinds(&i.kinds),
                     extensions: i.extensions.clone(),
+                    empty: i.empty.clone(),
                     moves: false,
                 }).collect(),
                 output: g.output,

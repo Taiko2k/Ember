@@ -6,7 +6,7 @@ use super::gizmo::{At, Doing, Input, Takes};
 use super::gun::Latch;
 use super::look::player::Button as OnPlayer;
 use super::wire::{Fit, Over};
-use super::{Action, Files, Glow, HeldPress, Kind, Node, Object, Part, Stuff, Surface};
+use super::{printer, Action, Files, Glow, HeldPress, Kind, Node, Object, Part, Stuff, Surface};
 use crate::input::hints::{Button, Hints, Way};
 
 impl Node {
@@ -281,7 +281,7 @@ impl Files {
 
     fn part_hints(&self, id: u32, o: &Object, part: Part, out: &mut Hints) {
         match part {
-            Part::Dots => out.press(if self.menu.as_ref().is_some_and(|m| m.0 == id && m.1.settings.is_none()) { "Close menu" } else { "Menu" }),
+            Part::Dots => out.press(if self.menu.as_ref().is_some_and(|m| m.0 == id && m.1.alone.is_none() && (m.1.settings.is_none() || printer::deck(o).is_some())) { "Close menu" } else { "Menu" }),
             Part::Print => {
                 if let Stuff::Gizmo(g) = &o.stuff {
                     out.press(g.run().unwrap_or_default());

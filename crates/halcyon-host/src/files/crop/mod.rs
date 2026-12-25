@@ -421,7 +421,7 @@ impl<T: Fn(Option<u64>, Say)> Thread<T> {
 
 impl Maker for Cropper {
     fn designs(&self) -> Vec<Design> {
-        let image = InputDesign { id: IMAGE.into(), label: "Image".into(), takes: Takes::File, kinds: vec![Kind::Image], extensions: Vec::new(), moves: false };
+        let image = InputDesign { id: IMAGE.into(), label: "Image".into(), takes: Takes::File, kinds: vec![Kind::Image], extensions: Vec::new(), empty: None, moves: false };
         vec![Design { id: CROP.into(), label: "Crop".into(), icon: "file:crop".into(), inputs: vec![image], output: true, run: Some("Crop".into()), menu: Vec::new() }]
     }
 

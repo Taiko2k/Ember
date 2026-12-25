@@ -120,6 +120,8 @@ pub struct GizmoInput {
     pub kinds: Vec<String>,
     /// Extensions that may be connected, lower case and without the dot.
     pub extensions: Vec<String>,
+    /// What to say of it while nothing is in it.
+    pub empty: Option<String>,
 }
 
 impl GizmoInput {
@@ -284,7 +286,11 @@ struct RawInput {
     kinds: Vec<String>,
     #[serde(default)]
     extensions: Vec<String>,
+    empty: Option<String>,
 }
+
+/// The longest text of an empty input.
+const MAX_EMPTY: usize = 130;
 
 fn load(folder: &Path, builtin: bool) -> Result<Scaffold, String> {
     let folder_name = folder.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_owned();
@@ -384,7 +390,13 @@ fn load(folder: &Path, builtin: bool) -> Result<Scaffold, String> {
             if i.takes == InputType::Folder && !(i.kinds.is_empty() && i.extensions.is_empty()) {
                 return Err(format!("{input} takes a folder, so it can't have `kinds` or `extensions`"));
             }
+            if let Some(empty) = &i.empty
+                && (empty.trim().is_empty() || empty.chars().count() > MAX_EMPTY || empty.chars().any(char::is_control))
+            {
+                return Err(format!("`empty` of {input} has to be one line of up to {MAX_EMPTY} characters"));
+            }
             inputs.push(GizmoInput {
+                empty: i.empty,
                 extensions: file_types(&i.kinds, &i.extensions, &input)?,
                 id: i.id,
                 label: i.label,

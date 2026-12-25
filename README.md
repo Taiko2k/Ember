@@ -98,14 +98,14 @@ Point at a browser window while you ask any agent, and it gets the page's addres
 On SteamVR, click the right thumbstick to show or hide the dashboard (Index controllers; [others use a menu button](crates/halcyon-host/README.md#steamvr-openvr-overlay)). Moving the playspace isn't available there.
 
 
-### Photo printer
+### Comfy printer
 
 A gizmo that prints pictures with [ComfyUI](https://github.com/comfyanonymous/ComfyUI) on your own computer.
  - Take it out of the gizmo drawer. While it shows "?", drag your ComfyUI folder onto it, or press **Ask the agent** to get help
  - Each input is a cartridge on top. Press one to see or change what is in it, or drop a file on it
- - Write a prompt or connect a text file, and press **Print**. Or hold it and speak with `A`
+ - Write a prompt or connect a text file, and press **Print**. Without a prompt, the model makes something up. Or hold it and speak with `A`
  - The picture develops behind the window and is shot out to the right as a file. Press the number for the queue
- - Connect a picture made with ComfyUI to use its settings again with a new seed
+ - Drop a picture made with ComfyUI on **Graph** to use its workflow again with a new seed
 
 More in [its own README](scaffolds/comfy-printer/README.md).
 
