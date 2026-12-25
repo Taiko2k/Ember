@@ -20,11 +20,10 @@ struct Suggestion {
     memory: u32,
 }
 
-const SUGGESTED: [Suggestion; 4] = [
+const SUGGESTED: [Suggestion; 3] = [
     Suggestion { name: "gemma4:26b", size: 18_730_000_000, memory: 21 },
     Suggestion { name: "qwen3.8:27b", size: 17_740_000_000, memory: 19 },
     Suggestion { name: "gemma4:12b", size: 8_020_000_000, memory: 10 },
-    Suggestion { name: "gemma4:e4b", size: 6_580_000_000, memory: 8 },
 ];
 
 /// One of them as the settings page shows it.

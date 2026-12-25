@@ -38,6 +38,8 @@ use event::Ev;
 
 pub const MAX_BUBBLES: usize = 60;
 const STOP_GRACE: Duration = Duration::from_secs(3);
+/// Below a reply of the local agent that is only words.
+const NO_TOOL: &str = "No tool was used.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -503,6 +505,10 @@ impl Agent {
                     if !text.is_empty() && !self.bubbles.iter().rev().take_while(|b| b.kind != BubbleKind::User).any(|b| b.kind == BubbleKind::Agent) {
                         self.push(BubbleKind::Agent, text);
                     }
+                    // A small model may say that it did something when it only talked.
+                    if self.is_local() && !self.bubbles.iter().rev().take_while(|b| b.kind != BubbleKind::User).any(|b| b.kind == BubbleKind::Tool) {
+                        self.push(BubbleKind::Note, NO_TOOL.into());
+                    }
                     self.done_at = Some(Instant::now());
                     self.set_state(AgentState::Done);
                 } else {
@@ -595,6 +601,23 @@ mod tests {
         // The next request keeps the same process and conversation.
         a.send("and a bit darker", "{}");
         assert!(a.busy);
+    }
+
+    #[test]
+    fn the_local_agent_can_not_pass_words_off_as_deeds() {
+        let mut a = Agent::new(AgentCfg { backend: Backend::Local, fake: None, ..fake_cfg() });
+        let done = || Ev::Result { ok: true, interrupted: false, text: "I have made it.".into() };
+        let mut turn = |evs: Vec<Ev>| {
+            a.push(BubbleKind::User, "make a folder".into());
+            evs.into_iter().for_each(|e| a.handle(e, &mut Poll::default()));
+            a.bubbles.back().unwrap().clone()
+        };
+        let used = || Ev::Tool { id: "1".into(), name: "make".into(), summary: "making a folder".into() };
+        assert_eq!(turn(vec![used(), done()]).kind, BubbleKind::Agent);
+        // The tool of an earlier request does not count.
+        let last = turn(vec![Ev::Growing("I have made it.".into()), done()]);
+        assert_eq!((last.kind, last.text.as_str()), (BubbleKind::Note, NO_TOOL));
+        assert_eq!(turn(vec![Ev::Result { ok: false, interrupted: false, text: "no".into() }]).kind, BubbleKind::Error);
     }
 
     #[test]

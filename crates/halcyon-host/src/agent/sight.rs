@@ -90,7 +90,11 @@ fn names(all: &[PathBuf]) -> String {
 
 fn describe(s: &Subject) -> Seen {
     match s {
-        Subject::Files(f) if f.len() == 1 => file(&f[0]),
+        // With its path: the tools want one.
+        Subject::Files(f) if f.len() == 1 => {
+            let seen = file(&f[0]);
+            Seen { text: format!("On the disk at {}: {}", f[0].display(), seen.text), ..seen }
+        }
         Subject::Files(f) => Seen::only(format!("{} files. Only their names are known:\n{}", f.len(), names(f))),
         Subject::Text(n, t) => Seen::only(format!("The text \"{n}\", which says:\n{}", cut(t))),
         Subject::Folder(n, f) => Seen::only(format!("The folder \"{n}\", not saved yet, with {} files. Only their names are known:\n{}", f.len(), names(f))),
@@ -244,6 +248,7 @@ mod tests {
         let c = one("c.png");
         assert!(c.text.contains("3200 x 100") && c.picture.is_some_and(|p| p.starts_with("iVBOR")));
         let all = describe(&Subject::Files(vec![d.clone()])).text;
+        assert!(all.contains(&format!("at {}: The folder", d.display())), "{all}");
         assert!(all.contains("1 folders and 3 files") && all.contains("a.txt\nb.bin\nc.png\nsub/") && !all.contains(".hidden"), "{all}");
         // In the file manager: the folder, or what the laser is on in it.
         let page = |item: Option<&str>| describe(&Subject::Page { folder: d.clone(), item: item.map(|n| d.join(n)) });

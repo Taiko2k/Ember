@@ -1274,7 +1274,7 @@ mod tests {
     fn a_suggested_model_is_only_downloaded_after_a_yes() {
         let mut p = Panels::default();
         let tell = |percent: Option<u8>, problem: Option<&str>| {
-            let offers = [("gemma4:12b", percent, problem), ("gemma4:e4b", None, None)].map(|(n, p, w)| serde_json::json!({ "name": n, "gb": 8.0, "memory_gb": 10, "percent": p, "problem": w }));
+            let offers = [("gemma4:12b", percent, problem), ("gemma4:26b", None, None)].map(|(n, p, w)| serde_json::json!({ "name": n, "gb": 8.0, "memory_gb": 10, "percent": p, "problem": w }));
             settings(&serde_json::json!({ "agents_on": ["local"], "agents": [{ "id": "local", "name": "Local", "installed": true }], "local_models": [], "local_offers": offers }).to_string())
         };
         let mut out = Output::default();
@@ -1305,7 +1305,7 @@ mod tests {
         p.page.build();
         assert_eq!(p.page.get_buttons.len(), 2);
         if let Some(dir) = std::env::var_os("HALCYON_SETTINGS_OUT") {
-            p.page.asked = Some("gemma4:e4b".into());
+            p.page.asked = Some("gemma4:26b".into());
             p.page.agents.local_models = Some([("gemma4:26b", true), ("hf.co/Someone/Qwen3.8-27B-Q4_K_M-GGUF:Q4_K_M", true), ("talks:7b", false)].map(|(n, sees)| LocalModel { name: n.into(), sees }).into());
             p.page.agents.local_model = Some("gemma4:26b".into());
             p.page.agents.agents = [("codex", "Codex"), ("claude", "Claude"), ("local", "Local")].map(|(id, name)| AgentChoice { id: id.into(), name: name.into(), installed: true }).into();

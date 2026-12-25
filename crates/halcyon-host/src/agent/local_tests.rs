@@ -275,7 +275,7 @@ fn a_suggested_model_is_downloaded_and_the_reason_told_if_not() {
     p.address = address;
     let have = [Model { name: "hf.co/x/Qwen3.8-27B-GGUF:Q4".into(), sees: true, acts: false, size: 0 }];
     let names = |p: &Pulls| p.offers(&have).iter().map(|o| o.name).collect::<Vec<_>>();
-    assert_eq!(names(&p), ["gemma4:26b", "gemma4:12b", "gemma4:e4b"], "not what is here already");
+    assert_eq!(names(&p), ["gemma4:26b", "gemma4:12b"], "not what is here already");
     assert!(p.start("somebody/else:1b").is_err());
     let run = |p: &mut Pulls, name: &str| {
         p.start(name).unwrap();
@@ -295,7 +295,7 @@ fn a_suggested_model_is_downloaded_and_the_reason_told_if_not() {
     };
     let (seen, problem) = run(&mut p, "gemma4:12b");
     assert!(seen.is_sorted() && seen.last() == Some(&99) && problem.is_none(), "{seen:?} {problem:?}");
-    assert_eq!(run(&mut p, "gemma4:e4b").1.as_deref(), Some("no space left on device"));
+    assert_eq!(run(&mut p, "gemma4:26b").1.as_deref(), Some("no space left on device"));
     assert_eq!(asked.try_iter().count(), 2);
     p.start("gemma4:12b").unwrap();
     p.stop();
