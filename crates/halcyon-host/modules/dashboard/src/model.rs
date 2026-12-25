@@ -87,6 +87,11 @@ pub fn activate(item: &Item) -> (&'static str, String) {
     ("ActivateItem", serde_json::json!([item.id]).to_string())
 }
 
+/// Brings a window that is shown to the front (DBUS.md `FocusWindow`), where `activate` would hide it.
+pub fn focus(item: &Item) -> (&'static str, String) {
+    ("FocusWindow", serde_json::json!([item.id]).to_string())
+}
+
 /// The Halcyon symbol (FEATURES 3.12): with windows shown it hides all of them.
 pub fn halcyon_symbol(items: &[Item]) -> Option<(&'static str, String)> {
     items.iter().any(|i| i.shown).then(|| ("HideAll", "[]".to_string()))

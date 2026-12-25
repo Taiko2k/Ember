@@ -10,7 +10,7 @@
 //! Times are plain seconds (f64) so the logic is testable without a clock.
 
 use crate::input::hints::{Button, Hints, Way};
-use glam::Vec3;
+use glam::{Quat, Vec3};
 
 /// One Euro filter (Casiez et al. 2012) over a 2D point: a low-pass whose cutoff rises with
 /// speed, so slow aiming is steady and fast moves don't lag.
@@ -179,6 +179,49 @@ impl ClickHold {
     }
 }
 
+/// The same hold for a hand's laser on the file manager's page, with how the ring lies there.
+#[derive(Debug)]
+pub struct PageHold {
+    hold: ClickHold,
+    turn: Quat,
+}
+
+impl PageHold {
+    pub fn new(cfg: HoldCfg) -> Self {
+        Self { hold: ClickHold::new(cfg), turn: Quat::IDENTITY }
+    }
+
+    pub fn active(&self) -> bool {
+        self.hold.active()
+    }
+
+    /// Once per frame before the button: where the laser counts as being on the page. Off the page
+    /// (`live`: None) nothing is held.
+    pub fn point(&mut self, t: f64, ray: (Vec3, Vec3), live: Option<(Hit, Quat)>) -> Option<(Hit, Quat)> {
+        let Some((hit, turn)) = live else {
+            self.hold.cancel(t, "off the page");
+            return None;
+        };
+        let at = self.hold.update(t, Some(ray), Some(hit))?;
+        Some((at, if self.hold.active() { self.turn } else { turn }))
+    }
+
+    /// The trigger; `on`: what `point` said, None when it is not for the page.
+    pub fn button(&mut self, t: f64, pressed: bool, on: Option<(Hit, Quat)>) {
+        match on {
+            Some((hit, turn)) if pressed => {
+                self.turn = turn;
+                self.hold.press(t, Some(hit));
+            }
+            Some((hit, turn)) if self.hold.button => {
+                self.turn = turn;
+                self.hold.release(t, Some(hit));
+            }
+            _ => self.hold.cancel(t, "not a click on the page"),
+        }
+    }
+}
+
 /// The laser of `hand` is on a desktop window. `scrolls`: it is also the hand that has the pointer.
 pub fn hints(hand: usize, scrolls: bool, out: &mut Hints) {
     out.press("Click");
@@ -245,6 +288,32 @@ mod tests {
         (0.230, (1362.0, 151.0), None),
         (0.278, (1362.0, 151.0), Some(false)), // second UP
     ];
+
+    #[test]
+    fn on_the_page_the_dot_stays_for_a_second_click_and_a_drag_gets_away() {
+        let mut h = PageHold::new(HoldCfg { after_press: 0.2, after_release: 0.25, drag_deg: 4.0 });
+        let at = |x: f64| Some((hit((x, 700.0)), Quat::IDENTITY));
+        let ray = |x: f64| (Vec3::ZERO, world((x, 700.0)).normalize());
+        let point = |h: &mut PageHold, t: f64, x: f64| h.point(t, ray(x), at(x)).unwrap().0.px.0;
+        assert_eq!(point(&mut h, 0.0, 1000.0), 1000.0);
+        h.button(0.0, true, at(1000.0));
+        assert_eq!(point(&mut h, 0.1, 1040.0), 1000.0, "the pull of the trigger shakes it");
+        h.button(0.1, false, at(1000.0));
+        assert_eq!(point(&mut h, 0.3, 1060.0), 1000.0, "until the second click");
+        h.button(0.3, true, at(1000.0));
+        h.button(0.35, false, at(1000.0));
+        assert_eq!(point(&mut h, 0.61, 1060.0), 1060.0, "then it follows again");
+        // A drag: far enough while the button is held, or off the page.
+        h.button(1.0, true, at(1000.0));
+        assert_eq!(point(&mut h, 1.05, 1300.0), 1300.0);
+        h.button(1.1, false, None);
+        h.button(2.0, true, at(1000.0));
+        assert!(h.point(2.05, ray(1000.0), None).is_none() && !h.active());
+        // A release that began elsewhere holds nothing.
+        h.button(2.1, false, None);
+        h.button(3.0, false, at(1000.0));
+        assert!(!h.active());
+    }
 
     #[test]
     fn double_click_lands_on_the_same_point() {

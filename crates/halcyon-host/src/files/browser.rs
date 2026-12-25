@@ -57,6 +57,9 @@ const KEEP: usize = 150;
 /// A press that moves this far on the page drags, px: about a quarter of a file's cell, as a laser
 /// is not still while the trigger is pulled.
 const DRAG_PX: f32 = 40.0;
+/// After a click has opened a folder, a press this soon is the second one of a double click, and not
+/// meant for what is there now, s.
+const SECOND_CLICK: f64 = 0.4;
 /// A held object no further ahead than this is at the hand, and not out on its laser, m.
 const IN_HAND: f32 = 0.3;
 /// Pictures that have come in are shown this often, s, and so many at once: each costs a frame a little.
@@ -363,6 +366,8 @@ pub(super) struct Browser {
     aimed: Option<(On, Action)>,
     out: Vec<PathBuf>,
     dragged: Option<PathBuf>,
+    /// When a click last opened a folder.
+    entered: f64,
     /// Hands with a file, whose lasers look at nothing, and one that leaves the page to the other.
     carrying: [bool; 2],
     wanted: [Option<PathBuf>; 2],
@@ -425,6 +430,7 @@ impl Browser {
             aimed: None,
             out: Vec::new(),
             dragged: None,
+            entered: f64::NEG_INFINITY,
             carrying: [false; 2],
             wanted: [None, None],
             result: None,
@@ -1036,6 +1042,9 @@ impl Files {
         let since = self.now;
         let b = &mut self.browser;
         let Some(Spot { on: On::Item(i), px, at }) = b.spots[hand] else { return false };
+        if since - b.entered < SECOND_CLICK {
+            return false;
+        }
         let Some(entry) = b.rows.get(i).map(|r| r.entry.clone()) else { return false };
         b.press = Some(Press { hand, entry, px, at, since });
         true
@@ -1112,6 +1121,7 @@ impl Files {
         let Some(p) = self.browser.press.take() else { return false };
         if p.entry.kind == Kind::Folder {
             self.browser.go(p.entry.path, self.now);
+            self.browser.entered = self.now;
             self.feel.push(Feel::Click(p.hand));
         }
         true
@@ -1475,6 +1485,7 @@ mod tests {
         assert_eq!(r.names().len(), 4);
         go(&mut r, "p0");
         assert_eq!(r.names(), ["Live"]);
+        r.now += 0.5;
         r.press("Live");
         r.release();
         r.until(|f| !f.browser.unread);
@@ -1733,6 +1744,23 @@ mod tests {
         r.files.grip_up(1);
         r.until(|f| f.objects.is_empty());
         assert!(r.home("two.txt").exists() && !r.home("Music/two.txt").exists());
+    }
+
+    #[test]
+    fn a_double_click_opens_one_folder_only() {
+        let mut r = Rig::new("double");
+        r.press("Music");
+        r.release();
+        r.until(|f| f.browser.folder.ends_with("Music") && f.browser.lists("Live"));
+        r.files.browser.entered = r.now;
+        r.point(Some(r.item("Live")));
+        assert!(!r.files.start_drag(1, r.now), "the second click");
+        r.release();
+        assert!(r.files.browser.folder.ends_with("Music"));
+        r.now += 0.5;
+        r.press("Live");
+        r.release();
+        r.until(|f| f.browser.folder.ends_with("Live"));
     }
 
     #[test]

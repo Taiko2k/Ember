@@ -570,9 +570,11 @@ impl Dashboard {
         match t {
             Target::Item(i) => {
                 if let Some(it) = self.st.items.get(i).cloned() {
+                    // Behind another page its window can't be seen: the click shows it, never hides it.
+                    let covered = self.extra.page.is_open() || self.pages.current().is_some();
                     self.extra.page.close();
                     self.pages.close();
-                    let (m, a) = model::activate(&it);
+                    let (m, a) = if covered && it.kind == "window" && it.shown { model::focus(&it) } else { model::activate(&it) };
                     let c = self.command(m, a);
                     out.commands.push(c);
                 }
@@ -1988,6 +1990,31 @@ mod tests {
             vec![pointer(x, y, PointerKind::Move), pointer(x, y, PointerKind::Down(Button::Primary)), pointer(x, y, PointerKind::Up(Button::Primary))],
         ));
         assert_eq!(bridge_calls(&out), [("ActivateItem".to_string(), r#"["win:7"]"#.to_string())]);
+    }
+
+    #[test]
+    fn from_another_page_a_click_on_a_shown_window_does_not_hide_it() {
+        for rail in [Rail::Files, Rail::Audio, Rail::Settings] {
+            let mut d = Dashboard::new();
+            d.update(&at(1, vec![Event::BusSignal { name: "ItemsChanged".into(), body: items_json() }])).unwrap();
+            d.rail_clicked(rail, &mut Output::default());
+            d.update(&at(2, vec![]));
+            let window = centre(out_rect(&mut d, "win:7"));
+            let out = click(&mut d, 10, window);
+            assert_eq!(bridge_calls(&out), [("FocusWindow".to_string(), r#"["win:7"]"#.to_string())], "{rail:?}");
+            assert!(d.pages.current().is_none() && !d.extra.page.is_open(), "the windows are back");
+            // There, a click hides it as before.
+            let window = centre(out_rect(&mut d, "win:7"));
+            let out = click(&mut d, 1_000_000_000, window);
+            assert_eq!(bridge_calls(&out), [("ActivateItem".to_string(), r#"["win:7"]"#.to_string())]);
+        }
+        // One that is not shown is brought up from any page.
+        let mut d = Dashboard::new();
+        let items = items_json().replace(r#""shown":true"#, r#""shown":false"#);
+        d.update(&at(1, vec![Event::BusSignal { name: "ItemsChanged".into(), body: items }])).unwrap();
+        d.rail_clicked(Rail::Files, &mut Output::default());
+        let window = centre(out_rect(&mut d, "win:7"));
+        assert_eq!(bridge_calls(&click(&mut d, 10, window)), [("ActivateItem".to_string(), r#"["win:7"]"#.to_string())]);
     }
 
     #[test]

@@ -49,7 +49,7 @@ use crate::gfx::shaders;
 use crate::input::actions::{HANDS, HandState, InputEvent};
 use crate::input::gestures::{Action, Recogniser};
 use crate::input::monado::PlaySpace;
-use crate::input::pointer::{ClickHold, Hit, HoldCfg, OneEuro};
+use crate::input::pointer::{ClickHold, Hit, HoldCfg, OneEuro, PageHold};
 use crate::haptics::{Haptics, Kind as Haptic};
 use crate::files::Surface;
 use crate::files::gun::Behind;
@@ -544,7 +544,9 @@ fn run_inner(
     let mut window_shadows = crate::panels::window_shadow::WindowShadows::default();
     let mut backdrop = 0.0f32;
     let debug_borders = std::env::var_os(border::DEBUG_ENV).is_some();
-    let mut hold = ClickHold::new(HoldCfg { after_press: args.hold_press_ms as f64 / 1e3, after_release: args.hold_release_ms as f64 / 1e3, drag_deg: args.drag_deg });
+    let hold_cfg = HoldCfg { after_press: args.hold_press_ms as f64 / 1e3, after_release: args.hold_release_ms as f64 / 1e3, drag_deg: args.drag_deg };
+    let mut hold = ClickHold::new(hold_cfg);
+    let mut page_holds = [0, 1].map(|_| PageHold::new(hold_cfg));
     let mut euro = OneEuro::new(args.one_euro.0, args.one_euro.1);
     let mut euro_owner: Option<usize> = None;
     let mut last_sent: Option<Hit> = None;
@@ -1488,6 +1490,12 @@ fn run_inner(
             if visible && files_page.is_some_and(|p| mhit[h].is_some_and(|m| m.0 == (p.0, crate::panels::module_panels::DRAWER))) {
                 files.on_drawer();
             }
+            // On the file manager it stays where it is for a click, as in windows.
+            let on_page = mhit[h].filter(|m| Some(m.0) == files_page);
+            let live = on_page.map(|(_, xy, p, rot)| (Hit { px: (xy.0.into(), xy.1.into()), world: p }, rot));
+            if let (Some((at, rot)), Some((k, ..))) = (page_holds[h].point(now, (origin, dir), live), on_page) {
+                mhit[h] = Some((k, (at.px.0 as f32, at.px.1 as f32), at.world, rot));
+            }
             if visible && focused && let Some((k, xy, p, _)) = mhit[h].filter(|m| Some(m.0) == files_page) {
                 files.on_page(h, retained.object_at(k.0, k.1, xy.0, xy.1).map(|o| o.object.id.as_str()), xy, p);
             }
@@ -1673,6 +1681,11 @@ fn run_inner(
             hold.cancel(now, "drag of the sort gun");
             (pressed_by, active_hand, caught, last_motion) = (Some(h), h, true, None);
             peek = Peek::default();
+        }
+        for ev in &input_events {
+            let InputEvent::Select { hand, pressed } = *ev else { continue };
+            let on = mhit[hand].filter(|m| Some(m.0) == files_page && !files.carries(hand));
+            page_holds[hand].button(now, pressed, on.map(|(_, xy, p, rot)| (Hit { px: (xy.0.into(), xy.1.into()), world: p }, rot)));
         }
         for ev in std::mem::take(&mut input_events) {
             let (hand, src, pressed) = match ev {
@@ -2260,7 +2273,13 @@ fn run_inner(
             for (h, m) in mhit.iter().enumerate() {
                 let Some(m) = m else { continue };
                 let s = RING_RADIUS_MM / 1000.0;
-                let col = if h == 1 && rec_hand_red { RING_RED } else { Vec4::new(1.0, 1.0, 1.0, RING_RADIUS_MM) };
+                let col = if h == 1 && rec_hand_red {
+                    RING_RED
+                } else if Some(m.0) == files_page && page_holds[h].active() {
+                    RING_AMBER
+                } else {
+                    Vec4::new(1.0, 1.0, 1.0, RING_RADIUS_MM)
+                };
                 pointers[h].ring = Some((m.2 + m.3 * Vec3::Z * RING_LIFT, m.3, col));
                 scene.rings.push((Mat4::from_scale_rotation_translation(Vec3::new(s, s, 1.0), m.3, m.2 + m.3 * Vec3::Z * RING_LIFT), col));
             }
