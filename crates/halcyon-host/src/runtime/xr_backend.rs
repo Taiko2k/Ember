@@ -1,5 +1,6 @@
 use super::{Caps, FrameInfo, RtEvent};
 use crate::{
+    app::headless_views,
     config::Args,
     gfx::device::VkContext,
     input::actions::{HandState, Input, InputEvent},
@@ -14,7 +15,10 @@ use anyhow::{Context, Result, bail};
 use ash::vk;
 use glam::{Quat, Vec3};
 use openxr as xr;
-use std::time::{Duration, Instant};
+use std::{
+    cell::Cell,
+    time::{Duration, Instant},
+};
 const VIEW_TYPE: xr::ViewConfigurationType = xr::ViewConfigurationType::PRIMARY_STEREO;
 pub struct XrRuntime {
     event_buf: xr::EventDataBuffer,
@@ -26,6 +30,9 @@ pub struct XrRuntime {
     stream: xr::FrameStream<xr::Vulkan>,
     space: xr::Space,
     view_space: xr::Space,
+    /// The last views with a valid pose, and whether tracking is lost since.
+    last_views: Cell<Option<[xr::View; 2]>>,
+    lost: Cell<bool>,
     input: Input,
     use_depth: bool,
     use_cylinder: bool,
@@ -107,10 +114,23 @@ fn attach_session(p: PartialXr, system: xr::SystemId, vkc: &VkContext) -> Result
         stream,
         space,
         view_space,
+        last_views: Cell::new(None),
+        lost: Cell::new(false),
         input,
         use_depth: p.use_depth,
         use_cylinder: p.use_cylinder,
     })
+}
+
+/// The views, if they have a pose. While tracking is lost the runtime may leave it all zeros, and
+/// refuses a frame that is handed in with that.
+fn usable(flags: xr::ViewStateFlags, views: [xr::View; 2]) -> Option<[xr::View; 2]> {
+    let valid = xr::ViewStateFlags::POSITION_VALID | xr::ViewStateFlags::ORIENTATION_VALID;
+    let sound = |v: &xr::View| {
+        let (p, q) = (to_vec3(v.pose.position), to_quat(v.pose.orientation));
+        p.is_finite() && q.is_finite() && (q.length() - 1.0).abs() < 0.01
+    };
+    (flags.contains(valid) && views.iter().all(sound)).then_some(views)
 }
 
 impl XrRuntime {
@@ -210,8 +230,15 @@ impl XrRuntime {
         })
     }
     pub fn views(&self, f: &FrameInfo) -> Result<[xr::View; 2]> {
-        let (_, v) = self.session.locate_views(VIEW_TYPE, f.time, &self.space)?;
-        Ok([v[0], v[1]])
+        let (flags, v) = self.session.locate_views(VIEW_TYPE, f.time, &self.space)?;
+        let found = usable(flags, [v[0], v[1]]);
+        if self.lost.replace(found.is_none()) != found.is_none() {
+            log::info!("head tracking {}", if found.is_some() { "is back" } else { "is lost: the last view is kept" });
+        }
+        if found.is_some() {
+            self.last_views.set(found);
+        }
+        Ok(found.or(self.last_views.get()).unwrap_or_else(headless_views))
     }
     pub fn head(&self, f: &FrameInfo) -> Option<(Vec3, Quat)> {
         self.view_space
@@ -253,5 +280,27 @@ impl XrRuntime {
     pub fn request_exit(&mut self) -> Result<()> {
         self.session.request_exit()?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_view_without_a_pose_is_never_used() {
+        let valid = xr::ViewStateFlags::POSITION_VALID | xr::ViewStateFlags::ORIENTATION_VALID;
+        assert!(usable(valid, headless_views()).is_some());
+        assert!(usable(xr::ViewStateFlags::EMPTY, headless_views()).is_none());
+        assert!(usable(xr::ViewStateFlags::POSITION_VALID, headless_views()).is_none());
+        // Monado's while tracking is lost, should it ever call that valid.
+        for eye in 0..2 {
+            let mut v = headless_views();
+            v[eye].pose.orientation = xr::Quaternionf { x: 0.0, y: 0.0, z: 0.0, w: 0.0 };
+            assert!(usable(valid, v).is_none());
+            let mut v = headless_views();
+            v[eye].pose.position.x = f32::NAN;
+            assert!(usable(valid, v).is_none());
+        }
     }
 }

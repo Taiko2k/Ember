@@ -3710,8 +3710,9 @@ fn build_layers<'a>(
     ls
 }
 
-/// `--headless`: a fixed head at 1.6 m looking down -z, 64 mm IPD, 90 deg FOV.
-fn headless_views() -> [xr::View; 2] {
+/// `--headless`, and until a headset is first tracked: a fixed head at 1.6 m looking down -z, 64 mm
+/// IPD, 90 deg FOV.
+pub(crate) fn headless_views() -> [xr::View; 2] {
     let a = std::f32::consts::FRAC_PI_4;
     let fov = xr::Fovf { angle_left: -a, angle_right: a, angle_up: a, angle_down: -a };
     [-0.032f32, 0.032].map(|x| xr::View { pose: crate::xr::math::to_posef(Vec3::new(x, 1.6, 0.0), Quat::IDENTITY), fov })
