@@ -18,6 +18,8 @@ pub const SHOW: &str = "halcyon.show";
 pub const RENAME: &str = "halcyon.rename";
 pub const CROP: &str = "halcyon.crop";
 pub const PUT_AWAY: &str = "halcyon.put-away";
+pub const CONTENTS: &str = "halcyon.contents";
+pub const UNDO: &str = "halcyon.undo";
 pub const TRASH: &str = "halcyon.trash";
 /// Not an item: what is chosen or entered at an input.
 pub const INPUT: &str = "halcyon.input";
@@ -143,6 +145,18 @@ pub fn own() -> Vec<Item> {
         item(PUT_AWAY, "Dismiss", "file:away", None),
         item(TRASH, "Trash", "file:trash", Some(Panel::Confirm { title: "Move to trash?".into(), detail: Some(Detail::Path) })),
     ]
+}
+
+/// Whether the files of a folder go somewhere without it.
+pub fn contents(only_files: bool) -> Item {
+    let label = if only_files { "Place whole folder" } else { "Place only the files" };
+    Item { id: CONTENTS.into(), label: label.into(), icon: "file:into".into(), source: Source::Halcyon, applies: Applies::default(), panel: None }
+}
+
+/// The last files that were moved go back.
+pub fn undo(count: usize) -> Item {
+    let label = if count == 1 { "Undo move of 1 file".into() } else { format!("Undo move of {count} files") };
+    Item { id: UNDO.into(), label, icon: "file:again".into(), source: Source::Halcyon, applies: Applies::default(), panel: None }
 }
 
 /// For something that is only in memory. `lost`: what would be gone for good.

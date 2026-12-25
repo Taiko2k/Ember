@@ -66,9 +66,18 @@ fn usual_replies(path: &str, _: &Value) -> Vec<String> {
     }
 }
 
+/// Nobody carries them out.
+fn calls() -> tools::Calls {
+    mpsc::channel().0
+}
+
 fn start(address: String) -> (Sender<String>, Receiver<String>, Sights) {
+    start_with(address, calls())
+}
+
+fn start_with(address: String, calls: tools::Calls) -> (Sender<String>, Receiver<String>, Sights) {
     let sights = Sights::default();
-    let (tx, rx) = spawn_at(address, None, sights.clone(), Arc::new(AtomicBool::new(true))).unwrap();
+    let (tx, rx) = spawn_at(address, None, sights.clone(), calls, Arc::new(AtomicBool::new(true))).unwrap();
     (tx, rx, sights)
 }
 
@@ -222,7 +231,7 @@ fn a_suggested_model_is_downloaded_and_the_reason_told_if_not() {
     let (address, asked) = ollama(loads, Duration::from_millis(20));
     let mut p = Pulls::default();
     p.address = address;
-    let have = [Model { name: "hf.co/x/Qwen3.8-27B-GGUF:Q4".into(), sees: true }];
+    let have = [Model { name: "hf.co/x/Qwen3.8-27B-GGUF:Q4".into(), sees: true, acts: false }];
     let names = |p: &Pulls| p.offers(&have).iter().map(|o| o.name).collect::<Vec<_>>();
     assert_eq!(names(&p), ["gemma4:26b", "gemma4:12b", "gemma4:e4b"], "not what is here already");
     assert!(p.start("somebody/else:1b").is_err());
@@ -249,4 +258,113 @@ fn a_suggested_model_is_downloaded_and_the_reason_told_if_not() {
     p.start("gemma4:12b").unwrap();
     p.stop();
     assert!(!p.poll() && p.offers(&have).iter().all(|o| o.percent.is_none() && o.problem.is_none()));
+}
+
+/// Uses the tool that the question names, with the arguments after it, and then says what came of it.
+fn uses_a_tool(path: &str, v: &Value) -> Vec<String> {
+    if path != "/api/chat" || v["messages"].as_array().is_none_or(|m| m.is_empty()) {
+        return usual_replies(path, v);
+    }
+    let last = v["messages"].as_array().unwrap().last().unwrap();
+    let said = last["content"].as_str().unwrap();
+    if last["role"] == "tool" {
+        return vec![part(&format!("Result: {said}"), true)];
+    }
+    assert!(v["tools"].as_array().unwrap().iter().any(|t| t["function"]["name"] == "write_file"));
+    let (name, args) = said.lines().next().unwrap().split_once(' ').unwrap();
+    let call = json!({ "function": { "name": name, "arguments": serde_json::from_str::<Value>(args).unwrap() } });
+    vec![json!({ "message": { "content": "", "tool_calls": [call] }, "done": false }).to_string(), part("", true)]
+}
+
+#[test]
+fn a_tool_is_used_and_its_result_goes_back_to_the_model() {
+    let (address, asked) = ollama(uses_a_tool, Duration::ZERO);
+    let (calls, desk) = mpsc::channel::<tools::Call>();
+    std::thread::spawn(move || {
+        for c in desk {
+            let _ = c.reply.send(if c.name == "look" { Ok("a printer".into()) } else { Err("no".into()) });
+        }
+    });
+    let (tx, rx, _) = start_with(address, calls);
+    tx.send(Session.send_user("look {}").remove(0)).unwrap();
+    let evs = turn(&rx);
+    assert!(evs.iter().any(|e| matches!(e, Ev::Tool { summary, .. } if summary == "looking at the objects")), "{evs:?}");
+    assert!(evs.iter().any(|e| matches!(e, Ev::ToolResult { error: false, .. })));
+    assert!(matches!(evs.last(), Some(Ev::Result { ok: true, text, .. }) if text == "Result: a printer"), "{evs:?}");
+    chat(&asked);
+    let second = chat(&asked);
+    let roles: Vec<_> = second["messages"].as_array().unwrap().iter().map(|m| m["role"].as_str().unwrap()).collect();
+    assert_eq!(roles, ["system", "user", "assistant", "tool"]);
+    tx.send(Session.send_user("run {\"id\":1}").remove(0)).unwrap();
+    assert!(matches!(turn(&rx).last(), Some(Ev::Result { text, .. }) if text == "Result: Error: no"));
+}
+
+#[test]
+fn a_real_file_is_only_written_after_the_user_has_allowed_it() {
+    let (address, _asked) = ollama(uses_a_tool, Duration::ZERO);
+    let file = std::env::temp_dir().join(format!("halcyon-agent-writes-{}.txt", std::process::id()));
+    let _ = std::fs::remove_file(&file);
+    let (tx, rx, _) = start(address);
+    let question = format!("write_file {}", json!({ "path": file, "text": "hello" }));
+    let ask = |answer: &dyn Fn(&str) -> Vec<String>| {
+        tx.send(Session.send_user(&question).remove(0)).unwrap();
+        let id = loop {
+            let l = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            if let Some(Ev::Approval { request_id, summary, .. }) = Session.on_line(&l).0.pop() {
+                assert!(summary.contains(file.to_str().unwrap()) && summary.contains("hello"));
+                break request_id;
+            }
+        };
+        std::thread::sleep(Duration::from_millis(60));
+        assert!(!file.exists(), "nothing before the answer");
+        answer(&id).into_iter().for_each(|l| tx.send(l).unwrap());
+        turn(&rx).pop().unwrap()
+    };
+    assert!(matches!(ask(&|id| Session.answer(id, false)), Ev::Result { text, .. } if text.contains("written nothing")));
+    assert!(matches!(ask(&|_| Session.interrupt()), Ev::Result { interrupted: true, .. }));
+    // An answer to an older question allows nothing.
+    assert!(matches!(ask(&|id| [Session.answer("local-1", true), Session.answer(id, false)].concat()), Ev::Result { text, .. } if text.contains("written nothing")));
+    assert!(!file.exists());
+    assert!(matches!(ask(&|id| Session.answer(id, true)), Ev::Result { text, .. } if text.contains("is written")));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "hello");
+    std::fs::remove_file(file).unwrap();
+}
+
+/// `HALCYON_ASK="QUESTION|NEXT" cargo test -p halcyon-host the_real_model -- --ignored --nocapture`,
+/// with Ollama. Objects are made up, and no file is written: every question is answered with no.
+#[test]
+#[ignore]
+fn the_real_model_uses_the_tools() {
+    let (calls, desk) = mpsc::channel::<tools::Call>();
+    std::thread::spawn(move || {
+        for c in desk {
+            println!("  -> {} {}", c.name, c.args);
+            let _ = c.reply.send(Ok(match c.name.as_str() {
+                "look" => json!({ "objects": [{ "id": 4, "kind": "gizmo", "name": "Photo printer", "held": false, "pointed_at": false }], "gizmos_to_make": [{ "id": "comfy-printer/printer", "name": "Photo printer" }] }).to_string(),
+                "describe" => json!({ "id": 4, "name": "Photo printer", "inputs": [{ "id": "prompt", "name": "Prompt", "takes": "text", "is": "" }], "settings": [], "action": "Print", "missing": null }).to_string(),
+                "make" => "It is object 5, beside the user. It is temporary.".into(),
+                _ => "Done.".into(),
+            }));
+        }
+    });
+    let (tx, rx, _) = start_with(ADDRESS.into(), calls);
+    for q in std::env::var("HALCYON_ASK").expect("HALCYON_ASK").split('|') {
+        let began = Instant::now();
+        println!("\n{q}");
+        tx.send(Session.send_user(q).remove(0)).unwrap();
+        loop {
+            match Session.on_line(&rx.recv_timeout(Duration::from_secs(90)).unwrap()).0.pop() {
+                Some(Ev::Tool { summary, .. }) => println!("  [{summary}]"),
+                Some(Ev::Approval { request_id, summary, .. }) => {
+                    println!("  asks: {summary}");
+                    Session.answer(&request_id, false).into_iter().for_each(|l| tx.send(l).unwrap());
+                }
+                Some(Ev::Result { text, ok, .. }) => {
+                    println!("  {} ms, ok {ok}: {text}", began.elapsed().as_millis());
+                    break;
+                }
+                _ => {}
+            }
+        }
+    }
 }

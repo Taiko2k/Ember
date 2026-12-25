@@ -139,6 +139,12 @@ fn file(p: &Path) -> Seen {
     Seen::only(format!("The file \"{n}\", which says:\n{}", cut(text)))
 }
 
+/// A file that nobody points at, for a model that asked for it.
+pub fn text_of(p: &Path) -> String {
+    let seen = file(p);
+    if seen.picture.is_some() { format!("The picture \"{}\". You only see it if the user points at it.", name(p)) } else { seen.text }
+}
+
 fn cut(t: &str) -> String {
     match t.char_indices().nth(LONGEST_TEXT) {
         Some((i, _)) => format!("{}\n[It goes on, but you can't see the rest.]", &t[..i]),

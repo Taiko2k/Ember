@@ -26,6 +26,8 @@ pub enum After {
     Loose { at: Vec3 },
     /// Files of an object went into the folder of another one.
     Put { object: u32, moved: bool, dismiss: bool },
+    /// The files of a folder went somewhere without it, or back.
+    Contents { object: u32, moved: bool, back: bool },
     /// A result went into the folder that its gizmo points to.
     Result { object: u32, gizmo: u32 },
     /// The last results of a gizmo were copied to where it points now.
@@ -40,6 +42,8 @@ pub enum Did {
     TextSaved(String, Result<Origin, String>),
     /// Where it is, and the names of files that could not be put into it.
     Wrote(Result<(PathBuf, Vec<String>), String>),
+    /// The new folder, what was moved into it, and the names of what was not.
+    Filled(PathBuf, Vec<(PathBuf, PathBuf)>, Vec<String>),
     /// From where to where; and why not all of them.
     Placed(Vec<(PathBuf, PathBuf)>, Option<String>),
     Gun(super::gun::Done),

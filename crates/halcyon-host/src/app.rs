@@ -2586,6 +2586,12 @@ fn run_inner(
             }
         });
         files.tend_agent(&mut team);
+        if let Some(a) = team.get_mut(Backend::Local) {
+            for c in a.desk.calls.try_iter() {
+                let done = if c.name == "keep" { files.agent_keeps().map(|p| p.display().to_string()) } else { files.agent_call(&c.name, &c.args, head) };
+                let _ = c.reply.send(done);
+            }
+        }
         if let Some(j) = keymap_rx.try_iter().last() {
             name_keys.set_keymap(&j);
             last_keymap_json = j.clone();
