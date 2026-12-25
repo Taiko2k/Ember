@@ -52,6 +52,36 @@ struct Node {
     volume: Option<u16>,
 }
 
+impl Graph {
+    /// What leaves this node comes from a microphone, perhaps through others.
+    fn from_mic(&self, id: u32) -> bool {
+        let (mut next, mut seen) = (vec![id], BTreeSet::new());
+        while let Some(id) = next.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            match self.nodes.iter().find(|n| n.id == id).map(|n| n.kind.as_str()) {
+                Some("mic") => return true,
+                Some("app" | "speaker") => {}
+                _ => next.extend(self.links.iter().filter(|l| l.1 == id).map(|l| l.0)),
+            }
+        }
+        false
+    }
+
+    /// The colour of what leaves a node: amber from a microphone, blue from an app.
+    fn out_color(&self, id: u32) -> Rgba {
+        if self.from_mic(id) { AMBER } else { BLUE }
+    }
+
+    /// The colour of what arrives at a node; without a wire, of what is meant for it.
+    fn in_color(&self, node: &Node) -> Rgba {
+        let mut wires = self.links.iter().filter(|l| l.1 == node.id).peekable();
+        let mic = if wires.peek().is_some() { wires.any(|l| self.from_mic(l.0)) } else { node.kind == "recorder" };
+        if mic { AMBER } else { BLUE }
+    }
+}
+
 impl Node {
     /// 0 for a source, 1 for a node sound passes through, 2 for a sink.
     fn column(&self) -> usize {
@@ -431,12 +461,12 @@ impl Patchbay {
             }
             // A strip down each side with a port: sound arrives on the left, leaves on the right.
             if node.ins > 0 {
-                let color = port_color(node.ins);
+                let color = self.graph.in_color(node);
                 shape(&mut self.ui, card, Rect::new(1.0, 8.0, 3.0, CARD[1] - 16.0), 1.5, color);
-                socket(&mut self.ui, clip, local + Vec2::Y * PORT_Y, node.ins);
+                socket(&mut self.ui, clip, local + Vec2::Y * PORT_Y, node.ins, color);
             }
             if node.outs > 0 {
-                let color = port_color(node.outs);
+                let color = self.graph.out_color(node.id);
                 shape(&mut self.ui, card, Rect::new(CARD[0] - 4.0, 8.0, 3.0, CARD[1] - 16.0), 1.5, color);
             }
             self.view_target(card_rect, Target::Card(node.id));
@@ -447,7 +477,7 @@ impl Patchbay {
                 );
             }
             if let Some(value) = node.volume {
-                let color = if node.ins.max(node.outs) == 1 { AMBER } else { INK };
+                let color = if node.kind == "mic" { AMBER } else { INK };
                 let (rect, target) = self.slider(clip, local.x + 16.0, local.y + 30.0, 114.0, node.id, value, color);
                 // The slider is drawn in the view's coordinates but aimed at in the page's.
                 let Target::Volume(id, x, width) = target else { unreachable!() };
@@ -474,7 +504,7 @@ impl Patchbay {
                     out,
                     input,
                     mono,
-                    color: if mono { AMBER } else { BLUE },
+                    color: self.graph.out_color(out),
                 })
             })
             .collect();
@@ -870,14 +900,14 @@ impl Patchbay {
                     from: output_port(*p),
                     to,
                     mono,
-                    color: if mono { AMBER } else { BLUE },
+                    color: self.graph.out_color(out),
                     out,
                     input: 0,
                 }
                 .draw(&mut wiring);
             }
             for (node, p) in self.placed.iter().filter(|(n, _)| n.outs > 0) {
-                output_arrow(&mut wiring, *p + Vec2::new(CARD[0], PORT_Y), node.outs);
+                output_arrow(&mut wiring, *p + Vec2::new(CARD[0], PORT_Y), node.outs, self.graph.out_color(node.id));
             }
             wiring.push(Primitive::PopClip);
             wiring.append(&mut display.prims);
@@ -933,22 +963,18 @@ fn mix(a: Rgba, b: Rgba, t: f32) -> Rgba {
     }))
 }
 
-fn port_color(channels: usize) -> Rgba {
-    if channels == 1 { AMBER } else { BLUE }
-}
-
 /// Where a wire leaves a card at `p`: under its output arrow.
 fn output_port(p: Vec2) -> Vec2 {
     p + Vec2::new(CARD[0] + ARROW * 0.5, PORT_Y)
 }
 
 /// A solid arrow pointing out of a card's right edge at `base`.
-fn output_arrow(prims: &mut Vec<Primitive>, base: Vec2, channels: usize) {
+fn output_arrow(prims: &mut Vec<Primitive>, base: Vec2, channels: usize, color: Rgba) {
     let half = if channels == 1 { 4.0 } else { 6.0 };
     let tip = base + Vec2::X * ARROW;
     prims.extend((-3..=3).map(|i| {
         let from = base + Vec2::new(1.0, half * i as f32 / 3.0);
-        line(from, tip, 2.4, port_color(channels))
+        line(from, tip, 2.4, color)
     }));
 }
 fn at(r: Rect) -> Div {
@@ -965,12 +991,12 @@ fn label(ui: &mut Ui, root: Id, text: &str, x: f32, y: f32, w: f32, h: f32, styl
 }
 
 /// A hollow input socket on a card's left edge.
-fn socket(ui: &mut Ui, root: Id, p: Vec2, channels: usize) {
+fn socket(ui: &mut Ui, root: Id, p: Vec2, channels: usize, color: Rgba) {
     let h = if channels == 1 { 10.0 } else { 14.0 };
     let marker = at(Rect::new(p.x - 5.0, p.y - h / 2.0, 10.0, h))
         .radius(5.0)
         .fill(Fill::Solid(CARD_FILL))
-        .border(1.5, port_color(channels));
+        .border(1.5, color);
     ui.add(root, marker);
 }
 
@@ -1198,6 +1224,22 @@ mod tests {
         assert!(wire(Vec2::ZERO, Vec2::ZERO).arrows().iter().all(|(tip, dir, _)| tip.is_finite() && dir.is_finite()));
         let w = wire(Vec2::ZERO, Vec2::new(600.0, 0.0));
         assert!(w.shade(0.0).0[2] < w.shade(1.0).0[2], "brighter where sound arrives");
+    }
+
+    #[test]
+    fn wires_are_amber_from_a_microphone_and_blue_from_an_app() {
+        let node = |id: u32, kind: &str, ins: usize, outs: usize| json!({"id":id,"key":id.to_string(),"name":"n","kind":kind,"active":true,"ins":ins,"outs":outs,"volume":50});
+        let nodes = [node(1, "mic", 0, 2), node(2, "app", 0, 1), node(3, "other", 2, 2), node(4, "recorder", 2, 0), node(5, "speaker", 2, 0), node(6, "other", 2, 2), node(7, "recorder", 1, 0)];
+        let mut bay = Patchbay::new();
+        // 3 and 6 go round in a circle.
+        bay.set_graph(&json!({"nodes":nodes,"links":[[1,3],[3,4],[2,5],[2,6],[3,6],[6,3]],"defaults":[null,null],"profile":"VR","profiles":["VR"]}).to_string());
+        bay.build();
+        let color = |out, input| bay.wires.iter().find(|w| (w.out, w.input) == (out, input)).map(|w| (w.color, w.mono)).unwrap();
+        assert_eq!(color(1, 3), (AMBER, false), "stereo or not");
+        assert_eq!(color(3, 4), (AMBER, false), "through another node");
+        assert_eq!(color(2, 5), (BLUE, true));
+        let into = |id| bay.graph.in_color(bay.graph.nodes.iter().find(|n| n.id == id).unwrap());
+        assert_eq!([into(4), into(5), into(7)], [AMBER, BLUE, AMBER]);
     }
 
     #[test]
