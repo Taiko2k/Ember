@@ -19,6 +19,7 @@ pub mod codex;
 pub mod event;
 pub mod parse;
 pub mod proc;
+pub mod team;
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -27,6 +28,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 pub use proc::{AgentCfg, Backend};
+pub use team::{AgentSet, Team};
 use event::Ev;
 
 pub const MAX_BUBBLES: usize = 60;

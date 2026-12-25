@@ -239,14 +239,14 @@ window_scale.unity_position = 0.6
 window_scale.value_w = 57
 window_scale.tick_w = 2
 window_scale.tick_h = 25
-agent_chat.offset_x_m = 0.33
+agent_chat.offset_x_m = 0.39
 agent_chat.offset_y_m = -0.02
-agent_chat.yaw_deg = -42
+agent_label.offset_y_m = -0.088
+agent_label.offset_z_m = 0.03
 agent_stop.size = 64
 agent_stop.icon = 20
 agent_stop.offset_x_m = -0.045
 agent_stop.offset_y_m = 0.105
-agent_stop.yaw_deg = -28
 # Settings and System monitor are laid out this wide and scaled to the window's width.
 page.width = 1100
 page.pad = 31

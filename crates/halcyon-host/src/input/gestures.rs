@@ -8,7 +8,8 @@
 //! - hold (longer than [`HOLD`]): dictate start / stop on release;
 //! - double-tap and hold: talk to the active agent, start / stop on release (only while the
 //!   dashboard is open: otherwise the hold is ignored, see [`Recogniser::set_agent_enabled`]);
-//! - a quick double tap counts as one right click.
+//! - a quick double tap is an action of its own: it chooses the agent whose orb is under the laser,
+//!   and counts as one right click anywhere else.
 //!
 //! Left hand (Y):
 //! - on a window: right button down on press, up on release (immediate);
@@ -27,6 +28,8 @@ pub enum Action {
     /// Immediate right button down / up (left hand on a window).
     RightDown,
     RightUp,
+    /// Two quick taps (right hand): one right click, unless the laser is on an orb.
+    DoubleTap,
     /// A whole right click (down + up) at the point aimed at when the tap started.
     RightClick,
     DictateStart,
@@ -97,7 +100,7 @@ impl Recogniser {
         self.st = match self.st {
             St::Pressed1(_) => St::Released1(now),
             St::Pressed2(_) => {
-                out.push(Action::RightClick);
+                out.push(Action::DoubleTap);
                 St::Idle
             }
             St::Dictating => {
@@ -236,7 +239,7 @@ mod tests {
         r.release(ms(t0, 6080), &mut out);
         r.press(ms(t0, 6200), false, &mut out);
         r.release(ms(t0, 6280), &mut out);
-        assert_eq!(out, [Action::DictateStart, Action::DictateStop, Action::RightClick]);
+        assert_eq!(out, [Action::DictateStart, Action::DictateStop, Action::DoubleTap]);
         out.clear();
         // Enabled again (dashboard opened): the agent gesture works.
         r.set_agent_enabled(true);

@@ -206,6 +206,18 @@ impl Orb {
         })
     }
 
+    /// Another orb with the same look that shares this one's GPU objects, with a pose and an
+    /// animation of its own. The safety contract of [`Self::new`] covers it, too.
+    pub fn sibling(&self) -> Self {
+        Self {
+            active: self.active.clone(),
+            retired: Vec::new(),
+            animation: Animation::new(&self.active.theme),
+            pose: Pose { ..self.pose },
+            last_error: None,
+        }
+    }
+
     /// Advance to a monotonic host time in seconds. Call once per frame before dispatching
     /// state and pulse events. The first call establishes the clock origin.
     pub fn set_time(&mut self, seconds: f64) {

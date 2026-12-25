@@ -13,7 +13,9 @@ pub struct ReloadWorker {
     pub(crate) base: Arc<Build>,
 }
 
-/// An immutable build ready to install. Unused jobs may be dropped on the worker.
+/// An immutable build ready to install. Unused jobs may be dropped on the worker. Clone it to
+/// install it in every orb of a family ([`crate::Orb::sibling`]).
+#[derive(Clone)]
 pub struct ReloadJob {
     pub(crate) base: Arc<Build>,
     pub(crate) next: Option<Arc<Build>>,

@@ -93,13 +93,15 @@ pub struct Job {
     pub label: String,
     /// The window (target, id, label) the laser was on at the B press.
     start: Option<(Target, String, String)>,
+    /// For `Mode::Agent`: who it is for, chosen as it began.
+    pub agent: Option<crate::agent::Backend>,
     stopped: Option<Instant>,
 }
 
 impl Job {
     pub fn new(mode: Mode, target: Target, window_id: Option<String>, snapshot: u64, label: String) -> Self {
         let start = window_id.clone().map(|id| (target, id, label.clone()));
-        Self { mode, target, window_id, snapshot, label, start, stopped: None }
+        Self { mode, target, window_id, snapshot, label, start, agent: None, stopped: None }
     }
 }
 

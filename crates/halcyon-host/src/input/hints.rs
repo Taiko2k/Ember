@@ -37,6 +37,7 @@ fn bits(button: Button, way: Way) -> u64 {
         Way::Right => 256,
         Way::UpDown => 16 | 32,
         Way::LeftRight => 128 | 256,
+        Way::Double => 512,
     };
     ways << (button as u32 * 9)
 }
@@ -232,8 +233,8 @@ pub(crate) mod tests {
         assert_eq!(of(window(0, false)), ["Trigger Press Click", "A Press Click", "Trigger Hold Drag", "B Press Right-click"], "there is no play-space move on a window");
         assert_eq!(of(|h| crate::input::gestures::space_hints(0, false, h)), ["B DoubleHold Move space"]);
         assert_eq!(of(|h| crate::input::gestures::space_hints(0, true, h)), ["B Release Stop moving"]);
-        assert_eq!(of(|h| crate::orb::hints(false, h)), ["Trigger Press Move", "Grip Press Move"]);
-        assert_eq!(of(|h| crate::orb::hints(true, h)), ["A Press Stop agent", "Trigger Press Move", "Grip Press Move"]);
+        assert_eq!(of(|h| crate::orb::hints(1, false, true, h)), ["Trigger Press Move", "Grip Press Move"]);
+        assert_eq!(of(|h| crate::orb::hints(1, true, true, h)), ["A Press Stop agent", "Trigger Press Move", "Grip Press Move"]);
         assert_eq!(of(crate::input::swing::hints), ["Trigger Release Place", "Stick UpDown Distance"]);
         assert_eq!(of(|h| crate::screenshot::Hold::hints(true, h)), ["Menu Press Hide", "Menu Hold Screenshot"]);
     }

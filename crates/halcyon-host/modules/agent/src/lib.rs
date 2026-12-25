@@ -1,17 +1,19 @@
 //! The agent module (PLAN "Priority track: voice and in-app iteration"):
 //! - the live transcript widget near the right controller (partials, level meter, target name,
 //!   final text after release, "Cancelled");
-//! - the speech bubbles to the orb's right (user right/warm, agent left, tool chips, short
+//! - the speech bubbles of the chosen agent to its orb's right (user right/warm, agent left, tool chips, short
 //!   thinking summaries, approval bubbles with Allow / Deny); newest at the bottom, the older
 //!   ones fade, scroll to read back;
+//! - a label at each orb: which model it is, whether requests go to it, and what it is doing;
 //! - the stop button above and slightly left of the orb while the agent works.
 //!
-//! In (`Topic::Bridge` BusSignals from the host): `Voice` (widget state JSON), `Agent` (state,
-//! busy, bubbles JSON), `OrbPose` (`{x,y,z}` from the anchor). Out: panels, `CommandKind::Host`
+//! In (`Topic::Bridge` BusSignals from the host): `Voice` (widget state JSON), `Agent` (for
+//! each agent that is on: state, busy, bubbles), `OrbPose` (`{id: [x, y, z]}` from the anchor). Out: panels, `CommandKind::Host`
 //! (`agent.stop`, `agent.approve`) and `CommandKind::Haptic` for hover and clicks.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use halcyon_proto::display::Fill;
 use halcyon_proto::hints::{Button as HintButton, Hint, SET_CALL, SetHints, Way};
 use halcyon_proto::guest::{LOG_INFO, LOG_WARN, Module, log_string};
@@ -24,11 +26,15 @@ use halcyon_ui::{AlignItemsReexport as Align, Div, Fonts, Id, PanelSize, Theme, 
 pub const TRANSCRIPT: PanelId = PanelId(1);
 pub const BUBBLES: PanelId = PanelId(2);
 pub const STOP: PanelId = PanelId(3);
-const STATE_VERSION: u32 = 1;
+/// The label of the agent with slot n is panel LABELS + n.
+pub const LABELS: u32 = 10;
+const STATE_VERSION: u32 = 2;
 
 /// Metres per panel pixel of the bubbles / stop panels, and their sizes in px.
 const MM_PER_PX: f32 = 0.0011;
 const BUBBLES_SIZE: [f32; 2] = [420.0, 640.0];
+/// Metres per panel pixel of a label.
+const LABEL_MM: f32 = 0.0008;
 const TRANSCRIPT_W: f32 = 540.0;
 const TRANSCRIPT_MM: f32 = 0.00066;
 /// The transcript widget in the right controller's aim frame: above and a little ahead.
@@ -54,6 +60,17 @@ struct BubbleView {
 
 #[derive(Serialize, Deserialize, Default, Clone, PartialEq, Debug)]
 struct AgentView {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    slot: u32,
+    #[serde(default)]
+    selected: bool,
+    /// A request waits until another agent is done.
+    #[serde(default)]
+    waiting: bool,
     state: String,
     busy: bool,
     pending_approval: bool,
@@ -64,9 +81,50 @@ struct AgentView {
 struct State {
     theme: String,
     voice: VoiceView,
-    agent: AgentView,
-    orb: Option<[f32; 3]>,
+    agents: Vec<AgentView>,
+    orbs: BTreeMap<String, [f32; 3]>,
+    /// The last bubble that was on show, by agent.
+    #[serde(default)]
+    read: BTreeMap<String, u64>,
     visible: bool,
+}
+
+#[derive(Deserialize)]
+struct Team {
+    agents: Vec<AgentView>,
+}
+
+impl State {
+    /// The one that is talked to.
+    fn agent(&self) -> Option<&AgentView> {
+        self.agents.iter().find(|a| a.selected)
+    }
+
+    fn orb(&self) -> Option<[f32; 3]> {
+        self.orbs.get(&self.agent()?.id).copied()
+    }
+
+    /// What the label says after the name; empty when there is nothing to say.
+    fn status(&self, a: &AgentView) -> &'static str {
+        let unread = a.bubbles.last().is_some_and(|b| self.read.get(&a.id).is_none_or(|r| *r < b.id));
+        match a.state.as_str() {
+            _ if a.pending_approval => "Needs approval",
+            _ if a.waiting => "Waiting",
+            "error" => "Stopped",
+            _ if a.busy => "Working",
+            _ if unread && !a.selected => "New reply",
+            _ => "",
+        }
+    }
+}
+
+/// Two letters at most, as a sign for the model.
+fn sign(name: &str) -> String {
+    match name {
+        "Codex" => "Cx".into(),
+        "Claude" => "Cl".into(),
+        other => other.chars().take(1).collect(),
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -96,12 +154,80 @@ pub struct AgentModule {
     transcript: Panel,
     bubbles: Panel,
     stop: Panel,
+    /// By slot, with what each says: name, status, whether it is the chosen one.
+    labels: BTreeMap<u32, (Panel, Option<(String, &'static str, bool)>)>,
     rebuild: [bool; 3],
     full: bool,
     bubble_scroll: Option<(Id, Id)>,
     bubble_scroll_from_bottom: f32,
     /// Where the transcript widget floats (re-aimed at the head every frame while shown).
     transcript_place: Placement,
+    viewer: Viewer,
+}
+
+/// Where the user's head is, from the anchor: what the panels around the orbs turn to. It
+/// follows the head at ease and ignores small movements, so that text stays still to read.
+struct Viewer {
+    at: [f32; 3],
+    seen: bool,
+    moving: bool,
+}
+
+impl Viewer {
+    /// The usual place of the head, until poses arrive.
+    const START: Viewer = Viewer { at: [0.0, 0.4, 0.9], seen: false, moving: false };
+
+    fn follow(&mut self, head: [f32; 3], dt_ms: f32) {
+        let away = [0, 1, 2].map(|i| head[i] - self.at[i]);
+        let far = away.iter().map(|d| d * d).sum::<f32>().sqrt();
+        // A jump, such as when the dashboard is placed anew.
+        if !self.seen || far > 0.6 {
+            *self = Viewer { at: head, seen: true, moving: false };
+            return;
+        }
+        self.moving = far > if self.moving { 0.01 } else { 0.06 };
+        if self.moving {
+            let part = 1.0 - (-dt_ms.clamp(0.0, 100.0) / 120.0).exp();
+            [0, 1, 2].into_iter().for_each(|i| self.at[i] += away[i] * part);
+        }
+    }
+}
+
+/// `head` in the frame of `anchor`.
+fn from_anchor(anchor: Pose, head: [f32; 3]) -> [f32; 3] {
+    let d = [0, 1, 2].map(|i| head[i] - anchor.pos[i]);
+    let [x, y, z, w] = anchor.rot;
+    let cross = |a: [f32; 3], b: [f32; 3]| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    // The inverse rotation: v + 2w(q x v) + 2q x (q x v), with q negated.
+    let q = [-x, -y, -z];
+    let t = cross(q, d).map(|c| 2.0 * c);
+    let u = cross(q, t);
+    [0, 1, 2].map(|i| d[i] + w * t[i] + u[i])
+}
+
+/// The turn about +y that points the front (+z) of something at `from` to `to`.
+fn yaw_to(from: [f32; 3], to: [f32; 3]) -> f32 {
+    (to[0] - from[0]).atan2(to[2] - from[2])
+}
+
+/// `right`, `up` and `ahead` (towards the viewer) from `at`, for someone it is turned to with `yaw`.
+fn beside(at: [f32; 3], yaw: f32, right: f32, up: f32, ahead: f32) -> [f32; 3] {
+    let (sin, cos) = yaw.sin_cos();
+    [at[0] + cos * right + sin * ahead, at[1] + up, at[2] - sin * right + cos * ahead]
+}
+
+fn upright(pos: [f32; 3], yaw: f32) -> Placement {
+    let (sin, cos) = (yaw * 0.5).sin_cos();
+    Placement::Anchor(Pose { pos, rot: [0.0, sin, 0.0, cos] })
+}
+
+/// The bubbles: their left edge `gap` to the right of the orb, as the viewer sees it, and the
+/// panel turned about that edge until its middle faces the viewer.
+fn bubbles_place(orb: [f32; 3], viewer: [f32; 3], gap: f32, up: f32, half_width: f32) -> Placement {
+    let to_orb = yaw_to(orb, viewer);
+    let edge = beside(orb, to_orb, gap, up, 0.0);
+    let yaw = yaw_to(beside(edge, to_orb, half_width, 0.0, 0.0), viewer);
+    upright(beside(edge, yaw, half_width, 0.0, 0.0), yaw)
 }
 
 fn style(ui: &Ui, name: &str, size: f32) -> halcyon_ui::TextStyle {
@@ -129,16 +255,19 @@ impl AgentModule {
             transcript: Panel::new(PanelSize::Fit),
             bubbles: Panel::new(PanelSize::Fixed(BUBBLES_SIZE[0], BUBBLES_SIZE[1])),
             stop: Panel::new(PanelSize::Fit),
+            labels: BTreeMap::new(),
             rebuild: [true; 3],
             full: true,
             bubble_scroll: None,
             bubble_scroll_from_bottom: 0.0,
             transcript_place: Placement::Hand(Hand::Right, TRANSCRIPT_POSE),
+            viewer: Viewer::START,
         }
     }
 
     fn apply_theme(&mut self) {
-        for panel in [&mut self.transcript, &mut self.bubbles, &mut self.stop] {
+        self.labels.values_mut().for_each(|l| l.1 = None);
+        for panel in [&mut self.transcript, &mut self.bubbles, &mut self.stop].into_iter().chain(self.labels.values_mut().map(|l| &mut l.0)) {
             let r = if self.st.theme.trim().is_empty() { Ok(panel.ui.set_theme(Theme::default())) } else { panel.ui.reload_theme(&self.st.theme) };
             if let Err(e) = r {
                 log_string(LOG_WARN, format!("agent: theme rejected: {e}"));
@@ -210,7 +339,7 @@ impl AgentModule {
     // ------------------------------------------------------------ bubbles
 
     fn build_bubbles(&mut self) {
-        let list = &self.st.agent.bubbles;
+        let list = self.st.agent().map(|a| a.bubbles.as_slice()).unwrap_or_default();
         let ui = &mut self.bubbles.ui;
         ui.clear();
         self.bubbles.buttons.clear();
@@ -328,6 +457,36 @@ impl AgentModule {
         self.stop.buttons.push((bt, Btn::Stop));
     }
 
+    /// A pill below the orb: the model's sign, its name and its status. The chosen one is outlined.
+    fn build_label(panel: &mut Panel, name: &str, status: &str, selected: bool) {
+        let ui = &mut panel.ui;
+        ui.clear();
+        let root = ui.root();
+        let mut pill = Div::new().row().items(Align::CENTER).gap(10.0).pad_xy(10.0, 7.0).card(ui.theme(), 1.0).radius(24.0);
+        if selected {
+            pill = pill.border(2.0, ui.color("primary"));
+        }
+        let pill = ui.add(root, pill);
+        let (fill, ink) = if selected { ("primary", "on_primary") } else { ("outline", "text") };
+        let disc = Div::new().size(34.0, 34.0).center().radius(17.0).fill(Fill::Solid(ui.color(fill)));
+        let disc = ui.add(pill, disc);
+        let mut st = style(ui, "label", 17.0);
+        st.color = ui.color(ink);
+        ui.label_styled(disc, &sign(name), st, 0.0, false);
+        let st = style(ui, "label", 20.0);
+        ui.label_styled(pill, name, st, 0.0, false);
+        if !status.is_empty() {
+            let mut st = style(ui, "help", 18.0);
+            st.color = ui.color(match status {
+                "Needs approval" | "New reply" => "primary",
+                "Stopped" => "danger",
+                _ => "text_dim",
+            });
+            ui.label_styled(pill, status, st, 0.0, false);
+        }
+        ui.add(pill, Div::new().size(4.0, 1.0));
+    }
+
     // ------------------------------------------------------------ input
 
     fn cmd(&mut self, kind: CommandKind) -> Command {
@@ -377,6 +536,7 @@ impl AgentModule {
             _ => {}
         }
         let buttons = panel.buttons.clone();
+        let whose = self.st.agent().map(|a| a.id.clone()).unwrap_or_default();
         let mut hover_haptic = false;
         let mut clicks: Vec<Btn> = Vec::new();
         for e in events {
@@ -396,9 +556,9 @@ impl AgentModule {
         for b in clicks {
             self.haptic(hand, 0.3, 25, out);
             let (name, args) = match b {
-                Btn::Stop => ("agent.stop", "{}".to_string()),
-                Btn::Allow(id) => ("agent.approve", serde_json::json!({ "id": id, "allow": true }).to_string()),
-                Btn::Deny(id) => ("agent.approve", serde_json::json!({ "id": id, "allow": false }).to_string()),
+                Btn::Stop => ("agent.stop", serde_json::json!({ "agent": whose }).to_string()),
+                Btn::Allow(id) => ("agent.approve", serde_json::json!({ "agent": whose, "id": id, "allow": true }).to_string()),
+                Btn::Deny(id) => ("agent.approve", serde_json::json!({ "agent": whose, "id": id, "allow": false }).to_string()),
             };
             let c = self.cmd(CommandKind::Host { name: name.into(), args_json: args });
             out.commands.push(c);
@@ -408,37 +568,21 @@ impl AgentModule {
     // ------------------------------------------------------------ output
 
     fn flush(&mut self, out: &mut Output) {
-        let orb = self.st.orb;
-        let bubbles_wanted = self.st.visible && orb.is_some() && !self.st.agent.bubbles.is_empty();
-        let stop_wanted = self.st.visible && orb.is_some() && self.st.agent.busy;
+        let orb = self.st.orb();
+        let (talked, busy) = self.st.agent().map_or((false, false), |a| (!a.bubbles.is_empty(), a.busy || a.waiting));
+        let bubbles_wanted = self.st.visible && orb.is_some() && talked;
+        let stop_wanted = self.st.visible && orb.is_some() && busy;
         let transcript_wanted = self.transcript_wanted();
+        let viewer = self.viewer.at;
         let bub_place = orb.map(|o| {
             let ui = &self.bubbles.ui;
-            let yaw = ui.dim("agent_chat.yaw_deg").to_radians();
-            let (sin, cos) = yaw.sin_cos();
-            let (half_sin, half_cos) = (yaw * 0.5).sin_cos();
+            // The host uses the panel centre; the theme's offset is that of a panel hung there.
             let half_width = BUBBLES_SIZE[0] * MM_PER_PX * 0.5;
-            // The host uses the panel centre. Rotate it around the original left edge.
-            Placement::Anchor(Pose {
-                pos: [
-                    o[0] + ui.dim("agent_chat.offset_x_m") + half_width * (cos - 1.0),
-                    o[1] + ui.dim("agent_chat.offset_y_m"),
-                    o[2] - half_width * sin,
-                ],
-                rot: [0.0, half_sin, 0.0, half_cos],
-            })
+            bubbles_place(o, viewer, ui.dim("agent_chat.offset_x_m") - half_width, ui.dim("agent_chat.offset_y_m"), half_width)
         });
         let stop_place = orb.map(|o| {
-            let ui = &self.stop.ui;
-            let (sin, cos) = (ui.dim("agent_stop.yaw_deg").to_radians() * 0.5).sin_cos();
-            Placement::Anchor(Pose {
-                pos: [
-                    o[0] + ui.dim("agent_stop.offset_x_m"),
-                    o[1] + ui.dim("agent_stop.offset_y_m"),
-                    o[2],
-                ],
-                rot: [0.0, sin, 0.0, cos],
-            })
+            let (ui, yaw) = (&self.stop.ui, yaw_to(o, viewer));
+            upright(beside(o, yaw, ui.dim("agent_stop.offset_x_m"), ui.dim("agent_stop.offset_y_m"), 0.0), yaw)
         });
         let tr_place = Some(self.transcript_place);
 
@@ -449,6 +593,9 @@ impl AgentModule {
         if self.rebuild[1] && bubbles_wanted {
             self.build_bubbles();
             self.rebuild[1] = false;
+        }
+        if bubbles_wanted && let Some((id, last)) = self.st.agent().and_then(|a| Some((a.id.clone(), a.bubbles.last()?.id))) {
+            self.st.read.insert(id, last);
         }
         if self.rebuild[2] && stop_wanted {
             self.build_stop();
@@ -490,6 +637,34 @@ impl AgentModule {
         sync(&mut self.transcript, TRANSCRIPT, transcript_wanted, tr_place, &|s| s[0] * TRANSCRIPT_MM, false, out);
         sync(&mut self.bubbles, BUBBLES, bubbles_wanted, bub_place, &|s| s[0] * MM_PER_PX, true, out);
         sync(&mut self.stop, STOP, stop_wanted, stop_place, &|s| s[0] * MM_PER_PX, true, out);
+        for a in &self.st.agents {
+            self.labels.entry(a.slot).or_insert_with(|| {
+                let mut panel = Panel::new(PanelSize::Fit);
+                if !self.st.theme.trim().is_empty() {
+                    // A theme that is rejected was reported by apply_theme.
+                    let _ = panel.ui.reload_theme(&self.st.theme);
+                }
+                (panel, None)
+            });
+        }
+        for (slot, (panel, says)) in &mut self.labels {
+            let a = self.st.agents.iter().find(|a| a.slot == *slot);
+            let at = a.and_then(|a| self.st.orbs.get(&a.id));
+            let wanted = self.st.visible && at.is_some();
+            if let Some(a) = a.filter(|_| wanted) {
+                let now = (a.name.clone(), self.st.status(a), a.selected);
+                if says.as_ref() != Some(&now) {
+                    Self::build_label(panel, &now.0, now.1, now.2);
+                    *says = Some(now);
+                }
+            }
+            let ui = &panel.ui;
+            let place = at.map(|&o| {
+                let yaw = yaw_to(o, viewer);
+                upright(beside(o, yaw, 0.0, ui.dim("agent_label.offset_y_m"), ui.dim("agent_label.offset_z_m")), yaw)
+            });
+            sync(panel, PanelId(LABELS + slot), wanted, place, &|s| s[0] * LABEL_MM, false, out);
+        }
         if self.full {
             // For the control legend; the transcript takes no input.
             for (panel, scrolls) in [(BUBBLES, true), (STOP, false)] {
@@ -529,6 +704,9 @@ impl Module for AgentModule {
                 self.transcript_place = Placement::Stage(billboard(hand, po.head));
             }
         }
+        if let Some((po, anchor)) = u.poses.as_ref().and_then(|p| Some((p, p.anchor?))) {
+            self.viewer.follow(from_anchor(anchor, po.head.pos), u.dt_ms);
+        }
         for ev in &u.events {
             match ev {
                 Event::Theme(t) => {
@@ -551,24 +729,29 @@ impl Module for AgentModule {
                         }
                         Err(e) => log_string(LOG_WARN, format!("agent: Voice: {e}")),
                     },
-                    "Agent" => match serde_json::from_str::<AgentView>(body) {
+                    "Agent" => match serde_json::from_str::<Team>(body) {
                         Ok(v) => {
-                            if v != self.st.agent {
-                                if v.bubbles.last().map(|b| b.id) != self.st.agent.bubbles.last().map(|b| b.id) {
+                            if v.agents != self.st.agents {
+                                let old = std::mem::replace(&mut self.st.agents, v.agents);
+                                let old = old.iter().find(|a| a.selected);
+                                let new = self.st.agent();
+                                let end = |a: Option<&AgentView>| a.map(|a| (a.id.clone(), a.bubbles.last().map(|b| b.id)));
+                                if end(old) != end(new) {
                                     self.bubble_scroll_from_bottom = 0.0;
                                 }
-                                self.rebuild[1] |= v.bubbles != self.st.agent.bubbles;
-                                self.st.agent = v;
+                                let changed = old.map(|a| (&a.id, &a.bubbles)) != new.map(|a| (&a.id, &a.bubbles));
+                                self.rebuild[1] |= changed;
                                 self.rebuild[2] = true;
+                                // An agent that is switched on again counts its bubbles from one.
+                                let on = &self.st.agents;
+                                self.st.read.retain(|id, _| on.iter().any(|a| a.id == *id));
                             }
                         }
                         Err(e) => log_string(LOG_WARN, format!("agent: Agent: {e}")),
                     },
                     "OrbPose" => {
-                        if let Ok(v) = serde_json::from_str::<Value>(body) {
-                            if let (Some(x), Some(y), Some(z)) = (v["x"].as_f64(), v["y"].as_f64(), v["z"].as_f64()) {
-                                self.st.orb = Some([x as f32, y as f32, z as f32]);
-                            }
+                        if let Ok(v) = serde_json::from_str(body) {
+                            self.st.orbs = v;
                         }
                     }
                     _ => {}
@@ -615,6 +798,96 @@ mod tests {
         m.update(&Update { events, ..Default::default() })
     }
 
+    const ORBS: &str = r#"{"codex":[0.9,0.5,0.1],"claude":[0.9,0.28,0.1]}"#;
+
+    /// Codex as given and chosen, and Claude with a finished reply.
+    fn team(a: AgentView) -> String {
+        let codex = AgentView { id: "codex".into(), name: "Codex".into(), selected: true, ..a };
+        let reply = BubbleView { id: 7, kind: "agent".into(), text: "Done.".into(), ..Default::default() };
+        let claude = AgentView { id: "claude".into(), name: "Claude".into(), slot: 1, bubbles: vec![reply], ..Default::default() };
+        serde_json::json!({ "agents": [codex, claude] }).to_string()
+    }
+
+    #[test]
+    fn each_orb_has_a_label_and_only_the_chosen_agent_its_bubbles() {
+        let mut m = AgentModule::new();
+        let o = upd(&mut m, vec![sig("OrbPose", ORBS), sig("Agent", &team(AgentView::default()))]).unwrap();
+        let shown = |o: &Output| o.panels.iter().filter_map(|p| if let PanelUpdate::Set { id, .. } = p { Some(id.0) } else { None }).collect::<Vec<_>>();
+        assert_eq!(shown(&o), [LABELS, LABELS + 1]);
+        assert_eq!(m.labels[&0].1, Some(("Codex".into(), "", true)));
+        assert_eq!(m.labels[&1].1, Some(("Claude".into(), "New reply", false)));
+        // Claude is chosen: its reply is on show and read, also after that.
+        let swap = |on: &str| {
+            let mut v: serde_json::Value = serde_json::from_str(&team(AgentView::default())).unwrap();
+            v["agents"].as_array_mut().unwrap().iter_mut().for_each(|a| a["selected"] = (a["id"] == on).into());
+            v.to_string()
+        };
+        let o = upd(&mut m, vec![sig("Agent", &swap("claude"))]).unwrap();
+        assert!(shown(&o).contains(&BUBBLES.0));
+        let o = upd(&mut m, vec![sig("Agent", &swap("codex"))]).unwrap();
+        assert!(o.panels.iter().any(|p| matches!(p, PanelUpdate::Remove { id: BUBBLES })));
+        assert_eq!(m.labels[&1].1, Some(("Claude".into(), "", false)));
+        // Switched off: the label goes with the orb.
+        let o = upd(&mut m, vec![sig("OrbPose", r#"{"codex":[0.9,0.5,0.1]}"#)]).unwrap();
+        assert!(o.panels.iter().any(|p| matches!(p, PanelUpdate::Remove { id } if id.0 == LABELS + 1)));
+    }
+
+    /// The front of a placed panel, and its middle.
+    fn front(p: &Placement) -> ([f32; 3], [f32; 3]) {
+        let Placement::Anchor(p) = p else { panic!("{p:?}") };
+        let (s, c) = (p.rot[1], p.rot[3]);
+        ([2.0 * s * c, 0.0, 1.0 - 2.0 * s * s], p.pos)
+    }
+
+    #[test]
+    fn everything_around_an_orb_faces_the_head_wherever_the_orb_is() {
+        let head = [0.1, 0.4, 0.9];
+        for orb in [[0.86, 0.28, -0.32], [-1.0, 0.0, 0.0], [1.2, 0.2, 0.9], [-1.2, 0.2, 0.9], [0.2, 0.3, 2.2], [0.1, 0.0, -0.5]] {
+            let mut m = AgentModule::new();
+            let (sin, cos) = (0.35f32).sin_cos();
+            // The anchor stands somewhere in the room, turned.
+            let anchor = Pose { pos: [1.0, 1.1, -2.0], rot: [0.0, sin, 0.0, cos] };
+            let (s2, c2) = (0.7f32).sin_cos();
+            let stage = [1.0 + c2 * head[0] + s2 * head[2], 1.1 + head[1], -2.0 - s2 * head[0] + c2 * head[2]];
+            let poses = halcyon_proto::Poses { head: Pose { pos: stage, rot: [0.0, 0.0, 0.0, 1.0] }, anchor: Some(anchor), ..Default::default() };
+            let body = team(AgentView { busy: true, bubbles: vec![BubbleView { id: 1, kind: "agent".into(), text: "Hi".into(), ..Default::default() }], ..Default::default() });
+            let events = vec![sig("OrbPose", &serde_json::json!({ "codex": orb }).to_string()), sig("Agent", &body)];
+            let o = m.update(&Update { events, poses: Some(poses), dt_ms: 11.0, ..Default::default() }).unwrap();
+            let mut seen = Vec::new();
+            for p in &o.panels {
+                let PanelUpdate::Set { id, desc } = p else { continue };
+                let (z, at) = front(&desc.placement);
+                let to = [head[0] - at[0], head[2] - at[2]];
+                let facing = (z[0] * to[0] + z[2] * to[1]) / to[0].hypot(to[1]);
+                assert!(facing > 0.95, "{orb:?} panel {id:?}: {facing}");
+                if *id == BUBBLES {
+                    // On the right of the orb for someone who looks at it, and clear of it.
+                    let look = [orb[0] - head[0], orb[2] - head[2]];
+                    let side = [at[0] - orb[0], at[2] - orb[2]];
+                    let right = (-look[1] * side[0] + look[0] * side[1]) / look[0].hypot(look[1]);
+                    assert!(right > 0.3, "{orb:?}: {right}");
+                }
+                seen.push(id.0);
+            }
+            assert!([BUBBLES.0, STOP.0, LABELS].iter().all(|p| seen.contains(p)), "{seen:?}");
+        }
+    }
+
+    #[test]
+    fn panels_hold_still_for_small_movements_and_follow_larger_ones() {
+        let mut v = Viewer::START;
+        v.follow([0.0, 0.0, 1.0], 11.0);
+        assert_eq!(v.at, [0.0, 0.0, 1.0]);
+        v.follow([0.03, 0.0, 1.0], 11.0);
+        assert_eq!(v.at, [0.0, 0.0, 1.0]);
+        v.follow([0.3, 0.0, 1.0], 11.0);
+        assert!(v.at[0] > 0.0 && v.at[0] < 0.1);
+        (0..90).for_each(|_| v.follow([0.3, 0.0, 1.0], 11.0));
+        assert!((v.at[0] - 0.3).abs() < 0.011);
+        v.follow([2.0, 0.0, 1.0], 11.0);
+        assert_eq!(v.at, [2.0, 0.0, 1.0]);
+    }
+
     #[test]
     fn billboard_faces_the_head() {
         let hand = Pose { pos: [0.3, 1.2, -0.4], rot: [0.0, 0.0, 0.0, 1.0] };
@@ -642,7 +915,7 @@ mod tests {
         use halcyon_proto::display::Primitive;
 
         let mut m = AgentModule::new();
-        let body = serde_json::to_string(&AgentView {
+        let body = team(AgentView {
             bubbles: vec![
                 BubbleView { id: 1, kind: "agent".into(), text: "Earlier reply".into(), ..Default::default() },
                 BubbleView {
@@ -653,8 +926,8 @@ mod tests {
                 },
             ],
             ..Default::default()
-        }).unwrap();
-        upd(&mut m, vec![sig("OrbPose", r#"{"x":0.9,"y":0.5,"z":0.1}"#), sig("Agent", &body)]).unwrap();
+        });
+        upd(&mut m, vec![sig("OrbPose", ORBS), sig("Agent", &body)]).unwrap();
         let (scroll, content) = m.bubble_scroll.unwrap();
         let last_line_y = |m: &AgentModule| {
             m.bubbles.ui.current().unwrap().prims.iter().rev().find_map(|p| match p {
@@ -686,11 +959,11 @@ mod tests {
     #[test]
     fn bubbles_stop_and_approval_commands() {
         let mut m = AgentModule::new();
-        let body = r#"{"state":"waiting_approval","busy":true,"pending_approval":true,"bubbles":[
+        let body = team(serde_json::from_str(r#"{"state":"waiting_approval","busy":true,"pending_approval":true,"bubbles":[
             {"id":1,"kind":"user","text":"make the sky dimmer","resolved":null,"request_id":null},
             {"id":2,"kind":"tool","text":"editing env-params.toml","resolved":null,"request_id":null},
-            {"id":3,"kind":"approval","text":"Allow: Restart PipeWire?","resolved":null,"request_id":"req1"}]}"#;
-        let o = upd(&mut m, vec![sig("OrbPose", r#"{"x":0.9,"y":0.5,"z":0.1}"#), sig("Agent", body)]).unwrap();
+            {"id":3,"kind":"approval","text":"Allow: Restart PipeWire?","resolved":null,"request_id":"req1"}]}"#).unwrap());
+        let o = upd(&mut m, vec![sig("OrbPose", ORBS), sig("Agent", &body)]).unwrap();
         let ids: Vec<_> = o.panels.iter().filter_map(|p| if let PanelUpdate::Set { id, .. } = p { Some(*id) } else { None }).collect();
         assert!(ids.contains(&BUBBLES) && ids.contains(&STOP));
         // Click the Allow button.

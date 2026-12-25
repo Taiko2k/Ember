@@ -47,6 +47,8 @@ pub enum Way {
     Right,
     UpDown,
     LeftRight,
+    /// Tapped twice.
+    Double,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]

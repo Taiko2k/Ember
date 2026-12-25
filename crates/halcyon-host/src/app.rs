@@ -25,7 +25,7 @@ use halcyon_env::{Env, EnvConfig, EnvMode};
 use halcyon_proto::windows::WindowLayout;
 use halcyon_proto::{Button as PButton, Capability, CommandKind, CommandResult, Event, Hand, PointerKind, Poses, Topic};
 
-use crate::agent::{Agent, AgentCfg, AgentState};
+use crate::agent::{Agent, AgentCfg, Backend, Team};
 use crate::bridge::fake::{FakeBridge, test_texture};
 use crate::bridge::connect::Connector;
 use crate::bridge::{Bridge, CommandReq, InputCmd, Link, ShowState};
@@ -54,7 +54,7 @@ use crate::files::gun::Behind;
 use crate::files::name::Route;
 use crate::input::voice::{Delivery, Job, Mode, Target, VoiceCtl};
 use crate::panels::notice::{HOST_MODULE as NOTICE_MODULE, PANEL as NOTICE_PANEL, PROGRESS_PANEL, Notices};
-use crate::orb::{GrabButton, OrbHost};
+use crate::orb::{GrabButton, Orbs};
 use crate::modules::ModuleHost;
 use crate::modules::retained::Retained;
 use crate::modules::worker::ToHost;
@@ -298,10 +298,12 @@ fn run_inner(
     let mut theme_text = theme_for_sky(&theme_file, theme_afterglow);
     let can_curve = rt.as_ref().is_none_or(|x| x.caps().cylinder);
     let mut curve_radius = dashboard_curve_radius(&theme_text, can_curve);
-    if steamvr { log::info!("[orb] disabled on SteamVR"); }
-    let mut orb: Option<OrbHost> = if args.orb && !steamvr {
+    // Without a projection layer (SteamVR) each orb is a small panel that faces the head.
+    let flat_orbs = !projection_layers || std::env::var_os("HALCYON_FLAT_ORBS").is_some();
+    let mut orb_faces = crate::gfx::orb_flat::Faces::default();
+    let mut orbs: Option<Orbs> = if args.orb {
         let octx = halcyon_orb::DeviceContext { instance: vkc.instance.clone(), physical_device: vkc.physical_device, device: vkc.device.clone() };
-        match unsafe { OrbHost::new(&octx, color_format, depth_format, &args.orb_dir) } {
+        match unsafe { Orbs::new(&octx, color_format, depth_format, &args.orb_dir, if flat_orbs { 1 } else { 2 }) } {
             Ok(o) => Some(o),
             Err(e) => {
                 log::error!("[orb] disabled: {e}");
@@ -394,7 +396,7 @@ fn run_inner(
     // ------------------------------------------------------------ watcher, stdin
     let mut watched = modules.watched_paths();
     watched.push(args.theme.clone());
-    let watcher = watch::start(args.shader_dir.clone(), args.env_dir.clone(), orb.as_ref().map(|_| args.orb_dir.clone()), watched)
+    let watcher = watch::start(args.shader_dir.clone(), args.env_dir.clone(), orbs.as_ref().map(|_| args.orb_dir.clone()), watched)
         .map_err(|e| log::error!("[watch] hot reload is off: {e:#}"))
         .ok();
     let (stdin_tx, stdin_rx) = mpsc::channel::<bool>();
@@ -454,10 +456,15 @@ fn run_inner(
     let mut voice_reload = false;
     let mut host_pressed = [None; 2];
     let mut voice: Option<VoiceCtl> = make_voice(args, model_flow.size());
-    let mut agent: Option<Agent> = settings.effective().agent.then(|| make_agent(args, settings.effective().agent_backend, true));
-    let mut agent_backend = settings.effective().agent_backend;
-    let start_backend = agent_backend;
-    if agent.is_none() {
+    let start_backend = settings.effective().agent_backend;
+    let mut team = Team::default();
+    team.sync(settings.effective().agents_on, start_backend, |b| make_agent(args, b, b == start_backend));
+    if let Some(o) = orbs.as_mut() {
+        o.sync(settings.effective().agents_on);
+    }
+    // Who hears the present recording; none while dictating.
+    let mut talking_to: Option<Backend> = None;
+    if team.is_empty() {
         log::info!("[agent] off (settings or --no-agent)");
     }
     let mut haptics = Haptics::new(args.haptics.clone()).with_sound(crate::sound::Sound::spawn(crate::panels::settings::sound_cfg(&args.sound, &settings.effective())));
@@ -482,9 +489,8 @@ fn run_inner(
     // The desktop keymap for the VR keyboard (FEATURES 7.5), re-sent when the layout changes.
     let keymap_rx = crate::keymap::watch();
     let mut last_keymap_json = String::new();
-    let mut last_agent_rev = 0u64;
-    let mut last_orb_sent: Option<Vec3> = None;
-    let mut agent_pulses = 0u32;
+    let mut last_agent_rev = (u64::MAX, 0);
+    let mut last_orb_sent: Vec<(Backend, Vec3)> = Vec::new();
     let mut last_agent_json = String::new();
     let mut last_orb_json = String::new();
     let mut stats = Stats::new(snapshot);
@@ -747,7 +753,7 @@ fn run_inner(
                     reply.send(if fake_pads.is_some() || name.is_empty() { Ok(()) } else { Err(format!("unknown controllers {name}")) });
                 }
                 Request::Voice { action, arg, reply } => {
-                    let r = dev_voice(&action, &arg, &mut dev_actions, &mut voice, &mut agent, &ctx, &haptics, orb.as_ref());
+                    let r = dev_voice(&action, &arg, &mut dev_actions, &mut voice, &mut team, &ctx, &haptics, orbs.as_ref());
                     reply.send(r);
                 }
                 Request::ReloadModules { reply } => {
@@ -780,7 +786,7 @@ fn run_inner(
                     }
                     Change::Env => env_dirty = true,
                     Change::Orb => {
-                        if let Some(o) = orb.as_mut() {
+                        if let Some(o) = orbs.as_mut() {
                             log::info!("[watch] orb theme / shaders changed, preparing off the frame thread");
                             o.changed();
                         }
@@ -1244,22 +1250,21 @@ fn run_inner(
 
         // ---- the orb: pose from the anchor (or the grabbing hand), animation from voice / agent
         let rec_hand_red = voice.as_ref().is_some_and(|v| v.active());
-        if let Some(o) = orb.as_mut() {
+        if let Some(all) = orbs.as_mut() {
             if !visible || !focused {
-                o.end_grab();
+                all.end_grabs();
             }
-            if let Some(h) = o.grabbing() {
-                if let Some(a) = hands[h].aim {
+            let level = voice.as_ref().filter(|v| v.active()).map(|v| v.level());
+            let hears = talking_to.or(team.selected());
+            for o in all.iter_mut() {
+                if let Some(a) = o.grabbing().and_then(|h| hands[h].aim) {
                     o.update_grab((to_vec3(a.position), to_quat(a.orientation)), anchor);
                 }
+                o.place(anchor);
+                let pulses = team.take_pulses(o.backend);
+                o.drive(now, level.filter(|_| hears == Some(o.backend)), team.state(o.backend), pulses);
             }
-            o.place(anchor);
-            let ag_state = agent.as_ref().map(|a| a.state).unwrap_or(AgentState::Idle);
-            let listening = voice.as_ref().filter(|v| v.active()).map(|v| v.level());
-            let pulses = agent_pulses;
-            agent_pulses = 0;
-            o.drive(now, listening, ag_state, pulses);
-            o.apply_ready(frame_no.saturating_sub(1));
+            all.apply_ready(frame_no.saturating_sub(1));
         }
 
         // ---- lasers + hits
@@ -1402,14 +1407,14 @@ fn run_inner(
                     control_hit[h] = Some(target);
                 }
             }
-            if let (true, Some(o)) = (visible && anchor.is_some() && agent.is_some() && !files.carries(h), orb.as_ref()) {
-                if let Some(hit) = o.hit(origin, dir).filter(|hit| hit.distance < len) {
+            if let (true, Some(o)) = (visible && anchor.is_some() && !files.carries(h), orbs.as_ref()) {
+                if let Some((whose, hit)) = o.hit(origin, dir).filter(|(_, hit)| hit.distance < len) {
                     len = hit.distance;
                     raw[h] = None;
                     mhit[h] = None;
                     bhit[h] = None;
                     control_hit[h] = None;
-                    orb_hit[h] = Some(hit);
+                    orb_hit[h] = Some((whose, hit));
                 }
             }
             // A window carried by its bar: the laser ends at the bar (over a slot the preview shows
@@ -1480,7 +1485,7 @@ fn run_inner(
                 pointers[h].beam = Some((origin, dir, len, color.truncate()));
                 scene.beams.push((Mat4::from_scale_rotation_translation(Vec3::new(1.0, 1.0, len * 0.5), rot, mid), color.truncate().extend(far)));
             }
-            if let Some(hit) = orb_hit[h] {
+            if let Some((_, hit)) = orb_hit[h] {
                 let s = RING_RADIUS_MM / 1000.0;
                 let surface_rot = Quat::from_rotation_arc(Vec3::Z, hit.normal);
                 let surface_pos = hit.position + hit.normal * RING_LIFT;
@@ -1757,7 +1762,7 @@ fn run_inner(
                 && mod_pressed[hand].is_none()
                 && !resizer.is_dragging()
                 && window_controls.dragging_hand().is_none()
-                && !orb.as_ref().is_some_and(|o| o.grabbing() == Some(hand));
+                && !orbs.as_ref().is_some_and(|o| o.held(hand).is_some());
             let started = match (src, control_hit[hand]) {
                 (Some(src), Some(WindowControl::Resize(target))) if can_start => {
                     resizer.start(now, hand, src, &shown_panels[target.index], &target)
@@ -1792,8 +1797,8 @@ fn run_inner(
         }
         for ev in &input_events {
             match *ev {
-                InputEvent::Grip { hand, pressed: true } if !was_dragging[hand] && orb_hit[hand].is_some() && orb.as_ref().is_some_and(|o| o.grabbing().is_none()) => {
-                    if let (Some(a), Some(o)) = (hands[hand].aim, orb.as_mut()) {
+                InputEvent::Grip { hand, pressed: true } if !was_dragging[hand] && orb_hit[hand].is_some() && orbs.as_ref().is_some_and(|o| !o.grabbing()) => {
+                    if let (Some(a), Some(o)) = (hands[hand].aim, orb_hit[hand].and_then(|(b, _)| orbs.as_mut()?.get_mut(b))) {
                         o.begin_grab(hand, GrabButton::Grip, (to_vec3(a.position), to_quat(a.orientation)));
                         haptics.pulse(hand, Haptic::Click);
                         log::info!("[orb] grabbed by {}", HANDS[hand]);
@@ -1818,7 +1823,7 @@ fn run_inner(
                     }
                 }
                 InputEvent::Grip { hand, pressed: false } => {
-                    if let Some(o) = orb.as_mut() {
+                    if let Some(o) = orbs.as_mut() {
                         o.release_grab(hand, GrabButton::Grip);
                     }
                     window_grab_actions(win_grab.release_button(hand, Source::Grip), cmd_tx.as_ref(), &mut haptics, &mut stage, now);
@@ -1858,11 +1863,9 @@ fn run_inner(
             } else if files.holding(hand) {
                 files.press_held(hand);
                 swallow_select[hand] = true;
-            } else if orb_hit[hand].is_some() {
-                log::info!("[agent] A on the orb: stop");
-                if let Some(a) = agent.as_mut() {
-                    a.stop();
-                }
+            } else if let Some((b, _)) = orb_hit[hand] {
+                log::info!("[agent] A on the orb of {}: stop", b.label());
+                team.stop(b);
                 haptics.pulse(hand, Haptic::Click);
                 swallow_select[hand] = true;
             }
@@ -1871,7 +1874,7 @@ fn run_inner(
         input_events.retain_mut(|e| {
             let InputEvent::Select { hand, pressed } = *e else { return true };
             if !pressed {
-                if let Some(o) = orb.as_mut() {
+                if let Some(o) = orbs.as_mut() {
                     o.release_grab(hand, GrabButton::Trigger);
                 }
                 return !std::mem::take(&mut swallow_select[hand]);
@@ -1891,11 +1894,9 @@ fn run_inner(
                 swallow_select[hand] = true;
                 return false;
             }
-            if orb_hit[hand].is_none() {
-                return true;
-            }
-            if let (Some(a), Some(o)) = (hands[hand].aim, orb.as_mut()) {
-                if o.grabbing().is_none() {
+            let Some((b, _)) = orb_hit[hand] else { return true };
+            if let (Some(a), Some(all)) = (hands[hand].aim, orbs.as_mut()) {
+                if let (false, Some(o)) = (all.grabbing(), all.get_mut(b)) {
                     o.begin_grab(hand, GrabButton::Trigger, (to_vec3(a.position), to_quat(a.orientation)));
                     haptics.pulse(hand, Haptic::Click);
                     log::info!("[orb] grabbed by {}", HANDS[hand]);
@@ -2202,7 +2203,7 @@ fn run_inner(
                 || files.holding(0)
                 || files.holding(1)
                 || grip_panel.iter().any(|g| g.is_some())
-                || orb.as_ref().is_some_and(|o| o.grabbing().is_some())
+                || orbs.as_ref().is_some_and(Orbs::grabbing)
                 || dragging_keyboard.contains(&true)
                 || voice.as_ref().is_some_and(|v| v.active());
             let engaged = overlay && (holding || halcyon_hit.contains(&true));
@@ -2318,10 +2319,31 @@ fn run_inner(
             actions.extend(out.into_iter().map(|a| (h, a)));
         }
         for (hand, a) in actions {
+            // On an orb: who is talked to from now on. Anywhere else two taps are a right click.
+            let on_orb = orb_hit[hand].map(|(b, _)| b);
+            if let (Action::DoubleTap | Action::AgentStart, Some(b)) = (a, on_orb)
+                && team.selected() != Some(b)
+                && team.select(b)
+            {
+                log::info!("[agent] {} chosen", b.label());
+                if let Err(e) = settings.set(&serde_json::json!({ "agent_backend": b.id() }).to_string()) {
+                    log::warn!("[settings] {e:#}");
+                }
+            }
+            let a = match a {
+                Action::DoubleTap if on_orb.is_some() => {
+                    haptics.pulse(hand, Haptic::Click);
+                    continue;
+                }
+                Action::DoubleTap => Action::RightClick,
+                a => a,
+            };
             let target = press_target[hand];
             log::info!("[gesture] {} {a:?} at {target:?}", HANDS[hand]);
             ctx.interaction(now, "gesture", serde_json::json!({ "hand": HANDS[hand], "action": format!("{a:?}"), "target": format!("{target:?}") }));
             match a {
+                // Two taps became a right click above.
+                Action::DoubleTap => {}
                 Action::RightDown | Action::RightUp | Action::RightClick => {
                     let down = a != Action::RightUp;
                     match target {
@@ -2363,15 +2385,18 @@ fn run_inner(
                 Action::DictateStart | Action::AgentStart => {
                     let mode = if a == Action::AgentStart { Mode::Agent } else { Mode::Dictate };
                     match voice.as_mut() {
-                        Some(v) if mode == Mode::Agent && agent.is_none() => {
+                        Some(v) if mode == Mode::Agent && team.is_empty() => {
                             let _ = v;
-                            log::warn!("[voice] the agent is off (--no-agent)");
+                            log::warn!("[voice] no agent is on");
                         }
                         Some(v) => {
                             model_flow.on_press(true, Instant::now());
                             let (wid, label, snap) = press_info[hand].clone();
-                            let label = if mode == Mode::Agent { "Agent".to_string() } else { label };
-                            v.begin(Job::new(mode, target, wid, snap, label));
+                            talking_to = team.selected().filter(|_| mode == Mode::Agent);
+                            let label = talking_to.map_or(label, |b| b.label().to_string());
+                            let mut job = Job::new(mode, target, wid, snap, label);
+                            job.agent = talking_to;
+                            v.begin(job);
                             if mode == Mode::Dictate {
                                 v.text_box(files.input_box());
                                 let (t, wid, label) = capture_dictation(hand);
@@ -2440,13 +2465,13 @@ fn run_inner(
         for d in deliveries {
             let Delivery { job, text } = d;
             let note: String = match (job.mode, job.target) {
-                (Mode::Agent, _) => match agent.as_mut() {
-                    Some(a) => {
-                        a.acknowledge_error();
-                        a.send(&text, &ctx.compact_snapshot(job.snapshot).unwrap_or_default());
-                        "Sent to the agent".into()
-                    }
-                    None => "The agent is off (--no-agent)".into(),
+                (Mode::Agent, _) => match job.agent {
+                    Some(b) => match team.ask(b, &text, &ctx.compact_snapshot(job.snapshot).unwrap_or_default()) {
+                        Ok(()) => format!("Sent to {}", b.label()),
+                        Err(Some(other)) => format!("{} waits until {} is done", b.label(), other.label()),
+                        Err(None) => format!("{} was switched off", b.label()),
+                    },
+                    None => "No agent is on".into(),
                 },
                 (Mode::Dictate, Target::Window { .. }) => match (&job.window_id, &pointer_tx) {
                     (Some(id), Some(tx)) => {
@@ -2490,16 +2515,14 @@ fn run_inner(
             notices.set_for(crate::input::voice::NOTICE_KEY, n, Instant::now() + NOTICE_SECS);
             haptics.pulse(1, Haptic::Hover);
         }
-        if let Some(a) = agent.as_mut() {
-            let p = a.poll(now_i);
+        team.poll(now_i, |_, a, p| {
             if let Some(n) = a.take_notice() {
                 notices.set_for(crate::agent::NOTICE_KEY, n, Instant::now() + NOTICE_SECS);
             }
-            agent_pulses += p.pulses;
             if p.new_approval {
                 haptics.pulse(1, Haptic::Attention);
             }
-        }
+        });
         if let Some(j) = keymap_rx.try_iter().last() {
             name_keys.set_keymap(&j);
             last_keymap_json = j.clone();
@@ -2523,14 +2546,16 @@ fn run_inner(
             last_voice_json = j.clone();
             modules.broadcast(Topic::Bridge, Event::BusSignal { name: "Voice".into(), body: j });
         }
-        if let Some(a) = agent.as_ref().filter(|a| a.rev != last_agent_rev) {
-            last_agent_rev = a.rev;
-            last_agent_json = a.to_json().to_string();
+        if team.rev() != last_agent_rev {
+            last_agent_rev = team.rev();
+            last_agent_json = team.to_json().to_string();
             modules.broadcast(Topic::Bridge, Event::BusSignal { name: "Agent".into(), body: last_agent_json.clone() });
         }
-        if let Some(o) = orb.as_ref().filter(|o| last_orb_sent.is_none_or(|l| (l - o.offset).length() > 0.0005)) {
-            last_orb_sent = Some(o.offset);
-            last_orb_json = serde_json::json!({ "x": o.offset.x, "y": o.offset.y, "z": o.offset.z }).to_string();
+        if let Some(o) = orbs.as_ref()
+            && (o.iter().count() != last_orb_sent.len() || o.iter().zip(&last_orb_sent).any(|(o, l)| o.backend != l.0 || o.offset.distance(l.1) > 0.0005))
+        {
+            last_orb_sent = o.iter().map(|o| (o.backend, o.offset)).collect();
+            last_orb_json = o.poses_json();
             modules.broadcast(Topic::Bridge, Event::BusSignal { name: "OrbPose".into(), body: last_orb_json.clone() });
         }
 
@@ -2746,7 +2771,7 @@ fn run_inner(
                                 } else if name == "games.quit" {
                                     games.as_ref().zip(rt.as_ref()).ok_or_else(|| "no games watcher in this mode".to_string()).and_then(|(g, r)| r.quit_game(g, args_json))
                                 } else {
-                                    host_call(name, args_json, agent.as_mut())
+                                    host_call(name, args_json, &mut team)
                                 };
                                 if name != "audio.graph" && name != "files.view" && name != halcyon_proto::hints::SET_CALL {
                                     log::info!("[modules] {}: {name}({args_json}) -> {r:?}", modules.name(module));
@@ -2800,23 +2825,12 @@ fn run_inner(
                                 media.set_web_covers(new.web_covers);
                                 files.set_media_volume(new.media_volume);
                                 crate::panels::settings::apply_feedback(&new, &args.sound, &mut haptics);
-                                let switched = std::mem::replace(&mut agent_backend, new.agent_backend) != new.agent_backend;
-                                if new.agent != agent.is_some() || (new.agent && switched) {
-                                    if new.agent {
-                                        // Another agent starts its own conversation; the old process ends here.
-                                        agent = Some(make_agent(args, agent_backend, agent_backend == start_backend));
-                                        last_agent_rev = 0;
-                                        log::info!("[agent] {} selected in settings (starts on the first request)", agent_backend.label());
-                                    } else {
-                                        if let Some(o) = orb.as_mut() {
-                                            o.end_grab();
-                                        }
-                                        drop(agent.take()); // kills the child process
-                                        last_agent_rev = 0;
-                                        last_agent_json = AGENT_OFF_JSON.into();
-                                        modules.broadcast(Topic::Bridge, Event::BusSignal { name: "Agent".into(), body: last_agent_json.clone() });
-                                        log::info!("[agent] turned off in settings");
-                                    }
+                                // Those that stay on keep their conversation; one that goes off ends its process.
+                                if team.sync(new.agents_on, new.agent_backend, |b| make_agent(args, b, b == start_backend)) {
+                                    log::info!("[agent] on: {:?}, talking to {:?}", new.agents_on.iter().collect::<Vec<_>>(), team.selected());
+                                }
+                                if let Some(o) = orbs.as_mut() {
+                                    o.sync(new.agents_on);
                                 }
                                 modules.broadcast(Topic::Bridge, Event::BusSignal { name: crate::panels::settings::SIGNAL.into(), body: settings.to_json() });
                                 match r {
@@ -2943,7 +2957,6 @@ fn run_inner(
             legend.rest();
         } else if visible && focused {
             use crate::input::hints::Button;
-            let agent_busy = agent.as_ref().is_some_and(|a| a.busy);
             for (h, out) in legend.hints.iter_mut().enumerate() {
                 out.clear();
                 crate::screenshot::Hold::hints(shortcut_on, out);
@@ -2956,7 +2969,7 @@ fn run_inner(
                 }
                 let speaking = voice.as_ref().is_some_and(|v| v.active());
                 if let Some(v) = voice.as_ref().filter(|_| speaking) {
-                    v.hints(h, agent.is_some(), out);
+                    v.hints(h, !team.is_empty(), out);
                 }
                 if grab_hand == Some(h) {
                     crate::input::gestures::space_hints(h, true, out);
@@ -2968,16 +2981,16 @@ fn run_inner(
                 win_grab.held_hints(h, out);
                 window_controls.held_hints(h, out);
                 resizer.held_hints(h, out);
-                if let Some(o) = &orb {
-                    o.held_hints(h, agent_busy, out);
+                if let Some(o) = orbs.as_ref().and_then(|o| o.held(h)) {
+                    o.held_hints(h, team.engaged(o.backend), out);
                 }
                 files.hints(h, speaking, out);
                 if let Some(b) = &bhit[h] {
                     crate::panels::buttons::hints(b, out);
                 } else if let Some(c) = &control_hit[h] {
                     crate::panels::window_controls::hints(c, out);
-                } else if orb_hit[h].is_some() {
-                    crate::orb::hints(agent_busy, out);
+                } else if let Some((b, _)) = orb_hit[h] {
+                    crate::orb::hints(h, team.engaged(b), team.selected() == Some(b), out);
                 } else if let Some((k, ..)) = mhit[h] {
                     panel_hints.hints(h, k, out);
                 } else if let Some((_, i)) = raw[h] {
@@ -2985,7 +2998,7 @@ fn run_inner(
                     crate::input::pointer::hints(h, h == owner, out);
                 }
                 if let Some(v) = &voice {
-                    v.hints(h, agent.is_some(), out);
+                    v.hints(h, !team.is_empty(), out);
                 }
                 if playspace.is_some() {
                     crate::input::gestures::space_hints(h, false, out);
@@ -3143,9 +3156,13 @@ fn run_inner(
                 let objects = if visible { mpanels.objects(layers::eye_midpoint(&views)) } else { Vec::new() };
                 let models = if visible { files.gun_models() } else { Vec::new() };
                 lasers.prepare_objects(cmd, &objects);
+                orb_faces.clear();
+                if let (true, true, Some(o)) = (visible && flat_orbs, anchor.is_some(), orbs.as_ref()) {
+                    orb_faces.record(&fact(&rt), &vkc, cmd, (color_format, depth_format), o, layers::eye_midpoint(&views))?;
+                }
                 pass(&laser_color, &laser_depth, false, &|| {
                     lasers.record_occluders(cmd, eye_extent, &scene);
-                    if let (true, true, Some(o)) = (visible, anchor.is_some() && agent.is_some(), orb.as_ref()) {
+                    if let (true, true, Some(o)) = (visible && !flat_orbs, anchor.is_some(), orbs.as_ref()) {
                         o.draw(cmd, eye_extent, &vps, eyes);
                     }
                     meshes.record_solid(cmd, eye_extent, &models);
@@ -3158,7 +3175,7 @@ fn run_inner(
                 lasers.finish_objects(cmd, &objects);
                 device.cmd_write_timestamp2(cmd, vk::PipelineStageFlags2::BOTTOM_OF_PIPE, query_pool, 3);
                 if eyes_now {
-                    let ls = build_layers(over_game, &env_color, rt.as_ref().filter(|x| x.caps().depth).map(|_| &env_depth), &laser_color, &windows, shown_panels, &mpanels, visible, layers::eye_midpoint(&views));
+                    let ls = build_layers(over_game, &env_color, rt.as_ref().filter(|x| x.caps().depth).map(|_| &env_depth), &laser_color, &windows, shown_panels, &mpanels, &orb_faces, visible, layers::eye_midpoint(&views));
                     compositor.record(cmd, vps, &layers::for_composite(&ls))?;
                 }
             } else {
@@ -3216,7 +3233,7 @@ fn run_inner(
                             },
                             &|| {
                                 lasers.record_occluders(cmd, ext, &scene);
-                                if let (true, true, Some(o)) = (visible, anchor.is_some() && agent.is_some(), orb.as_ref()) {
+                                if let (true, true, Some(o)) = (visible && !flat_orbs, anchor.is_some(), orbs.as_ref()) {
                                     o.draw(cmd, ext, &[vp, vp], [pos, pos]);
                                 }
                                 meshes.record_solid(cmd, ext, &models);
@@ -3228,7 +3245,7 @@ fn run_inner(
                             },
                         );
                         lasers.finish_objects(cmd, &objects);
-                        let ls = build_layers(over_game, &rig.env_color, rt.as_ref().filter(|x| x.caps().depth).map(|_| &rig.env_depth), &rig.laser_color, &windows, shown_panels, &mpanels, visible, pos);
+                        let ls = build_layers(over_game, &rig.env_color, rt.as_ref().filter(|x| x.caps().depth).map(|_| &rig.env_depth), &rig.laser_color, &windows, shown_panels, &mpanels, &orb_faces, visible, pos);
                         rig.compositor.record(cmd, [vp, vp], &layers::for_composite(&ls))?;
                         device.end_command_buffer(cmd)?;
                         let cmds = [vk::CommandBufferSubmitInfo::default().command_buffer(cmd)];
@@ -3298,6 +3315,7 @@ fn run_inner(
             env_depth.release()?;
             laser_color.release()?;
             laser_depth.release()?;
+            orb_faces.release()?;
         }
 
         // ---- eye capture: PNGs off the frame thread
@@ -3326,7 +3344,7 @@ fn run_inner(
         // ---- layers
         if let Some(x) = &mut rt {
             if render {
-                let ls = build_layers(over_game, &env_color, x.caps().depth.then_some(&env_depth), &laser_color, &windows, shown_panels, &mpanels, visible, layers::eye_midpoint(&views));
+                let ls = build_layers(over_game, &env_color, x.caps().depth.then_some(&env_depth), &laser_color, &windows, shown_panels, &mpanels, &orb_faces, visible, layers::eye_midpoint(&views));
                 last_layers = ls.len();
                 x.submit(&vkc, &frame, &views, &ls, &pointers, &scene.borders)?;
                 let q = layers::quad_count(&ls);
@@ -3340,7 +3358,7 @@ fn run_inner(
             }
         } else {
             last_layers = if render {
-                build_layers(over_game, &env_color, None, &laser_color, &windows, shown_panels, &mpanels, visible, layers::eye_midpoint(&views)).len()
+                build_layers(over_game, &env_color, None, &laser_color, &windows, shown_panels, &mpanels, &orb_faces, visible, layers::eye_midpoint(&views)).len()
             } else {
                 stats.w.hidden += 1;
                 0
@@ -3447,10 +3465,10 @@ fn run_inner(
             v.cancel();
         }
     }
-    if let Some(o) = orb.as_mut() {
-        o.end_grab();
+    if let Some(o) = orbs.as_mut() {
+        o.end_grabs();
     }
-    drop(agent.take()); // kills the child process
+    drop(team); // ends their processes
     drop(voice.take());
     if let Err(e) = settings.save() {
         log::warn!("[settings] {e:#}");
@@ -3483,7 +3501,8 @@ fn run_inner(
         if let Some(s) = stream_ctx.take() {
             s.destroy(&device);
         }
-        drop(orb.take());
+        drop(orbs.take());
+        orb_faces.destroy(&device);
         drop(env);
         drop(meshes);
         drop(lasers);
@@ -3563,6 +3582,7 @@ fn build_layers<'a>(
     windows: &'a Windows,
     win_panels: &'a [WinPanel],
     mpanels: &'a ModulePanels,
+    orbs: &'a crate::gfx::orb_flat::Faces,
     visible: bool,
     head: Vec3,
 ) -> Vec<Layer<'a>> {
@@ -3575,6 +3595,7 @@ fn build_layers<'a>(
         windows.layers(win_panels, &mut ls);
         let main_window = win_panels.iter().find(|p| p.instance == halcyon_proto::windows::WindowInstance::Tile && p.popup_of.is_none());
         mpanels.layers(&mut ls, main_window);
+        orbs.layers(&mut ls);
         layers::sort_back_to_front(&mut ls, head);
     }
     ls.push(Layer::Projection { color: laser_color, depth: None, blend: true });
@@ -3804,13 +3825,9 @@ fn describe_target(
     }
 }
 
-/// The agent module's view of an agent that is turned off (no bubbles, idle).
-const AGENT_OFF_JSON: &str = r#"{"state":"idle","busy":false,"pending_approval":false,"bubbles":[]}"#;
-
 /// The agent (its process starts on the first request). `--agent-model` is for the one selected
 /// at start (`at_start`): the others would not know the model.
-fn make_agent(args: &Args, backend: crate::agent::Backend, at_start: bool) -> Agent {
-    use crate::agent::Backend;
+fn make_agent(args: &Args, backend: Backend, at_start: bool) -> Agent {
     let a = Agent::new(AgentCfg {
         fake: args.fake_agent.then(|| args.agent_script.clone()),
         backend,
@@ -3830,21 +3847,18 @@ fn host_capability(name: &str) -> Capability {
 }
 
 /// `CommandKind::Host` calls from modules.
-fn host_call(name: &str, args_json: &str, agent: Option<&mut Agent>) -> Result<String, String> {
-    let a = agent.ok_or("the agent is off")?;
+fn host_call(name: &str, args_json: &str, team: &mut Team) -> Result<String, String> {
+    let v: serde_json::Value = serde_json::from_str(args_json).map_err(|e| e.to_string())?;
+    let whose: Backend = v["agent"].as_str().ok_or("missing agent")?.parse()?;
     match name {
-        "agent.stop" => {
-            a.stop();
-            Ok(String::new())
-        }
+        "agent.stop" => team.stop(whose),
         "agent.approve" => {
-            let v: serde_json::Value = serde_json::from_str(args_json).map_err(|e| e.to_string())?;
             let id = v["id"].as_str().ok_or("missing id")?;
-            a.answer(id, v["allow"].as_bool().unwrap_or(false));
-            Ok(String::new())
+            team.get_mut(whose).ok_or("the agent is off")?.answer(id, v["allow"].as_bool().unwrap_or(false));
         }
-        _ => Err(format!("unknown host call {name}")),
+        _ => return Err(format!("unknown host call {name}")),
     }
+    Ok(String::new())
 }
 
 /// `halcyonctl voice ...` (see dev/mod.rs).
@@ -3854,10 +3868,10 @@ fn dev_voice(
     arg: &str,
     actions: &mut Vec<(usize, Action)>,
     voice: &mut Option<VoiceCtl>,
-    agent: &mut Option<Agent>,
+    team: &mut Team,
     ctx: &Recorder,
     haptics: &Haptics,
-    orb: Option<&OrbHost>,
+    orbs: Option<&Orbs>,
 ) -> Result<String, String> {
     match action {
         "dictate-start" => actions.push((1, Action::DictateStart)),
@@ -3865,14 +3879,20 @@ fn dev_voice(
         "agent-start" => actions.push((1, Action::AgentStart)),
         "agent-stop" => actions.push((1, Action::AgentStop)),
         "cancel" => voice.as_mut().ok_or("voice is off")?.cancel(),
-        "stop" => agent.as_mut().ok_or("the agent is off")?.stop(),
+        "stop" => team.stop(team.selected().ok_or("no agent is on")?),
+        "select" => {
+            if !team.select(arg.parse()?) {
+                return Err(format!("{arg} is off"));
+            }
+        }
         "phrase" => voice.as_mut().ok_or("voice is off")?.set_fake_phrase(arg),
         "say" => {
             let snap = ctx.snapshot("halcyonctl say");
-            agent.as_mut().ok_or("the agent is off")?.send(arg, &ctx.compact_snapshot(snap).unwrap_or_default());
+            let whose = team.selected().ok_or("no agent is on")?;
+            let _ = team.ask(whose, arg, &ctx.compact_snapshot(snap).unwrap_or_default());
         }
         "approve" | "deny" => {
-            let a = agent.as_mut().ok_or("the agent is off")?;
+            let a = team.current().ok_or("no agent is on")?;
             let id = if arg.is_empty() || arg == "any" {
                 a.bubbles.iter().find(|b| b.kind == crate::agent::BubbleKind::Approval && b.resolved.is_none()).and_then(|b| b.request_id.clone()).ok_or("no pending approval")?
             } else {
@@ -3885,8 +3905,9 @@ fn dev_voice(
     }
     Ok(serde_json::json!({
         "voice": voice.as_ref().map(|v| serde_json::json!({ "phase": v.phase_name(), "ready": v.ready, "recording": v.active(), "fake": v.is_fake() })),
-        "agent": agent.as_ref().map(|a| a.to_json()),
-        "orb": orb.map(|o| serde_json::json!({ "offset": [o.offset.x, o.offset.y, o.offset.z], "state": o.last_state })),
+        "agents": team.to_json()["agents"],
+        "talking_to": team.selected(),
+        "orbs": orbs.map(|all| all.iter().map(|o| serde_json::json!({ "agent": o.backend, "offset": [o.offset.x, o.offset.y, o.offset.z], "state": o.last_state })).collect::<Vec<_>>()),
         "haptics_requested": haptics.requested,
         "sounds_requested": haptics.sound.requested,
     })

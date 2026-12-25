@@ -9,6 +9,7 @@ pub mod filter;
 pub mod icons;
 pub mod image;
 pub mod mesh;
+pub mod orb_flat;
 pub mod scene;
 pub mod shaders;
 pub mod ui;

@@ -44,8 +44,9 @@ halcyon-host [options]
   --no-agent             no in-VR agent this session (voice dictation only); else settings.toml decides
   --fake-agent           replay testdata/fake-agent.jsonl instead of running an agent (no usage)
   --agent-script FILE    with --fake-agent: another recorded stream
-  --agent NAME           codex (ChatGPT login), claude, gemini or qwen, for this session (default: settings.toml, else codex)
+  --agent NAME           codex (ChatGPT login), claude, gemini or qwen, the one to talk to in this session (default: settings.toml, else codex)
   --codex PATH           the `codex` binary (default: PATH)
+  --agents LIST          which agents are on for this session, such as codex,claude (default: settings.toml)
   --agent-effort E       Codex reasoning effort (default medium)
   --claude PATH          the `claude` binary (default: PATH, else the newest ~/.config/Claude/claude-code/*/*/claude)
   --agent-allow LIST     claude only: tools allowed without asking (default: read/search, cargo, read-only git, halcyonctl)
@@ -286,12 +287,13 @@ pub fn parse() -> Result<Args> {
             "--fake-voice" => a.fake_voice = true,
             "--no-agent" => {
                 a.agent = false;
-                a.overrides.agent = Some(false);
+                a.overrides.agents_on = Some(Default::default());
             }
             "--fake-agent" => a.fake_agent = true,
             "--agent-script" => a.agent_script = val("FILE")?.into(),
             "--agent" => a.overrides.agent_backend = Some(val("codex|claude|gemini|qwen")?.parse().map_err(anyhow::Error::msg)?),
             "--codex" => a.codex = Some(val("PATH")?.into()),
+            "--agents" => a.overrides.agents_on = Some(val("LIST")?.split(',').map(str::parse).collect::<Result<_, String>>().map_err(anyhow::Error::msg)?),
             "--agent-effort" => a.agent_effort = Some(val("E")?),
             "--claude" => a.claude = Some(val("PATH")?.into()),
             "--agent-allow" => a.agent_allow = val("LIST")?,
@@ -334,8 +336,8 @@ pub fn parse() -> Result<Args> {
     // The settings file decides unless a flag (or a self-test mode) does.
     a.overrides.sounds = sounds.or((a.headless || a.fake_aim).then_some(false));
     // Replaying a recorded agent stream is a test of the agent: it runs whatever the file says.
-    if a.fake_agent && a.overrides.agent.is_none() {
-        a.overrides.agent = Some(true);
+    if a.fake_agent && a.overrides.agents_on.is_none() {
+        a.overrides.agents_on = Some([a.overrides.agent_backend.unwrap_or_default()].into_iter().collect());
     }
     if a.direct && a.show.is_some() {
         bail!("--show needs the extension path (not --direct)");

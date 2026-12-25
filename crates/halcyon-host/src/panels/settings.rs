@@ -7,8 +7,8 @@
 //! afterglow = false     # true: sunset clouds in place of Aurora, the default
 //!
 //! [components]
-//! agent = false         # the in-VR agent (orb, bubbles, its voice shortcut)
-//! agent_backend = "codex"  # who answers: codex (ChatGPT), claude, gemini or qwen
+//! agents = []           # the in-VR agents that are on, each with an orb: codex (ChatGPT), claude, gemini, qwen
+//! agent_backend = "codex"  # which of them the voice shortcut talks to
 //!
 //! [feedback]
 //! sounds = true         # UI sounds (hover, click, detent, keys)
@@ -48,7 +48,7 @@ use halcyon_l10n::{Language, Preference, system_language};
 use halcyon_proto::{DEFAULT_MEDIA_VOLUME, DEFAULT_SYSTEM_VOLUME};
 use serde::{Deserialize, Serialize};
 
-use crate::agent::Backend;
+use crate::agent::{AgentSet, Backend};
 
 pub const VERSION: u32 = 1;
 /// Host -> modules: the effective values (JSON).
@@ -66,7 +66,10 @@ pub struct Values {
     /// Session-only status for the dashboard, never saved.
     #[serde(default)]
     pub afterglow_unavailable: bool,
-    pub agent: bool,
+    /// The agents that are on. (`agents` in the signal is the list to choose from.)
+    #[serde(default)]
+    pub agents_on: AgentSet,
+    /// The one that the voice shortcut talks to.
     #[serde(default)]
     pub agent_backend: Backend,
     pub sounds: bool,
@@ -89,7 +92,7 @@ pub struct Values {
 
 impl Default for Values {
     fn default() -> Self {
-        Self { language: Preference::System, afterglow: default_afterglow(), afterglow_unavailable: false, agent: false, agent_backend: Backend::Codex, sounds: true, system_volume: DEFAULT_SYSTEM_VOLUME, media_volume: DEFAULT_MEDIA_VOLUME, key_sounds: true, hover_haptics: true, block_game_input: true, screenshot_shortcut: true, web_covers: true }
+        Self { language: Preference::System, afterglow: default_afterglow(), afterglow_unavailable: false, agents_on: AgentSet::default(), agent_backend: Backend::Codex, sounds: true, system_volume: DEFAULT_SYSTEM_VOLUME, media_volume: DEFAULT_MEDIA_VOLUME, key_sounds: true, hover_haptics: true, block_game_input: true, screenshot_shortcut: true, web_covers: true }
     }
 }
 
@@ -115,7 +118,7 @@ fn default_afterglow() -> bool {
 pub struct Overrides {
     pub language: Option<Preference>,
     pub afterglow: Option<bool>,
-    pub agent: Option<bool>,
+    pub agents_on: Option<AgentSet>,
     pub agent_backend: Option<Backend>,
     pub sounds: Option<bool>,
     pub system_volume: Option<u8>,
@@ -162,9 +165,23 @@ struct File {
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 struct Components {
+    /// From before there could be several: whether `agent_backend` was on. Still written, for
+    /// older versions.
     agent: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    agents: Option<AgentSet>,
     /// A [`Backend::id`]; unknown names count as unset.
     agent_backend: String,
+}
+
+impl Components {
+    fn of(v: &Values) -> Self {
+        Self { agent: !v.agents_on.is_empty(), agents: Some(v.agents_on), agent_backend: v.agent_backend.id().into() }
+    }
+
+    fn on(&self) -> AgentSet {
+        self.agents.unwrap_or_else(|| self.agent.then(|| self.agent_backend.parse().unwrap_or_default()).into_iter().collect())
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -179,8 +196,8 @@ struct Feedback {
 
 impl Default for Components {
     fn default() -> Self {
-        let v = Values::default();
-        Self { agent: v.agent, agent_backend: v.agent_backend.id().into() }
+        // No list: that is how an older file is told apart.
+        Self { agents: None, ..Self::of(&Values::default()) }
     }
 }
 
@@ -198,7 +215,7 @@ fn parse(text: &str) -> Result<(Values, u32)> {
         language: f.language,
         afterglow: f.afterglow,
         afterglow_unavailable: false,
-        agent: f.components.agent,
+        agents_on: f.components.on(),
         agent_backend: f.components.agent_backend.parse().unwrap_or_default(),
         sounds: f.feedback.sounds,
         system_volume: f.feedback.system_volume.min(100),
@@ -236,7 +253,7 @@ fn render(v: &Values, audio: &[Option<String>; 2], voice_size: Option<halcyon_vo
         halcyon_screenshot_shortcut: v.screenshot_shortcut,
         halcyon_web_covers: v.web_covers,
         voice_model_size: voice_size.map(|m| m.as_str().to_string()),
-        components: Components { agent: v.agent, agent_backend: v.agent_backend.id().into() },
+        components: Components::of(v),
         feedback: Feedback { sounds: v.sounds, system_volume: v.system_volume, media_volume: v.media_volume, key_sounds: v.key_sounds, hover_haptics: v.hover_haptics },
     };
     let body = toml::to_string(&f).unwrap_or_default();
@@ -330,6 +347,12 @@ impl Store {
             Err(e) if e.kind() == ErrorKind::NotFound => log::info!("[settings] no {} yet: defaults", p.display()),
             Err(e) => log::warn!("[settings] reading {}: {e}; using the defaults", p.display()),
         }
+        // `--agent NAME` has to be on to be talked to, if agents are in use at all.
+        if let (Some(b), None, false) = (s.overrides.agent_backend, s.overrides.agents_on, s.saved.agents_on.is_empty()) {
+            let mut on = s.saved.agents_on;
+            on.set(b, true);
+            s.overrides.agents_on = Some(on);
+        }
         s
     }
 
@@ -339,7 +362,7 @@ impl Store {
             language: o.language.unwrap_or(s.language),
             afterglow: !self.afterglow_unavailable && o.afterglow.unwrap_or(s.afterglow),
             afterglow_unavailable: self.afterglow_unavailable,
-            agent: o.agent.unwrap_or(s.agent),
+            agents_on: o.agents_on.unwrap_or(s.agents_on),
             agent_backend: o.agent_backend.unwrap_or(s.agent_backend),
             sounds: o.sounds.unwrap_or(s.sounds),
             system_volume: o.system_volume.unwrap_or(s.system_volume),
@@ -403,7 +426,7 @@ impl Store {
         let (s, o) = (&mut self.saved, &mut self.overrides);
         set(patch.language, &mut s.language, &mut o.language);
         set(patch.afterglow, &mut s.afterglow, &mut o.afterglow);
-        set(patch.agent, &mut s.agent, &mut o.agent);
+        set(patch.agents_on, &mut s.agents_on, &mut o.agents_on);
         set(patch.agent_backend, &mut s.agent_backend, &mut o.agent_backend);
         set(patch.sounds, &mut s.sounds, &mut o.sounds);
         set(patch.system_volume, &mut s.system_volume, &mut o.system_volume);
@@ -522,7 +545,7 @@ mod tests {
         let mut again = Store::load(Some(p.clone()), Overrides::default());
         assert_eq!(again.audio_prefs(), (Some("alsa_output.usb-X".into()), Some("alsa_input.y".into())));
         // Other saves keep them; clearing removes the keys.
-        again.set(r#"{"agent":false}"#).unwrap();
+        again.set(r#"{"agents_on":[]}"#).unwrap();
         assert_eq!(Store::load(Some(p.clone()), Overrides::default()).audio_prefs().0.as_deref(), Some("alsa_output.usb-X"));
         again.clear_audio().unwrap();
         assert!(!std::fs::read_to_string(&p).unwrap().contains("halcyon_audio"));
@@ -534,10 +557,10 @@ mod tests {
         let d = dir("defaults");
         let s = Store::load(Some(d.join("settings.toml")), Overrides::default());
         assert_eq!(s.effective(), Values::default());
-        assert!(!s.effective().agent, "the agent is opt-in");
+        assert!(s.effective().agents_on.is_empty(), "the agent is opt-in");
         // A file without the key gets the default; a saved choice is kept.
-        assert!(!parse("version = 1\n").unwrap().0.agent);
-        assert!(parse("version = 1\n[components]\nagent = true\n").unwrap().0.agent);
+        assert!(parse("version = 1\n").unwrap().0.agents_on.is_empty());
+        assert!(!parse("version = 1\n[components]\nagent = true\n").unwrap().0.agents_on.is_empty());
         assert!(!d.join("settings.toml").exists(), "loading never writes");
     }
 
@@ -581,8 +604,8 @@ mod tests {
         let d = dir("roundtrip");
         let p = d.join("halcyon").join("settings.toml");
         let mut s = Store::load(Some(p.clone()), Overrides::default());
-        let c = s.set(r#"{"agent":true,"key_sounds":false}"#).unwrap();
-        assert!(!c.old.agent && c.new.agent && !c.new.key_sounds);
+        let c = s.set(r#"{"agents_on":["codex"],"key_sounds":false}"#).unwrap();
+        assert!(c.old.agents_on.is_empty() && !c.new.agents_on.is_empty() && !c.new.key_sounds);
         let text = std::fs::read_to_string(&p).unwrap();
         assert!(text.contains("version = 1") && text.contains("[components]") && text.contains("agent = true"), "{text}");
         // No temporary files left behind.
@@ -638,9 +661,9 @@ mod tests {
         let text = "version = 99\n[components]\nagent = false\n[shiny]\nx = 1\n";
         std::fs::write(&p, text).unwrap();
         let mut s = Store::load(Some(p.clone()), Overrides::default());
-        assert!(!s.effective().agent);
-        let c = s.set(r#"{"agent":true}"#).unwrap();
-        assert!(c.new.agent, "the session still changes");
+        assert!(s.effective().agents_on.is_empty());
+        let c = s.set(r#"{"agents_on":["codex"]}"#).unwrap();
+        assert!(!c.new.agents_on.is_empty(), "the session still changes");
         assert_eq!(std::fs::read_to_string(&p).unwrap(), text, "never overwritten");
     }
 
@@ -661,17 +684,20 @@ mod tests {
         let d = dir("overrides");
         let p = d.join("settings.toml");
         std::fs::write(&p, "version = 1\n[components]\nagent = true\n").unwrap();
-        let mut s = Store::load(Some(p.clone()), Overrides { agent: Some(false), sounds: Some(false), ..Default::default() });
+        let mut s = Store::load(Some(p.clone()), Overrides { agents_on: Some(AgentSet::default()), sounds: Some(false), ..Default::default() });
         let e = s.effective();
-        assert!(!e.agent && !e.sounds && e.key_sounds);
+        assert!(e.agents_on.is_empty() && !e.sounds && e.key_sounds);
         // A change to another key keeps the overrides and does not save them.
         s.set(r#"{"key_sounds":false}"#).unwrap();
         let (saved, _) = parse(&std::fs::read_to_string(&p).unwrap()).unwrap();
-        assert!(saved.agent && saved.sounds && !saved.key_sounds);
-        assert!(!s.effective().agent);
+        assert!(!saved.agents_on.is_empty() && saved.sounds && !saved.key_sounds);
+        assert!(s.effective().agents_on.is_empty());
+        // An agent named on the command line is on for the session, beside the others.
+        let named = Store::load(Some(p.clone()), Overrides { agent_backend: Some(Backend::Qwen), ..Default::default() }).effective();
+        assert_eq!(named.agents_on, [Backend::Codex, Backend::Qwen].into_iter().collect());
         // Turning the agent on in VR drops its override.
-        let c = s.set(r#"{"agent":true}"#).unwrap();
-        assert!(!c.old.agent && c.new.agent && !c.new.sounds);
+        let c = s.set(r#"{"agents_on":["codex"]}"#).unwrap();
+        assert!(c.old.agents_on.is_empty() && !c.new.agents_on.is_empty() && !c.new.sounds);
     }
 
     #[test]
@@ -687,7 +713,16 @@ mod tests {
         assert_eq!(load(Overrides::default()).effective().agent_backend, Backend::Claude);
         // A name from another version does not spoil the rest of the file.
         let v = parse("version = 1\n[components]\nagent = true\nagent_backend = \"future\"\n").unwrap().0;
-        assert!(v.agent && v.agent_backend == Backend::Codex);
+        assert!(!v.agents_on.is_empty() && v.agent_backend == Backend::Codex);
+        // Several at once, each by itself; an older version still sees that one is on.
+        s.set(r#"{"agents_on":["claude","qwen"]}"#).unwrap();
+        assert_eq!(load(Overrides::default()).effective().agents_on, [Backend::Claude, Backend::Qwen].into_iter().collect());
+        let mut other = load(Overrides::default());
+        other.set(r#"{"agents_on":[]}"#).unwrap();
+        assert!(load(Overrides::default()).effective().agents_on.is_empty(), "none is not the same as no list");
+        // From before there could be several.
+        let v = parse("version = 1\n[components]\nagent = true\nagent_backend = \"claude\"\n").unwrap().0;
+        assert_eq!(v.agents_on, [Backend::Claude].into_iter().collect());
         s.given_agents = vec![Backend::Gemini];
         let j: serde_json::Value = serde_json::from_str(&s.to_json()).unwrap();
         assert_eq!(j["agent_backend"], "claude");
@@ -698,11 +733,11 @@ mod tests {
     fn bad_changes_are_rejected() {
         let mut s = Store::load(None, Overrides::default());
         assert!(s.set("{}").is_err());
-        assert!(s.set(r#"{"agent":"yes"}"#).is_err());
+        assert!(s.set(r#"{"agents_on":"yes"}"#).is_err());
         assert!(s.set(r#"{"nope":true}"#).is_err());
         assert!(s.set("[1]").is_err());
         // No path: values change, nothing is written.
-        assert!(!s.set(r#"{"agent":false}"#).unwrap().new.agent);
+        assert!(s.set(r#"{"agents_on":[]}"#).unwrap().new.agents_on.is_empty());
     }
 
     #[test]
