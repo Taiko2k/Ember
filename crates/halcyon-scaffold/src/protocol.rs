@@ -59,6 +59,9 @@ pub(crate) enum FromScaffold {
         /// What is being made, for the list of what a gizmo works on.
         #[serde(default)]
         label: String,
+        /// How it looks so far: a PNG or JPEG in the temporary folder. It may be replaced later.
+        #[serde(default)]
+        preview: Option<String>,
     },
     Result {
         job: String,

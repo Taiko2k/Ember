@@ -7,12 +7,12 @@ A small photo printer to hold. Give it a prompt, by voice, by typing or from a t
 - **Prompt:** type it, connect a text file (`.txt`, `.md`, up to 64 KB), or hold `A` and speak, which prints at once. A connected file is read again for every print.
 - **Model:** choose one from the list, or connect a model file. Without a choice it is the model used last, or else the first one the printer can use.
 - **Print** uses the prompt and model of that moment. Pressing it again queues another picture. Every picture gets a new random seed. If something isn't set, the printer says what.
-- While it works, the printer shows the place in the queue, then the steps.
+- While it works, the picture develops behind the window, as ComfyUI shows it so far, and the glass tube fills. If ComfyUI shows nothing of it, there is a neutral effect instead. The finished file is shot out of the slot on the right.
 - There can be several printers, each with a model and prompt of its own. Putting a printer away cancels its pictures that aren't finished.
 - Cancelling takes the picture out of ComfyUI's queue, or stops it if it is being made right now. Other people's and programs' jobs are never touched.
 - **Picture:** connect a PNG made with ComfyUI, and the printer uses its workflow, model and prompt, each time with a new seed. Prompt and model can still be changed. Without the picture the printer has its own settings again.
 - **Shape,** in the printer's settings: square, portrait or landscape, in a size that suits the model. A new printer has the one chosen last. A connected picture keeps its own size.
-- **The queue** stands above the printer, each picture with its prompt, how far it is and a button that takes it out. The flag on top shows how many are left, and the glass tube how far the current one is.
+- **The queue:** the number on the printer shows how many pictures are left. Press it for the list, each picture with its prompt, how far it is and a button that takes it out. It opens by itself when a print fails.
 - **The prompt stays on the print,** above it. **Change prompt** in the print's menu opens it in a text box, and **Print again** prints the new one with the same workflow.
 - **Open folder, Open models** and **Open outputs,** in the printer's menu, show ComfyUI's folders in Files on the dashboard, if it is certain where they are.
 
@@ -61,6 +61,8 @@ A workflow can come from anyone. If it uses add-ons (custom nodes, or nodes that
 - The printer keeps `settings.json` in its data folder: the installation's folder, the last model and shape, and types chosen for models. The workflow of a printer made from a picture is kept there too, in `printers/`, readable only by you, until that printer is put away. Leftovers are deleted after a week.
 
 ## Files
+
+The printer asks ComfyUI for its quick previews (`latent2rgb`) with each print; ComfyUI's own setting for them stays as it is.
 
 `main.py` speaks Halcyon's protocol, `finder.py` and `install.py` find and start ComfyUI, `keeper.py` ends it with the printer, `comfy.py` and `ws.py` talk to it, `models.py` and `workflows/` hold the kinds of model and their graphs, `workflow.py`, `png.py` and `origins.py` handle workflows from pictures, `modelfile.py` handles connected model files.
 

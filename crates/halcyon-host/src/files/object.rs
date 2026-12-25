@@ -88,6 +88,9 @@ const STOP: f32 = 0.03;
 /// Thrown further than this from the head, it is gone, m.
 pub const REACH: f32 = 2.5;
 pub const VANISH_S: f32 = 0.28;
+/// A body turns to the user once its front points this far away (a cosine), and so fast, s.
+const BACK: f32 = -0.17;
+const TURN_TAU: f32 = 0.16;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum State {
@@ -130,8 +133,17 @@ pub struct Body {
     pub around: Option<(Vec2, Vec2)>,
     /// It vanishes at this time.
     leaves: Option<f64>,
-    /// It comes out of a slot first: from when on, how long, and where that is.
-    pub rising: Option<(f64, f64, Vec3)>,
+    /// It is no pair of sheets but a body this far behind and ahead of its middle, m. Its front is
+    /// where it is, and is not shown at the back as well; let go, it turns towards the user.
+    pub solid: Option<(f32, f32)>,
+    /// Nodes that are larger than a ring: all of this rectangle takes a press or a wire.
+    pub fields: Vec<(Node, Vec2, Vec2)>,
+    /// It is on its way out of a machine.
+    pub shot: Option<Shot>,
+    /// As large as this times its size.
+    pub scale: f32,
+    /// It has begun to turn towards the user.
+    turning: bool,
     /// On its way to the hand that has just taken it: this far off, in the hand's frame.
     lag: Vec3,
     /// The same for how it is turned.
@@ -140,6 +152,28 @@ pub struct Body {
     stopped: Option<f32>,
     /// The held object's last positions and turns, for a throw.
     trail: VecDeque<(f64, Vec3, Quat)>,
+}
+
+/// How something is shot out of a machine: it lies there, is moved to the slot, flies out to the
+/// side, and goes from there to its place, where it is as large as it should be.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shot {
+    /// Before this it can't be seen.
+    pub start: f64,
+    pub from: Vec3,
+    pub slot: Vec3,
+    pub out: Vec3,
+    /// In the machine it stands like this and is this large.
+    pub rot: Quat,
+    pub scale: f32,
+}
+
+impl Shot {
+    /// From when on it moves to the slot, is shot, has flown out, and lies at its place, s.
+    pub const READY: f64 = 0.35;
+    pub const FIRE: f64 = 0.45;
+    pub const OUT: f64 = 0.7;
+    pub const OVER: f64 = 1.0;
 }
 
 /// The gain and the drag of a throw with the hand at `speed`: a gentle one soon stops, a flick
@@ -163,7 +197,7 @@ pub fn facing(pos: Vec3, head: Vec3) -> Quat {
 
 impl Body {
     pub fn new(pos: Vec3, rot: Quat, half: Vec2, state: State) -> Self {
-        Self { pos, rot, half, state, gap: GAP_EM * EM, ports: None, settings: None, dots: Vec2::new(0.0, DOTS_UP_EM), around: None, leaves: None, rising: None, lag: Vec3::ZERO, turn: Quat::IDENTITY, stopped: None, trail: VecDeque::new() }
+        Self { pos, rot, half, state, gap: GAP_EM * EM, ports: None, settings: None, dots: Vec2::new(0.0, DOTS_UP_EM), around: None, leaves: None, solid: None, fields: Vec::new(), shot: None, scale: 1.0, turning: false, lag: Vec3::ZERO, turn: Quat::IDENTITY, stopped: None, trail: VecDeque::new() }
     }
 
     /// Can be gripped and its node dragged.
@@ -192,7 +226,7 @@ impl Body {
         self.state = State::Held { hand, pos: inv * (self.pos - at.0), rot: (inv * self.rot).normalize(), push: 0.0, pushed: 0.0 };
         (self.lag, self.turn, self.stopped) = (Vec3::ZERO, Quat::IDENTITY, None);
         self.trail.clear();
-        self.rising = None;
+        (self.shot, self.scale, self.turning) = (None, 1.0, false);
     }
 
     /// Into the hand, to this pose in its aim frame, wherever it was gripped.
@@ -311,15 +345,30 @@ impl Body {
                     }
                 }
             }
-            State::Arriving { .. } if self.rising.is_some_and(|(from, long, _)| now < from + long) => {
-                let (from, long, slot) = self.rising.unwrap();
-                let t = ((now - from) / long).clamp(0.0, 1.0) as f32;
-                // Pushed out evenly, and shot off at the end. Before that it is behind the front.
-                let out = 0.6 * t + 0.4 * t.powi(6);
-                self.pos = slot + Vec3::Y * (out * (self.half.y * 2.0 + 0.03) - self.half.y);
+            State::Arriving { to } if self.shot.as_ref().is_some_and(|s| now < s.start + Shot::OVER) => {
+                let s = self.shot.as_ref().unwrap();
+                let t = now - s.start;
+                let part = |from: f64, to: f64| ((t - from) / (to - from)).clamp(0.0, 1.0) as f32;
+                if t < Shot::OUT {
+                    let (slid, flown) = (part(Shot::READY, Shot::FIRE), part(Shot::FIRE, Shot::OUT));
+                    let eased = 1.0 - (1.0 - flown).powi(2);
+                    self.pos = s.from.lerp(s.slot, slid * slid).lerp(s.out, eased);
+                    self.rot = s.rot;
+                    self.scale = if t < 0.0 { 0.0 } else { s.scale + (1.0 - s.scale) * 0.5 * flown };
+                } else {
+                    let left = (-dt / FLY_TAU).exp();
+                    self.pos = to.lerp(self.pos, left);
+                    self.scale = self.scale.max(1.0 - 0.5 * (1.0 - s.scale) * (1.0 - part(Shot::OUT, Shot::OVER)));
+                    if let Some(head) = head {
+                        self.rot = facing(to, head).slerp(self.rot, left);
+                    }
+                }
             }
             State::Arriving { to } => {
-                self.rising = None;
+                if self.shot.take().is_some() {
+                    self.scale = 1.0;
+                    self.rot = head.map_or(self.rot, |h| facing(to, h));
+                }
                 self.pos = to.lerp(self.pos, (-dt / FLY_TAU).exp());
                 if self.pos.distance(to) < 0.003 {
                     self.state = State::Resting;
@@ -360,20 +409,36 @@ impl Body {
             }
             State::Resting | State::Vanishing { .. } => {}
         }
+        if self.solid.is_some() && self.state == State::Resting
+            && let Some(head) = head
+        {
+            self.turn_to(head, dt);
+        }
         false
+    }
+
+    /// A body that shows its back turns around.
+    fn turn_to(&mut self, head: Vec3, dt: f32) {
+        let (to, front) = ((head - self.pos) * Vec3::new(1.0, 0.0, 1.0), self.rot * Vec3::Z * Vec3::new(1.0, 0.0, 1.0));
+        self.turning |= to.length() > 0.05 && to.normalize().dot(front.normalize_or(Vec3::Y)) < BACK;
+        if self.turning {
+            let goal = facing(self.pos, head);
+            self.rot = goal.slerp(self.rot, (-dt / TURN_TAU).exp()).normalize();
+            self.turning = self.rot.angle_between(goal) > 0.02;
+        }
     }
 
     /// Which way the viewer sees it: seen from behind, its content turns around, so that it can
     /// be read from both sides.
     pub fn shown_rot(&self, eye: Vec3) -> Quat {
-        if (self.rot.inverse() * (eye - self.pos)).z < 0.0 { self.rot * Quat::from_rotation_y(std::f32::consts::PI) } else { self.rot }
+        if self.solid.is_none() && (self.rot.inverse() * (eye - self.pos)).z < 0.0 { self.rot * Quat::from_rotation_y(std::f32::consts::PI) } else { self.rot }
     }
 
     /// How far it reaches to either side with its nodes and its button, and its lower end from the
     /// centre, m.
     pub fn outline(&self) -> (f32, f32) {
         let radius = NODE_RADIUS_EM * EM;
-        let edge = (self.half.x + (self.dots.x + DOTS_RADIUS_EM) * EM, -self.half.y);
+        let edge = (self.half.x + ((self.dots.x + DOTS_RADIUS_EM) * EM).max(0.0), -self.half.y);
         let sheet = self.around.map_or(edge, |(a, b)| (edge.0.max(-a.x).max(b.x), edge.1.min(a.y)));
         match &self.ports {
             Some(ports) => ports.iter().fold(sheet, |(side, low), (_, at)| (side.max(at.x.abs() + radius), low.min(at.y - radius))),
@@ -452,6 +517,9 @@ impl Body {
     /// and whether that is on the button itself, not only close to it.
     pub fn on_round(&self, at: Pose, limit: f32, eye: Vec3) -> Option<(Round, f32, bool)> {
         let dir = at.1 * Vec3::NEG_Z;
+        if self.from_behind(at) {
+            return None;
+        }
         let meets = |(round, center): (Round, Vec3)| {
             let to = self.place(center, eye) - at.0;
             if to.length() <= DOTS_REACH {
@@ -467,9 +535,21 @@ impl Body {
         found.map(|(round, d, off)| (round, d, off <= DOTS_RADIUS_EM * EM))
     }
 
+    /// The laser meets the back of a body, or the hand is there.
+    pub fn from_behind(&self, at: Pose) -> bool {
+        self.solid.is_some() && (self.rot.inverse() * at.1 * Vec3::NEG_Z).z > 0.0
+    }
+
     /// Distance from a point to the object's box (0 inside).
     pub fn distance(&self, p: Vec3) -> f32 {
+        if self.shot.is_some() {
+            return f32::INFINITY;
+        }
         let l = self.rot.inverse() * (p - self.pos);
+        if let Some((back, front)) = self.solid {
+            let near = l.clamp((-self.half).extend(-back), self.half.extend(front));
+            return l.distance(near);
+        }
         (l.abs() - self.half.extend(self.gap)).max(Vec3::ZERO).length()
     }
 
@@ -482,9 +562,27 @@ impl Body {
         (on.x.abs() <= self.half.x && on.y.abs() <= self.half.y).then_some(on.truncate())
     }
 
-    fn ray(&self, origin: Vec3, dir: Vec3) -> Option<f32> {
+    /// A laser goes through the body before it is this far, and not only over its upper edge.
+    fn before(&self, at: Pose, t: f32) -> bool {
+        let dir = at.1 * Vec3::NEG_Z;
+        self.solid.is_some() && self.ray(at.0, dir).is_some_and(|enters| {
+            enters < t - 1e-3 && (self.rot.inverse() * (at.0 + dir * enters - self.pos)).y < self.half.y - 0.012
+        })
+    }
+
+    pub(super) fn ray(&self, origin: Vec3, dir: Vec3) -> Option<f32> {
         let inv = self.rot.inverse();
         let (o, d) = (inv * (origin - self.pos), inv * dir);
+        if self.shot.is_some() {
+            return None;
+        }
+        if let Some((back, front)) = self.solid {
+            // Where it goes into the box.
+            let (low, high) = ((-self.half).extend(-back), self.half.extend(front));
+            let (a, b) = ((low - o) / d, (high - o) / d);
+            let (from, to) = (a.min(b).max_element(), a.max(b).min_element());
+            return (from > 0.0 && from <= to).then_some(from);
+        }
         let t = -o.z / d.z;
         let at = o + d * t;
         (t.is_finite() && t > 0.0 && at.x.abs() <= self.half.x && at.y.abs() <= self.half.y).then_some(t)
@@ -519,16 +617,25 @@ pub fn node_target<'a>(bodies: impl Iterator<Item = (u32, &'a Body)> + Clone, ha
 }
 
 fn nodes<'a>(bodies: impl Iterator<Item = (u32, &'a Body)>, eye: Vec3) -> impl Iterator<Item = ((u32, Node), Vec3)> {
-    bodies.filter(|(_, b)| b.real()).flat_map(move |(id, b)| b.ports().into_iter().map(move |(n, at)| ((id, n), b.place(at.extend(0.0), eye))))
+    bodies.filter(|(_, b)| b.real() && b.shot.is_none()).flat_map(move |(id, b)| b.ports().into_iter().map(move |(n, at)| ((id, n), b.place(at.extend(0.0), eye))))
 }
 
 /// The first node on a laser, nearer than `limit`, and its distance.
-pub fn node_on_laser<'a>(bodies: impl Iterator<Item = (u32, &'a Body)>, at: Pose, limit: f32, eye: Vec3) -> Option<((u32, Node), f32)> {
+pub fn node_on_laser<'a>(bodies: impl Iterator<Item = (u32, &'a Body)> + Clone, at: Pose, limit: f32, eye: Vec3) -> Option<((u32, Node), f32)> {
     let dir = at.1 * Vec3::NEG_Z;
+    let fields = bodies.clone().filter(|(_, b)| b.real()).flat_map(|(id, b)| b.fields.iter().filter_map(move |(n, center, half)| {
+        let (t, _) = b.beside(at, center.extend(0.0), *half, eye).filter(|(t, _)| *t < limit && !b.before(at, *t))?;
+        Some(((id, *n), t))
+    }));
+    if let Some(field) = fields.min_by(|a, b| a.1.total_cmp(&b.1)) {
+        return Some(field);
+    }
+    let hidden = bodies.clone();
     nodes(bodies, eye)
         .map(|(id, n)| (id, (n - at.0).dot(dir), n))
         // A little larger further away, where aiming is harder.
         .filter(|&(_, t, n)| t > 0.0 && t < limit && (at.0 + dir * t).distance(n) <= NODE_HIT * (1.0 + 0.5 * t))
+        .filter(|((id, _), t, _)| !hidden.clone().any(|(of, b)| of == *id && b.before(at, *t)))
         // Of several on one object the one the laser is closer to, else the first one.
         .min_by(|a, b| {
             let off = |n: &(_, f32, Vec3)| (at.0 + dir * n.1).distance(n.2);

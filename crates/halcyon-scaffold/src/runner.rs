@@ -95,7 +95,7 @@ pub enum Event {
     /// box of the item starts with, if it has one.
     Applies { ask: AskId, yes: bool, text: String },
     /// `fraction` is from 0 to 1, or `None` if not known. `label` says what is made; it may be empty.
-    Progress { scaffold: String, job: JobId, object: Option<String>, fraction: Option<f32>, text: String, label: String },
+    Progress { scaffold: String, job: JobId, object: Option<String>, fraction: Option<f32>, text: String, label: String, preview: Option<PathBuf> },
     /// The gizmo itself is busy, such as with starting a server. An empty `text` ends that.
     Busy { scaffold: String, object: String, fraction: Option<f32>, text: String },
     /// The files are checked: they exist and are in the temporary folder. `text` is a remark for the user, and
@@ -1065,12 +1065,15 @@ impl Manager {
                     self.answer_ask(ask, yes && in_time, tidy(&text, MAX_CAPTION));
                 }
             }
-            FromScaffold::Progress { job, object, fraction, text, label } => {
+            FromScaffold::Progress { job, object, fraction, text, label, preview } => {
                 let (fraction, text) = (fraction.map(|f| f.clamp(0.0, 1.0) as f32), tidy(&text, 300));
                 match (job, object) {
                     (Some(job), object) => {
+                        // Not worth a complaint: it may have been taken away already.
+                        let temp = unit.process.as_ref().map(|p| p.temp.clone());
+                        let preview = preview.zip(temp).and_then(|(p, temp)| check_files(&temp, &[p]).ok()?.pop());
                         if let Some((job, own)) = self.known(generation, &job) {
-                            self.emit(Event::Progress { scaffold, job, object: object.or(own), fraction, text, label: tidy(&label, 200) });
+                            self.emit(Event::Progress { scaffold, job, object: object.or(own), fraction, text, label: tidy(&label, 200), preview });
                         }
                     }
                     (None, Some(object)) => {

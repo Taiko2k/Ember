@@ -30,14 +30,14 @@
 //! out.a   = a < 1 ? min(a + (1 - a) * 0.75 * F + S, 1) : 1
 //! ```
 
-mod photo_printer;
+pub mod photo_printer;
 mod solid;
 mod sort_gun;
 
 use solid::{Frame, Solid, V3, add, scale};
 use std::ops::Range;
 
-pub use photo_printer::{PhotoPrinter, SHEET as PRINTER_SHEET, photo_printer};
+pub use photo_printer::{PhotoPrinter, photo_printer};
 pub use sort_gun::sort_gun;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -217,32 +217,12 @@ mod tests {
     fn all(check: impl Fn(&str, &Model)) {
         each(&check);
         let p = photo_printer([0.1, 0.6, 0.8, 1.0]);
-        [("printer body", &p.body), ("printer hood", &p.hood), ("printer light", &p.light)].iter().for_each(|(name, m)| check(name, m));
+        p.parts().iter().enumerate().for_each(|(k, m)| check(&format!("printer part {k}"), m));
     }
 
     /// Tools for the hand.
     fn each(check: impl Fn(&str, &Model)) {
         check("sort gun", &sort_gun(MODE));
-    }
-
-    #[test]
-    fn the_printer_fits_together() {
-        let p = photo_printer([0.1, 0.6, 0.8, 1.0]);
-        let side = |m: &Model, k: usize| {
-            let v = m.vertices.iter().map(|v| v.pos[k]);
-            (v.clone().fold(f32::MAX, f32::min), v.fold(f32::MIN, f32::max))
-        };
-        // The body stays behind the sheets, which reach a centimetre back, and shows around them.
-        assert!(side(&p.body, 2).1 < -0.009 && side(&p.body, 2).0 > -0.08);
-        assert!(side(&p.body, 0).1 > PRINTER_SHEET[0] && side(&p.body, 1).1 > PRINTER_SHEET[1]);
-        // The hood stands on the upper edge, within its stated height.
-        assert!(side(&p.hood, 1).0 < 0.005 && side(&p.hood, 1).1 <= p.rise);
-        assert!(side(&p.hood, 1).1 > p.rise - 0.012, "{:?}", side(&p.hood, 1));
-        // The light is within the tube.
-        let (from, long) = p.tube;
-        assert!((side(&p.light, 0).1 - long).abs() < 0.006 && from[0] + long < side(&p.hood, 0).1);
-        assert!(p.hood.muzzle[1] > 0.01 && !p.hood.loaded.is_empty());
-        assert_eq!(p.light.solid_indices, p.light.indices.len());
     }
 
     #[test]

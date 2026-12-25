@@ -9,9 +9,10 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use halcyon_ui::render::Picture;
 use halcyon_scaffold::{AgentState, AskId, Event, Folders, Found, Input, InputType, JobId, Root, Runner, Scaffold, TempStore};
 
-use super::gizmo::{Ask, Bar, Design, Doing, Extra, InputDesign, Maker, MenuDesign, STOP, Say, Setting, Takes, Told, Value};
+use super::gizmo::{Ask, Bar, Design, Developing, Doing, Extra, InputDesign, Maker, MenuDesign, STOP, Say, Setting, Takes, Told, Value};
 use super::look::Kind;
 use super::menu::{Applies, Choice, Item, Panel, Picks, Source};
 use crate::gfx::icons::Icons;
@@ -62,6 +63,8 @@ struct Mine {
     /// It has a node for results, so its work is a queue.
     queue: bool,
     works: Vec<Work>,
+    /// The job whose picture is shown while it is made.
+    seen: Option<u64>,
     failed: Vec<Bar>,
     /// What it is busy with itself.
     busy: Option<(Option<f32>, String)>,
@@ -94,7 +97,25 @@ pub struct Scaffolds {
     jobs: HashMap<JobId, Running>,
     offers: HashMap<AskId, u64>,
     bars: u64,
+    /// Pictures of what is being made, read on a thread: one at a time, of a job.
+    previews: (mpsc::Sender<(u64, Option<Picture>)>, mpsc::Receiver<(u64, Option<Picture>)>),
+    reading: bool,
     out: VecDeque<Say>,
+}
+
+/// Previews are small; a larger file is something else.
+const LARGEST_PREVIEW: u64 = 4 << 20;
+
+fn read_preview(file: &std::path::Path) -> Option<Picture> {
+    use std::io::Read;
+    let mut data = Vec::new();
+    std::fs::File::open(file).ok()?.take(LARGEST_PREVIEW).read_to_end(&mut data).ok()?;
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(data)).with_guessed_format().ok()?;
+    let mut limits = image::Limits::default();
+    (limits.max_image_width, limits.max_image_height) = (Some(4096), Some(4096));
+    reader.limits(limits);
+    let picture = reader.decode().ok()?.into_rgba8();
+    Picture::new(picture.width() as usize, picture.height() as usize, picture.into_raw())
 }
 
 fn choice(id: impl Into<String>, label: impl Into<String>) -> Choice {
@@ -128,7 +149,7 @@ impl Scaffolds {
             let _ = tx.send(runner.map(|r| (ready, r)).inspect_err(|e| log::warn!("[scaffolds] none can run: {e}")).ok());
         };
         let coming = std::thread::Builder::new().name("find-scaffolds".into()).spawn(find).is_ok().then_some(rx);
-        Self { coming, runner: None, list: Vec::new(), icons, objects: BTreeMap::new(), jobs: HashMap::new(), offers: HashMap::new(), bars: 0, out: VecDeque::new() }
+        Self { coming, runner: None, list: Vec::new(), icons, objects: BTreeMap::new(), jobs: HashMap::new(), offers: HashMap::new(), bars: 0, previews: mpsc::channel(), reading: false, out: VecDeque::new() }
     }
 
     /// Takes over what was found.
@@ -184,6 +205,11 @@ impl Scaffolds {
         let bars = if m.queue { m.works.iter().enumerate().map(doing).chain(m.failed.iter().cloned()).collect() } else { Vec::new() };
         let own = m.busy.clone().or_else(|| m.works.first().map(|w| (w.fraction, if w.text.is_empty() { "Working".into() } else { w.text.clone() })));
         let (fraction, text) = own.unwrap_or_default();
+        let gone = m.seen.is_some() && m.seen != m.works.first().and_then(|w| w.job);
+        if gone {
+            self.objects.get_mut(&object).unwrap().seen = None;
+            self.say(Say::Preview { object, picture: None });
+        }
         self.say(Say::Queue { object, bars });
         self.say(Say::Progress { object, fraction, text });
     }
@@ -268,7 +294,7 @@ impl Scaffolds {
                     self.say(Say::Offers { number, yes, text });
                 }
             }
-            Event::Progress { job, object, fraction, text, label, .. } => {
+            Event::Progress { job, object, fraction, text, label, preview, .. } => {
                 self.adopt(job, object.as_ref());
                 let Some((job, object)) = self.jobs.get(&job).and_then(|r| Some((r.job, r.object?))) else { return };
                 if let Some(w) = self.objects.get_mut(&object).and_then(|m| m.works.iter_mut().find(|w| w.job == Some(job))) {
@@ -277,6 +303,11 @@ impl Scaffolds {
                         w.label = label;
                     }
                     self.works(object);
+                }
+                if let Some(file) = preview.filter(|_| !self.reading) {
+                    let to = self.previews.0.clone();
+                    let read = move || drop(to.send((job, read_preview(&file))));
+                    self.reading = std::thread::Builder::new().name("read-preview".into()).spawn(read).is_ok();
                 }
             }
             Event::Busy { object, fraction, text, .. } => {
@@ -578,6 +609,16 @@ impl Maker for Scaffolds {
 
     fn poll(&mut self) -> Option<Say> {
         self.arrive();
+        if let Ok((job, picture)) = self.previews.1.try_recv() {
+            self.reading = false;
+            // It may be done by now.
+            let at = self.objects.iter_mut().find(|(_, m)| m.works.first().is_some_and(|w| w.job == Some(job)));
+            if let (Some((id, m)), Some(picture)) = (at, picture) {
+                m.seen = Some(job);
+                let object = *id;
+                self.say(Say::Preview { object, picture: Some(Developing(picture.into())) });
+            }
+        }
         while self.out.is_empty() {
             let event = self.runner.as_ref()?.poll()?;
             self.event(event);

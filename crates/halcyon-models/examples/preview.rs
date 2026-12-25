@@ -2,7 +2,7 @@
 //! `cargo run -p halcyon-models --example preview -- <folder>`
 
 use ab_glyph::{Font, FontRef, ScaleFont};
-use halcyon_models::{Model, PRINTER_SHEET, Screen, photo_printer, sort_gun};
+use halcyon_models::{Model, Screen, sort_gun};
 
 type V3 = [f32; 3];
 const SAMPLES: usize = 3;
@@ -422,54 +422,62 @@ fn moved(m: &Model, at: V3, size: V3) -> Vec<Point> {
     m.vertices.iter().map(|v| Point { pos: put(v.pos), normal: unit(std::array::from_fn(|k| v.normal[k] / size[k])), color: v.color, glow: v.emissive }).collect()
 }
 
-/// The printer at work, with a grey sheet in place of its controls and a picture on its way out.
+/// The printer put together as the host does it, but without what is written on it.
 fn printer(font: &FontRef, folder: &std::path::Path) {
-    const W: usize = 760;
-    const H: usize = 700;
-    let p = photo_printer([0.13, 0.62, 0.82, 1.0]);
-    println!("printer: {} triangles", [&p.body, &p.hood, &p.light].iter().map(|m| m.indices.len() / 3).sum::<usize>());
+    use halcyon_models::photo_printer::*;
+    const W: usize = 900;
+    const H: usize = 900;
+    let p = photo_printer([0.089, 0.761, 1.0, 1.0]);
+    let count = |m: &Model| m.indices.len() / 3;
+    println!("printer: body {}, all parts {} triangles", count(&p.body), p.parts().iter().map(|m| count(m)).sum::<usize>());
     let mut sheet = Sheet::new(W * 3, H);
-    let views = [([0.0, 0.16, 0.62], 0.36), ([0.36, 0.30, 0.42], 0.36), ([-0.55, 0.10, 0.22], 0.36)];
-    for (k, (eye, tall)) in views.into_iter().enumerate() {
-        let cam = Camera::new(eye, [0.0, 0.03, -0.02], tall);
+    let views = [("idle", [0.0, 0.10, 0.75]), ("printing", [0.42, 0.26, 0.55]), ("not set up", [-0.40, 0.18, 0.55])];
+    for (k, (name, eye)) in views.into_iter().enumerate() {
+        let cam = Camera::new(eye, [0.0, 0.01, 0.0], 0.30);
         let mut canvas = Canvas::new(W, H);
-        let done = [0.0, 0.6, 1.0][k];
-        let top = [0.0, PRINTER_SHEET[1], 0.0];
-        let parts = [
-            (&p.body, moved(&p.body, [0.0; 3], [1.0; 3])),
-            (&p.hood, moved(&p.hood, top, [1.0; 3])),
-            (&p.light, moved(&p.light, add(top, p.tube.0), [f32::max(done, 0.001), 1.0, 1.0])),
-        ];
+        let (off, done) = (k == 2, [0.0, 0.6, 0.0][k]);
+        let one = [1.0; 3];
+        let [by, bz] = BOLT.1;
+        let mut parts: Vec<(&Model, V3, V3, bool)> = vec![(if off { &p.dark } else { &p.body }, [0.0; 3], one, k == 1), (&p.bolt, [BOLT.0[0], by, bz], one, k == 1)];
+        if done > 0.0 {
+            parts.push((&p.light, TUBE.0, [done, 1.0, 1.0], false));
+        }
+        for i in 0..4 {
+            let up = if k == 1 && i == 0 { LIFT } else { 0.0 };
+            let at = [BAYS[0] + BAYS[1] * i as f32, BAYS[2] + up, 0.0];
+            let full = !off && i != 2;
+            parts.push((match (full, off && i == 3) { (true, _) if up > 0.0 => &p.raised, (true, _) => &p.full, (_, true) => &p.wanted, _ => &p.empty }, at, one, false));
+            let n = if full { NECK } else { PLATE_NECK };
+            let at = add(at, [n[0], n[1], 0.0]);
+            parts.push((if off { &p.ring_dim } else { &p.ring }, at, one, false));
+            if full {
+                parts.push((&p.filled, at, one, false));
+            }
+        }
+        parts.push((if off { &p.ring_dim } else { &p.ring }, OUTPUT, one, false));
+        let parts: Vec<_> = parts.into_iter().map(|(m, at, size, loaded)| (m, moved(m, at, size), loaded)).collect();
         let of = |v: &[Point], t: &[u32]| [0, 1, 2].map(|k| v[t[k] as usize]);
-        for (m, v) in &parts {
-            for t in m.indices[..m.solid_indices].chunks(3).filter(|t| done > 0.0 || !m.loaded.contains(&(t[0] as usize))) {
+        for (m, v, loaded) in &parts {
+            for t in m.indices[..m.solid_indices].chunks(3).filter(|t| *loaded || !m.loaded.contains(&(t[0] as usize))) {
                 canvas.triangle(&cam, of(v, t), Cull::Back, true, &|p, f| shade(p, f, cam.eye, true));
             }
         }
-        let flat = |center: V3, half: [f32; 2]| Screen { center, right: [1.0, 0.0, 0.0], up: [0.0, 1.0, 0.0], half };
-        draw_screen(&mut canvas, &cam, &flat([0.0; 3], PRINTER_SHEET), &|_, v, _| [0.016, 0.022 - v * 0.004, 0.034 - v * 0.008, 1.0]);
-        if done > 0.0 {
-            let slot = add(top, p.hood.muzzle);
-            draw_screen(&mut canvas, &cam, &flat(add(slot, [0.0, 0.055 * done - 0.03, 0.0]), [0.06, 0.045]), &|u, v, r| {
+        if k == 1 {
+            let s = Screen { center: WINDOW.0, right: [1.0, 0.0, 0.0], up: [0.0, 1.0, 0.0], half: WINDOW.1 };
+            draw_screen(&mut canvas, &cam, &s, &|u, v, r| {
                 let c = cat(u, v, r);
                 [c[0], c[1], c[2], 1.0]
             });
         }
-        for (m, v) in &parts {
+        for (m, v, _) in &parts {
             for cull in [Cull::Front, Cull::Back] {
                 for t in m.indices[m.solid_indices..].chunks(3) {
                     canvas.triangle(&cam, of(v, t), cull, false, &|p, f| shade(p, f, cam.eye, false));
                 }
             }
         }
-        let text = Text::new(font, ["?", "3", "1"][k], 200.0);
-        let s = p.hood.name_screen;
-        draw_screen(&mut canvas, &cam, &Screen { center: add(s.center, top), ..s }, &|u, v, ratio| {
-            let k = text.h as f32 / 1.9;
-            [0.6, 0.9, 1.0, text.at(u * ratio * k + text.w as f32 / 2.0, v * k + text.h as f32 / 2.0)]
-        });
         canvas.copy_to(&mut sheet, [W * k, 0]);
-        sheet.write(font, ["not set up", "at 60 %", "from the side"][k], 24.0, [W * k + 30, H - 42], [0.26, 0.29, 0.34]);
+        sheet.write(font, name, 24.0, [W * k + 30, H - 42], [0.26, 0.29, 0.34]);
     }
     sheet.save(&folder.join("printer.png"));
 }

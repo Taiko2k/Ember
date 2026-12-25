@@ -314,21 +314,29 @@ In the headset:
 ### The photo printer
 
 Without a headset: `python3 -B -m unittest discover -s scaffolds/comfy-printer/tests` and `cargo test -p halcyon-host
-scaffolds_tests` use a stand-in for ComfyUI. `cargo run -p halcyon-models --example preview -- DIR` draws the body.
+scaffolds_tests` use a stand-in for ComfyUI, and `cargo test -p halcyon-host deck_tests` tries the body's parts.
+With a GPU, `HALCYON_GIZMO_OUT=DIR cargo test -p halcyon-host photo_printer_pictures -- --ignored` draws it as the headset
+does, in every state and during a launch, and `cost_of_the_photo_printer -- --ignored --nocapture` measures it.
 
-- [ ] Take the photo printer from the drawer on a profile without ComfyUI: "?" on the flag, and "Ask the agent".
+- [ ] Take the photo printer from the drawer on a profile without ComfyUI: the machine is dark, with an amber "?" in the window and the count, only Comfy is lit, and "Ask the agent" is open beside it.
 - [ ] Press it with a cloud agent chosen: it looks for an installation, then asks whether to use one or set one up. Answer by voice.
-- [ ] Drag ComfyUI's folder onto the environment node: the printer starts it and shows its models.
-- [ ] The body looks right from the front, the side and above, in the hand too. Text is sharp, and frames aren't late.
-- [ ] Print by button, and by holding A and speaking to it. A text file on the prompt node works too.
-- [ ] The tube fills, the flag counts down, and each picture rises out of the slot and flies to its place.
-- [ ] Choose another Shape with the settings button: the next print has it.
-- [ ] Queue several and take one out above the printer.
+- [ ] Drop ComfyUI's folder anywhere on the Comfy cartridge, then once more by a wire to its ring: the printer starts it and shows its models.
+- [ ] The body looks right from the front, the side and above, in the hand too. Text is sharp and lies on its parts, and frames aren't late.
+- [ ] It turns freely in the hand. Let go with its back to you, it turns around; seen from the side, it stays.
+- [ ] Press each cartridge: it rises, and its callout opens on the left with a line to it. A second press, or another one, closes it. The small empty bay is as easy to hit.
+- [ ] The menu button is easy to hit, and never Print by mistake.
+- [ ] Print by button, and by holding A and speaking to it. A text file on the Prompt cartridge works too.
+- [ ] The picture develops in the window (ComfyUI's preview), the tube fills and the number counts down.
+- [ ] Each picture is shot out to the right within a second, never towards you, and is a file like any other then. It can be caught on its way.
+- [ ] Several in a row lie over each other like cards and don't push the printer away. With things on its right, they land elsewhere.
+- [ ] The slot, the bolt and the recoil feel right together.
+- [ ] Choose another Shape with the menu button: the next print has it.
+- [ ] Queue several, press the number, and take one out of the list.
 - [ ] The prompt above a print is readable. "Change prompt" opens it; "Print again" prints the new one.
-- [ ] Drag a print onto the Picture node: the same settings, another seed.
+- [ ] Drag a print onto the Picture cartridge: the same settings, another seed.
 - [ ] Open models and Open outputs open Files on the dashboard.
 - [ ] Make a print fail (stop ComfyUI in the middle): the agent is offered, and hears of it only after a press.
-- [ ] On SteamVR, which has no 3D body: the flag, controls and queue still show.
+- [ ] On SteamVR, which has no 3D body: the sheet with its flag, controls and queue still works, and pictures come out beside it.
 
 ## SteamVR headset checks
 

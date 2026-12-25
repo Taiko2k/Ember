@@ -350,14 +350,14 @@ impl LaserLayer {
                     &[],
                 );
                 d.cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::GRAPHICS, self.object_layout, 0, &[self.set, set], &[]);
-                let model = models.iter().find(|m| m.picture == s.panel);
-                let pc = PushConstants::of(s.model, Vec4::new(s.uv[0], s.uv[1], s.opacity, if model.is_some() { 1.0 } else { 0.0 }));
+                let screen = models.iter().any(|m| m.picture == s.panel);
+                let pc = PushConstants::of(s.model, Vec4::new(s.uv[0], s.uv[1], s.opacity, if screen { 1.0 } else { 0.0 }));
                 let bytes = std::slice::from_raw_parts(&pc as *const _ as *const u8, size_of::<PushConstants>());
                 d.cmd_push_constants(cmd, self.object_layout, vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT, 0, bytes);
-                d.cmd_set_depth_write_enable(cmd, model.is_some());
+                d.cmd_set_depth_write_enable(cmd, screen);
                 d.cmd_draw(cmd, 6, 1, 0, 0);
-                if let Some(m) = model {
-                    meshes.record_glass(cmd, extent, m);
+                if screen {
+                    models.iter().filter(|m| m.picture == s.panel).for_each(|m| meshes.record_glass(cmd, extent, m));
                     d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, self.pipes.object);
                     d.cmd_set_depth_test_enable(cmd, true);
                 }

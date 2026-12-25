@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 
 use glam::Vec3;
 
-use super::printer::{NEXT_S, RISE_S};
 use super::desk::{After, Did};
 use super::drag::resting;
 use super::gizmo::{Ask, Design, FLASH_S, Gizmo, Goal, Maker, Needs, STOP, Say, Setting, Takes, Value};
@@ -243,15 +242,43 @@ impl Files {
         let (Node::Input(i), now) = (node, self.now) else { return };
         let Some(input) = self.gizmo(id).and_then(|g| g.inputs.get(i)) else { return };
         let title = input.design.label.clone();
+        let machine = self.objects.get(&id).is_some_and(|o| super::printer::deck(o).is_some());
+        if machine && self.menu.as_ref().is_some_and(|(of, m)| *of == id && m.alone == Some(i)) {
+            self.close_menu();
+            return self.feel.push(Feel::Click(hand));
+        }
+        let Some(input) = self.gizmo(id).and_then(|g| g.inputs.get(i)) else { return };
         let menu = match input.design.takes {
+            Takes::Text if machine && input.set() => {
+                let written = if let Value::Text(t) = &input.value { Some(t.clone()) } else { None };
+                let edits = written.is_some();
+                let text = written.unwrap_or_else(|| input.short());
+                Some(Menu::alone(i, Panel::Shows { title, text, edits, clears: true }, None, 0, now))
+            }
             Takes::Text => {
                 let text = if let Value::Text(t) = &input.value { t.clone() } else { String::new() };
-                Some(Menu::alone(i, Panel::Text { title, confirm: "Set".into(), start: None }, Some(TextBox::prose(&text, false)), 1, now))
+                let mut text = TextBox::prose(&text, false);
+                if machine {
+                    text.message = Some(("Say it with B, type, or drop a text file".into(), false));
+                }
+                Some(Menu::alone(i, Panel::Text { title, confirm: "Set".into(), start: None }, Some(text), 1, now))
             }
             Takes::Choice if !input.choices.is_empty() => {
                 let at = input.choices.iter().position(|c| Some(&c.id) == input.chosen.as_ref()).unwrap_or(0);
                 let picks = Picks { chosen: input.chosen.clone(), ..Picks::default() };
                 Some(Menu::alone(i, Panel::Choices { title, choices: input.choices.clone(), picks }, None, at, now))
+            }
+            // Its cartridge comes up like the others.
+            Takes::File | Takes::Files | Takes::Folder if machine => {
+                let folder = input.design.takes == Takes::Folder;
+                let what = if folder { "its folder".to_owned() } else { format!("a {} file", input.design.extensions.first().map_or("picture", |e| e.as_str())) };
+                let how = format!("Drop {what} on it, or draw a line from its ring.");
+                let text = match &input.short()[..] {
+                    "" if folder => format!("It is ready. For another one: {}", how.replacen('D', "d", 1)),
+                    "" => format!("Nothing is in it. {how}"),
+                    name => name.to_owned(),
+                };
+                Some(Menu::alone(i, Panel::Shows { title, text, edits: false, clears: !folder && input.set() }, None, 0, now))
             }
             _ => None,
         };
@@ -489,7 +516,7 @@ impl Files {
         let now = self.now;
         let about = match &say {
             Say::Options { object, .. } | Say::Needs { object, .. } | Say::Set { object, .. } | Say::Progress { object, .. } | Say::Failed { object, .. }
-            | Say::Crop { object, .. } | Say::Live { object, .. } | Say::Board { object, .. } | Say::Picture { object, .. } | Say::Queue { object, .. } => Some(*object),
+            | Say::Crop { object, .. } | Say::Live { object, .. } | Say::Board { object, .. } | Say::Picture { object, .. } | Say::Preview { object, .. } | Say::Queue { object, .. } => Some(*object),
             Say::Question { object, .. } | Say::Settings { object, .. } | Say::Task { object, .. } | Say::Adopt { object, .. } => Some(*object),
             Say::Result { .. } | Say::Made { .. } | Say::Open { .. } | Say::Make { .. } | Say::Offers { .. } => None,
         };
@@ -574,9 +601,25 @@ impl Files {
                 }
             }
             Say::Board { object, board } => self.gizmo(object).unwrap().board = Some(*board),
-            Say::Queue { object, bars } => self.gizmo(object).unwrap().bars = bars,
+            Say::Queue { object, bars } => {
+                let busy = self.menu.as_ref().is_some_and(|m| m.0 == object);
+                let g = self.gizmo(object).unwrap();
+                // Why something went wrong is in the list: that opens by itself.
+                let failed = |b: &super::gizmo::Bar| b.doing == super::gizmo::Doing::Failed;
+                let new = bars.iter().any(|b| failed(b) && !g.bars.iter().any(|o| o.id == b.id && failed(o)));
+                g.bars = bars;
+                if let Some(m) = &mut g.machine {
+                    m.queue |= new && !busy && g.needs.is_none();
+                }
+            }
             Say::Picture { object, png, size } => {
                 let new = (!png.is_empty()).then(|| (self.icons.add_cover(png), size));
+                if let Some((old, _)) = std::mem::replace(&mut self.gizmo(object).unwrap().picture, new) {
+                    self.icons.drop_cover(&old);
+                }
+            }
+            Say::Preview { object, picture } => {
+                let new = picture.map(|p| (self.icons.add_picture(p.0.clone()), p.0.size().into()));
                 if let Some((old, _)) = std::mem::replace(&mut self.gizmo(object).unwrap().picture, new) {
                     self.icons.drop_cover(&old);
                 }
@@ -626,9 +669,9 @@ impl Files {
         b.pos + way * (b.half.x + BESIDE + (n % 4) as f32 * LINE).min(REACH * 0.6) + Vec3::Y * (n / 4 % 3) as f32 * LINE
     }
 
-    fn come_out(&mut self, id: u32, hand: usize, files: Vec<PathBuf>, caption: &str) {
+    pub(super) fn come_out(&mut self, id: u32, hand: usize, files: Vec<PathBuf>, caption: &str) {
         let (now, eye) = (self.now, self.eye);
-        let Some((from, rot, slot)) = self.objects.get(&id).map(|o| (o.body.pos, o.body.shown_rot(eye), super::printer::slot(o).map(|s| o.body.place(s, eye)))) else { return };
+        let Some(from) = self.objects.get(&id).map(|o| o.body.pos) else { return };
         let mut new = Vec::new();
         for f in files {
             // Those that come out of files lie beside them, one over the other.
@@ -638,16 +681,12 @@ impl Files {
             let to = self.beside(id, hand, n);
             let o = self.objects.get_mut(&object).unwrap();
             o.body.state = State::Arriving { to };
-            if let Some(slot) = slot {
-                (o.body.pos, o.body.rot) = (slot - Vec3::Y * o.body.half.y, rot);
-                o.body.rising = Some((now + new.len() as f64 * NEXT_S, RISE_S, slot));
-            }
             o.caption = (!caption.trim().is_empty()).then(|| caption.trim().to_owned());
+            self.shoot_out(id, object);
             new.push(object);
         }
         log::info!("[files] {} results came out of object {id}", new.len());
         if let Some(g) = self.gizmo(id) {
-            g.printed = now + RISE_S + new.len().saturating_sub(1) as f64 * NEXT_S;
             g.last = new.clone();
             self.deliver(id, &new, true);
         }
@@ -697,7 +736,7 @@ impl Files {
                         if new {
                             let b = &mut self.objects.get_mut(r).unwrap().body;
                             b.state = State::Arriving { to: at };
-                            b.leave(b.rising.map_or(now, |(from, long, _)| from + long) + 0.35);
+                            b.leave(b.shot.as_ref().map_or(now, |s| s.start + super::object::Shot::OVER) + 0.35);
                         }
                     }
                 }

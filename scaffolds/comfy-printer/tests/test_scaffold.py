@@ -187,6 +187,21 @@ class Printing(Case):
         app.stop()
         self.assertEqual(app.process.returncode, 0)
 
+    def test_the_picture_is_seen_while_it_develops(self):
+        fake = self.comfy()
+        fake.previews = True
+        app = self.halcyon(fake)
+        app.take()
+        app.wait("options", object="p1")
+        app.send("spoken", job="j1", object="p1", text="a fox")
+        app.wait("result", job="j1", object="p1")
+        self.assertEqual(fake.asked_for["preview_method"], "latent2rgb")
+        shown = [m for m in app.all if m["type"] == "progress" and "preview" in m]
+        self.assertGreater(len(shown), 5)
+        self.assertEqual(len({m["preview"] for m in shown}), 1)
+        self.assertTrue(all(m["fraction"] and m["preview"].startswith(app.temp + os.sep) for m in shown))
+        self.assertEqual(len(os.listdir(app.temp)), 1)
+
     def test_two_printers_and_the_order(self):
         fake = self.comfy()
         fake.old_combo = False

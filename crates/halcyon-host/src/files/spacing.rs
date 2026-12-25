@@ -353,6 +353,14 @@ impl Files {
                 }
             }
         }
+        // So do pictures that a machine has dealt.
+        for (id, o) in &self.objects {
+            let Some(dealt) = o.dealt else { continue };
+            let first = self.objects.iter().find(|(_, o)| o.dealt == Some(dealt)).map_or(*id, |f| *f.0);
+            items.iter_mut().filter(|i| i.id == *id).for_each(|i| i.group = first);
+            // And it does not make way for them.
+            items.iter_mut().filter(|i| i.id == dealt.0 && i.role == Role::Free).for_each(|i| i.role = Role::Still);
+        }
         for k in 0..items.len() {
             let group = items[k].group;
             if items[k].role == Role::Free && items.iter().any(|i| i.group == group && i.role != Role::Free) {

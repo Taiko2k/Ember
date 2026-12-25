@@ -215,6 +215,8 @@ pub enum Say {
     Board { object: u32, board: Box<Board> },
     /// For its board, as PNG; without data there is none.
     Picture { object: u32, png: Vec<u8>, size: (u32, u32) },
+    /// How what it makes looks so far, or no longer.
+    Preview { object: u32, picture: Option<Developing> },
     /// All it works on, for the stack above it. The first one is next to it.
     Queue { object: u32, bars: Vec<Bar> },
     /// Temporary files, which become objects.
@@ -229,6 +231,23 @@ pub enum Say {
     Crop { object: u32, picture: Option<crop::Picture> },
     /// The answer to [`Ask::Live`].
     Live { object: u32, number: u64, pixels: Option<crop::Pixels> },
+}
+
+/// A picture that isn't finished.
+#[derive(Clone)]
+pub struct Developing(pub std::sync::Arc<halcyon_ui::render::Picture>);
+
+impl std::fmt::Debug for Developing {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "Developing({:?})", self.0.size())
+    }
+}
+
+/// Each is another one.
+impl PartialEq for Developing {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
 }
 
 /// Who makes gizmos work. No call may wait: they come from the frame loop.
@@ -343,15 +362,15 @@ pub struct Gizmo {
     pub bars: Vec<Bar>,
     /// What can be set on one without a board.
     pub options: Vec<Setting>,
-    /// When the last picture has left it, for a printer.
-    pub printed: f64,
+    /// It is a printer with a 3D body.
+    pub machine: Option<Box<super::printer::Machine>>,
 }
 
 impl Gizmo {
     pub fn new(maker: usize, design: Design, extra: Extra) -> Self {
         let inputs = design.inputs.iter().map(|d| Input { design: d.clone(), value: Value::None, choices: Vec::new(), chosen: None, from: None, moves: false, flash: 0.0 }).collect();
         let pane = (design.id == crop::CROP).then(crop::Pane::default);
-        Self { maker, design, extra, inputs, pane, goal: Goal::Middle, needs: None, busy: None, jobs: Vec::new(), results: 0, last: Vec::new(), crop: None, gun: None, legend: Default::default(), board: None, picture: None, bars: Vec::new(), options: Vec::new(), printed: f64::NEG_INFINITY }
+        Self { maker, design, extra, inputs, pane, goal: Goal::Middle, needs: None, busy: None, jobs: Vec::new(), results: 0, last: Vec::new(), crop: None, gun: None, legend: Default::default(), board: None, picture: None, bars: Vec::new(), options: Vec::new(), machine: None }
     }
 
     /// What its design says about the buttons.

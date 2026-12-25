@@ -227,6 +227,9 @@ enum Part {
     Crop(crop::Handle),
     FolderUp,
     Save,
+    /// The button of a machine, and the count of its queue.
+    Print,
+    Queue,
     /// Of a player.
     Player(look::player::Button),
     /// The button of a bar in the stack above a gizmo.
@@ -299,6 +302,12 @@ struct Object {
     stack: Option<Stack>,
     /// The flag as it was last drawn.
     flag: Option<printer::Flag>,
+    /// What is written on a machine now.
+    deck: Option<look::deck::Deck>,
+    /// The machine that has shot it out, and its cards that this is one of, until a hand takes it.
+    dealt: Option<(u32, u32)>,
+    /// Another one lies over it, so its words are not shown.
+    covered: bool,
     /// Its kind as the disk has it.
     asked_kind: Option<Kind>,
     /// An app was asked to move its files.
@@ -333,7 +342,7 @@ impl Object {
     fn face(&self, now: f64, glow: &dyn Fn(Node) -> Glow, lit: Option<usize>) -> Option<Face> {
         let Stuff::Gizmo(g) = &self.stuff else { return None };
         // A gun has another one.
-        if g.gun.is_some() {
+        if g.gun.is_some() || g.machine.is_some() {
             return None;
         }
         Some(Face::new(g, now, glow, lit))
@@ -342,16 +351,19 @@ impl Object {
     /// The upper end of what is above it, from its middle, m.
     fn top(&self) -> f32 {
         let sheet = self.body.half.y + printer::rise(self);
-        self.stack_above(None).map_or(sheet, |(stack, at)| at.y + stack.half_m().y).max(self.body.around.map_or(0.0, |a| a.1.y))
+        self.stack_above(None).filter(|_| printer::deck(self).is_none()).map_or(sheet, |(stack, at)| at.y + stack.half_m().y).max(self.body.around.map_or(0.0, |a| a.1.y))
     }
 
     /// What a gizmo works on, or what files were made from, and where the middle of that is for [`Body::place`].
     fn stack_above(&self, lit: Option<u64>) -> Option<(Stack, Vec3)> {
         let stack = match (&self.stuff, &self.caption) {
             (Stuff::Gizmo(g), _) => Stack::new(&g.bars, lit)?,
-            (_, Some(text)) if !self.menu_proxy => Stack::caption(text, self.expanded),
+            (_, Some(text)) if !self.menu_proxy && !self.covered && self.body.shot.is_none() => Stack::caption(text, self.expanded),
             _ => return None,
         };
+        if printer::deck(self).is_some() {
+            return printer::queue(self, &stack).map(|at| (stack, at));
+        }
         let at = stack.center(self.body.half + Vec2::Y * printer::rise(self)).extend(0.0);
         Some((stack, at))
     }
@@ -423,8 +435,8 @@ impl Object {
             page,
             lit,
             node_lit,
-            node: self.body.real(),
-            dots: self.body.real().then_some(dots),
+            node: self.body.real() && self.body.shot.is_none(),
+            dots: (self.body.real() && self.body.shot.is_none()).then_some(dots),
             settings: None,
             mark: matches!(self.stuff, Stuff::Folder(_) | Stuff::Text(_)).then_some(Mark::Transient),
             joins: false,
@@ -449,6 +461,9 @@ impl Object {
         if self.gun().is_some() {
             gun::shape_body(&mut self.body);
         }
+        if let Stuff::Gizmo(g) = &self.stuff {
+            printer::shape_body(&mut self.body, g);
+        }
     }
 
     /// Files that have to stay while it is there.
@@ -468,6 +483,9 @@ impl Object {
     /// Its menu and the panel that is open from that, or a note. Where their centres are for
     /// [`Body::place`], and when they came.
     fn beside(&self, menu: Option<&Menu>) -> [Option<(Side, Vec3, f64)>; 2] {
+        if printer::deck(self).is_some() {
+            return printer::beside(self, menu);
+        }
         let (half, kind) = (self.body.half, self.about.kind);
         let dots = self.body.dots_at();
         let x = dots.x + DOTS_RADIUS_EM * EM;
@@ -897,6 +915,10 @@ impl Files {
 
     #[allow(clippy::too_many_arguments)]
     fn insert(&mut self, stuff: Stuff, files: Vec<PathBuf>, pos: Vec3, head: Option<Vec3>, state: State, now: f64, source: Option<(u32, PathBuf)>) -> u32 {
+        let mut stuff = stuff;
+        if let Stuff::Gizmo(g) = &mut stuff {
+            g.machine = (g.extra.printer && !self.flat_guns).then(Default::default);
+        }
         let id = self.next;
         self.next += 1;
         if self.objects.len() >= MAX_OBJECTS
@@ -945,6 +967,9 @@ impl Files {
             beside: [None, None],
             stack: None,
             flag: None,
+            deck: None,
+            dealt: None,
+            covered: false,
             asked_kind: None,
             moving: None,
             show: None,
@@ -1252,6 +1277,7 @@ impl Files {
             }
         }
         self.eye = head.unwrap_or(self.eye);
+        self.run_machines(dt);
         for o in self.objects.values_mut() {
             if o.body.step(now, dt, hands, head, floor) {
                 self.feel.push(Feel::Dismiss { hand: o.sent_by, pulse: false });
@@ -1348,6 +1374,8 @@ impl Files {
         for (id, o) in free {
             let round = o.body.on_round(at, limit, self.eye).filter(|_| !o.menu_proxy);
             // Close to it is not enough where a gizmo has another button.
+            let machine = printer::part(o, at, limit, self.eye, self.menu.as_ref().is_some_and(|m| m.0 == *id));
+            found.extend(machine.map(|(part, d)| ((*id, part), d)));
             let mut round = round.map(|(r, d, exact)| ((*id, if r == Round::Dots { Part::Dots } else { Part::Settings }), d, exact));
             if !o.menu_proxy && let Some((d, on)) = o.body.beside(at, Vec3::ZERO, o.body.half, self.eye).filter(|h| h.0 <= limit) {
                 let button = if o.text_box().is_some() && o.can_edit() {
@@ -1430,7 +1458,7 @@ impl Files {
                 let moved = match (&mut self.menu, part) {
                     (Some((_, m)), Part::Item(i)) if m.second.is_none() => m.hover_item(i),
                     (Some((_, m)), Part::Answer(i)) => m.hover_answer(i),
-                    (_, Part::Dots | Part::Settings | Part::Button(_) | Part::FolderUp | Part::Save | Part::Player(_) | Part::Crop(_) | Part::Bar(_)) => true,
+                    (_, Part::Dots | Part::Settings | Part::Button(_) | Part::Print | Part::Queue | Part::FolderUp | Part::Save | Part::Player(_) | Part::Crop(_) | Part::Bar(_)) => true,
                     _ => false,
                 };
                 if moved {
@@ -1770,6 +1798,22 @@ impl Files {
         log::info!("[files] menu of object {id} opened");
     }
 
+    /// The list of what a machine works on, or away with it.
+    fn open_queue(&mut self, hand: usize, id: u32) {
+        if self.menu.as_ref().is_some_and(|m| m.0 == id) {
+            self.close_menu();
+        }
+        let Some(g) = self.gizmo(id) else { return };
+        let empty = g.bars.is_empty();
+        if let Some(m) = &mut g.machine {
+            m.queue = !m.queue && !empty;
+        }
+        if empty {
+            self.objects.get_mut(&id).unwrap().tell("Nothing is in its queue", false, self.now, NOTE_S);
+        }
+        self.feel.push(Feel::Click(hand));
+    }
+
     /// What can be done with it now.
     fn menu_items(&self, id: u32) -> Vec<Item> {
         let moving = self.moves(id);
@@ -1850,7 +1894,9 @@ impl Files {
     /// An editable sheet must be directly under the laser to receive dictation.
     pub fn aimed_text(&self, hand: usize) -> Option<(u32, u64)> {
         // Text sheets use the whole front as their cursor-placement button.
-        if self.on_node[hand].is_some() || self.on_part[hand].is_some_and(|(_, part)| part != Part::Button(0)) {
+        // On a machine the nodes are large, and one speaks to all of it.
+        let node = self.on_node[hand].filter(|(id, _)| self.objects.get(id).is_none_or(|o| printer::deck(o).is_none()));
+        if node.is_some() || self.on_part[hand].is_some_and(|(_, part)| !matches!(part, Part::Button(0) | Part::Print | Part::Queue)) {
             return None;
         }
         let id = self.over[hand]?;
@@ -1970,6 +2016,15 @@ impl Files {
             menu.interacted = now;
         }
         match (part, &mut self.menu) {
+            (Part::Print, _) => self.activate(hand, id),
+            (Part::Queue, _) => self.open_queue(hand, id),
+            (Part::Dots, Some((open, m))) if *open == id && m.alone.is_none() && printer::deck(&self.objects[&id]).is_some() => {
+                self.close_menu();
+                self.feel.push(Feel::Click(hand));
+            }
+            // It has one button for both.
+            (Part::Dots, _) if printer::deck(&self.objects[&id]).is_some() && self.objects[&id].has_settings() => self.open_settings(hand, id, false),
+            (Part::Dots, _) if printer::deck(&self.objects[&id]).is_some() => self.open_menu(hand, id),
             (Part::Dots | Part::Settings, Some((open, m))) if *open == id && m.settings.is_some() == (part == Part::Settings) => {
                 self.close_menu();
                 self.feel.push(Feel::Click(hand));
@@ -2332,6 +2387,9 @@ impl Files {
         if let Some(at) = o.aim_strip(i) {
             return Some(o.body.place(at, self.eye));
         }
+        if let Some(at) = printer::button(o, i) {
+            return Some(o.body.place(at, self.eye));
+        }
         let f = o.face(self.now, &|_| Glow::Idle, None)?;
         Some(o.body.place(f.button_center(i)?.extend(if f.crop.is_some() { o.body.gap } else { 0.0 }), self.eye))
     }
@@ -2442,7 +2500,9 @@ impl Files {
             if let Some(c) = view.face.as_mut().and_then(|f| f.crop.as_mut()) {
                 c.lit.clone_from(&handles);
             }
-            let fresh = (o.drawn.as_ref() != Some(&view)).then(|| self.look.sheets(&view));
+            let part = self.on_part.iter().flatten().find(|p| p.0 == id).map(|p| p.1);
+            let deck = printer::view(o, &glow, part, menu, now);
+            let fresh = (deck.is_none() && o.drawn.as_ref() != Some(&view)).then(|| self.look.sheets(&view));
             let over_keyboard = self.keyboard_rays.iter().flatten().any(|(ray, distance)| {
                 o.body.beside(*ray, Vec3::ZERO, o.body.half, eye).is_some_and(|(t, _)| t < *distance)
             });
@@ -2456,6 +2516,10 @@ impl Files {
                 let gun = gun::sheets(o, face, &mut self.look, eye, now);
                 (lists, stands) = (gun.0, Some(gun.1));
             }
+            if let Some(deck) = deck {
+                let deck = printer::sheets(o, deck, &mut self.look, eye, now);
+                (lists, stands) = (deck.0, Some(deck.1));
+            }
             for k in 0..SHEETS {
                 let panel = PanelId(id * PANELS + k);
                 if o.menu_proxy {
@@ -2463,7 +2527,7 @@ impl Files {
                 } else if alpha < 1.0 {
                     opacity.insert(panel, alpha);
                 }
-                let placement = Placement::Stage(proto_pose(o.body.pos + rot * Vec3::Z * (k as f32 - 1.0) * o.body.gap, rot));
+                let placement = Placement::Stage(proto_pose(o.body.pos + rot * Vec3::Z * (k as f32 - 1.0) * o.body.gap * o.body.scale, rot));
                 let placement = stands.map_or(placement, |s| Placement::Stage(proto_pose(s[k as usize].0, s[k as usize].1)));
                 out.panels.push(match lists[k as usize].take() {
                     Some(display) => PanelUpdate::Set { id: panel, desc: PanelDesc { width_m: look::width_m(&display), placement, display, interactive: false, accepts: Vec::new() } },
@@ -2472,7 +2536,10 @@ impl Files {
             }
             o.drawn = Some(view);
             self.stage.draw(id, o, eye, alpha, &self.on_part, &mut self.look, &mut out, &mut opacity);
-            for (k, new) in o.beside(menu).into_iter().enumerate() {
+            for (k, mut new) in o.beside(menu).into_iter().enumerate() {
+                if menu.is_none() && let Some((Side { content: look::Content::Asks { lit, .. }, .. }, ..)) = &mut new {
+                    *lit = button;
+                }
                 let panel = PanelId(id * PANELS + SHEETS + k as u32);
                 let Some((side, center, since)) = new else {
                     if o.beside[k].take().is_some() {
@@ -2569,6 +2636,8 @@ pub fn family(panel: PanelId) -> u64 {
     u64::from(panel.0 / PANELS) * 2 + 2
 }
 
+#[cfg(test)]
+mod deck_tests;
 #[cfg(test)]
 mod pictures;
 #[cfg(test)]

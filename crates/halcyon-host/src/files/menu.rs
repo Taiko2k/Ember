@@ -71,6 +71,9 @@ pub enum Panel {
     /// Cancel, and `confirm`, which is preselected.
     Text { title: String, confirm: String, start: Option<String> },
     Choices { title: String, choices: Vec<Choice>, picks: Picks },
+    /// What a gizmo has been given, or how to give it something. `clears`: it can be taken out.
+    /// `edits`: it is a text that can be written anew.
+    Shows { title: String, text: String, edits: bool, clears: bool },
 }
 
 /// How things stand with some choices, by their ids.
@@ -368,6 +371,7 @@ impl Menu {
         match self.panel() {
             Some(Panel::Confirm { .. } | Panel::Text { .. }) => 2,
             Some(Panel::Choices { choices, .. }) => choices.len(),
+            Some(Panel::Shows { clears, .. }) => 1 + usize::from(*clears),
             None => 0,
         }
     }
@@ -441,6 +445,14 @@ impl Menu {
         match self.panel() {
             Some(Panel::Text { .. }) if at == 1 => self.chosen(self.text.as_ref().map(TextBox::text)),
             Some(Panel::Confirm { .. }) if at == 1 => self.chosen(None),
+            Some(Panel::Shows { .. }) if at == 1 => self.chosen(Some(String::new())),
+            Some(Panel::Shows { title, text, edits: true, .. }) => {
+                let (panel, text) = (Panel::Text { title: title.clone(), confirm: "Set".into(), start: None }, TextBox::prose(text, false));
+                self.text = Some(text);
+                self.items[0].panel = Some(panel);
+                self.second = Some(Place { at: 1, first: 0 });
+                Outcome::Moved
+            }
             Some(Panel::Choices { choices, picks, .. }) => {
                 let choice = choices.get(at).map(|c| c.id.clone());
                 if choice.as_ref().is_some_and(|c| picks.dim.contains(c)) {

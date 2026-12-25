@@ -75,6 +75,7 @@ class Task:
         self.said = None         # the last progress, so as not to repeat it
         self.server = None
         self.job = None
+        self.preview = None      # the file with how the picture looks so far
 
 
 class App(Finder):
@@ -111,13 +112,35 @@ class App(Finder):
             except OSError:
                 pass   # Halcyon is gone; stdin will say so too
 
-    def progress(self, task, fraction, text):
+    def progress(self, task, fraction, text, picture=None):
         with self.lock:
-            if task.over or task.said == (fraction, text):
+            if task.over or task.said == (fraction, text) and picture is None:
                 return
             task.said = (fraction, text)
+            shown = {}
+            if picture is not None:
+                try:
+                    shown = {"preview": self.keep_preview(task, picture)}
+                except OSError:
+                    pass   # it can do without
             self.send("progress", task.object, job=task.id, fraction=fraction, text=text,
-                      **({"label": task.label} if task.label else {}))
+                      **({"label": task.label} if task.label else {}), **shown)
+
+    def keep_preview(self, task, picture):
+        """Halcyon may be reading the last one, so that is replaced as a whole."""
+        task.preview = task.preview or os.path.join(self.temp, f".{uuid.uuid4().hex}.preview")
+        with open(task.preview + ".part", "wb") as file:
+            file.write(picture)
+        os.replace(task.preview + ".part", task.preview)
+        return task.preview
+
+    @staticmethod
+    def drop_preview(task):
+        if task.preview:
+            try:
+                os.remove(task.preview)
+            except OSError:
+                pass
 
     @staticmethod
     def describe(task, text, stem=""):
@@ -133,6 +156,7 @@ class App(Finder):
                 return False
             task.over = True
             self.tasks.pop(task.id, None)
+            self.drop_preview(task)
             self.send(kind, task.object, job=task.id, **fields)
             self.lock.notify_all()
             return True
@@ -486,6 +510,7 @@ class App(Finder):
                 return
             task.over = True
             self.tasks.pop(task.id, None)
+            self.drop_preview(task)
             self.lock.notify_all()
             server, job = task.server, task.job
         if job and server.forget(job):
@@ -703,7 +728,7 @@ class App(Finder):
         server = self.need_server(task)
         graph, seeds, stem, number = prepare(server)
         job = Job(
-            lambda fraction, text: self.progress(task, fraction, text),
+            lambda *step: self.progress(task, *step),
             lambda entry, error: self.finished(task, stem, number, entry, error),
         )
         with self.lock:

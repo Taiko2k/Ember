@@ -161,6 +161,8 @@ pub struct ModulePanels {
     pub window_shadows: Vec<super::window_shadow::Host>,
     /// Panels of file objects that are not opaque.
     pub file_opacity: std::collections::HashMap<PanelId, f32>,
+    /// Those that are not in their own size.
+    pub file_scale: std::collections::HashMap<PanelId, f32>,
     /// File objects are drawn into the lasers layer ([`Self::objects`]) instead of being layers of
     /// their own: there can be many, and each layer costs the runtime time in every frame.
     pub files_in_scene: bool,
@@ -234,6 +236,7 @@ impl ModulePanels {
             window_control_families: Vec::new(),
             window_shadows: Vec::new(),
             file_opacity: Default::default(),
+            file_scale: Default::default(),
             map: BTreeMap::new(),
             files_in_scene: false,
             covered: (0.0, None),
@@ -618,10 +621,11 @@ impl ModulePanels {
                 let i = s.chain.acquired.or(s.chain.last)?;
                 let near = near[&crate::files::family(key.1)];
                 let Layer::Panel { size, used, .. } = s.layer(0, false) else { return None };
+                let scale = self.file_scale.get(&key.1).copied().unwrap_or(1.0);
                 let draw = ObjectDraw {
                     image: s.chain.images[i],
                     view: s.chain.views[i],
-                    model: Mat4::from_scale_rotation_translation(Vec3::new(size.0 / 2.0, size.1 / 2.0, 1.0), s.rot, s.pos),
+                    model: Mat4::from_scale_rotation_translation(Vec3::new(size.0 / 2.0 * scale, size.1 / 2.0 * scale, 1.0), s.rot, s.pos),
                     uv: [used.0 as f32 / s.chain.extent.width as f32, used.1 as f32 / s.chain.extent.height as f32],
                     opacity: 1.0,
                     panel: key.1,

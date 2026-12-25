@@ -96,6 +96,11 @@ impl Stack {
         Vec2::new(0.0, gizmo.y + ABOVE / PX * EM + self.half_m().y)
     }
 
+    /// How far its centre is above that of the first bar, m.
+    pub fn above_first(&self) -> f32 {
+        self.half_m().y - BAR * 0.5 / PX * EM
+    }
+
     fn bar(&self, i: usize) -> Rect {
         Rect::new(0.0, self.size().y - BAR - i as f32 * (BAR + BAR_GAP), SIZE.x, BAR)
     }

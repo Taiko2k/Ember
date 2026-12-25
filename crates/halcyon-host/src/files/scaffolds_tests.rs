@@ -84,6 +84,11 @@ for line in sys.stdin:
             say("error", job=m["job"], object=o, text="There is no fire", detail="", inputs=["home"])
         elif words == "wait":
             say("progress", job=m["job"], object=o, fraction=0.5, text="Step 1 of 2", label="a slow pot")
+        elif words.startswith("show "):
+            seen = os.path.join(out, "seen")
+            with open(words[5:], "rb") as a, open(seen, "wb") as b:
+                b.write(a.read())
+            say("progress", job=m["job"], object=o, fraction=0.5, preview=seen)
         elif words == "ask":
             say("question", ask="q", object=o, title="Really?", fields=[], actions=[{"id": "yes", "label": "Yes"}, {"id": "no", "label": "No"}])
             say("progress", job=m["job"], object=o, fraction=None, text="Asking")
@@ -154,17 +159,47 @@ fn what_is_said_to_a_gizmo_is_made_at_once_and_stays_on_the_result() {
     r.until(|f| pots(f).len() == 1);
     let pot = pots(&r.files)[0];
     assert_eq!(r.files.objects[&pot].caption.as_deref(), Some("a blue pot"));
+    // It is shot out of the slot, to the right and never towards the face, and then stands beside the machine.
+    let (machine, eye) = (r.body(id).clone(), Vec3::new(0.0, 1.6, 0.0));
+    let start = r.body(pot).shot.as_ref().unwrap().start;
+    let mut last = None;
+    while r.body(pot).shot.is_some() {
+        r.run(&[], 1);
+        let (b, t) = (r.body(pot), r.now - start);
+        let at = machine.rot.inverse() * (b.pos - machine.pos);
+        if t < 0.4 {
+            assert!(at.x < 0.06 && b.scale < 0.8, "still inside: {t} {at}");
+        }
+        if b.shot.is_some() {
+            assert!(b.ray(eye, (b.pos - eye).normalize()).is_none(), "nothing takes it on its way");
+        }
+        assert!(at.z < 0.1 && b.pos.distance(eye) > 0.8, "{t} {at}");
+        last = Some((t, at));
+    }
+    assert!(last.is_some_and(|(t, at)| (0.95..1.1).contains(&t) && at.x > 0.2), "{last:?}");
+    r.run(&[], 100);
     assert!(r.files.objects[&pot].stack_above(None).is_some(), "the words stand above it");
-    // It comes up out of the slot and then flies to its place.
-    let (slot, body) = (r.files.objects[&id].body.place(super::printer::slot(&r.files.objects[&id]).unwrap(), Vec3::new(0.0, 1.6, 0.0)), &r.files.objects[&pot].body);
-    assert!(body.rising.is_some() && (body.pos.x - slot.x).abs() < 1e-3 && body.pos.y < slot.y, "{:?} {slot:?}", body.pos);
-    let highest = (0..130).map(|_| { r.run(&[], 1); r.files.objects[&pot].body.pos.y }).fold(0.0, f32::max);
-    assert!(highest > slot.y + r.files.objects[&pot].body.half.y, "{highest}");
-    r.run(&[], 200);
-    let body = &r.files.objects[&pot].body;
-    assert!(body.rising.is_none() && body.state == super::object::State::Resting && (body.pos.x - slot.x).abs() > 0.1);
+    let body = r.body(pot);
+    assert!(body.scale == 1.0 && body.state == super::object::State::Resting);
     // Its setting goes to it.
     assert_eq!(gizmo(&r.files, id).options[0].label, "Heat");
+}
+
+#[test]
+fn a_picture_is_seen_while_it_is_made() {
+    let (mut r, id) = kiln();
+    std::fs::create_dir_all(&r.files.cache).unwrap();
+    let file = r.files.cache.join("so far.jpg");
+    super::pictures::hills(96, 64).save(&file).unwrap();
+    r.files.tell_gizmo(id, 1, &format!("show {}", file.display())).unwrap();
+    r.until(|f| gizmo(f, id).picture.is_some());
+    let (image, size) = gizmo(&r.files, id).picture.clone().unwrap();
+    assert!(size == (96, 64) && halcyon_ui::render::ImageSource::picture(&mut r.files.icons.clone(), &image).is_some());
+    // It ends with its job.
+    let (maker, bar) = (gizmo(&r.files, id).maker, gizmo(&r.files, id).bars[0].id);
+    r.files.makers[maker].ask(super::gizmo::Ask::Action { object: id, action: format!("{}{bar}", super::gizmo::STOP) });
+    r.until(|f| gizmo(f, id).picture.is_none());
+    assert!(halcyon_ui::render::ImageSource::picture(&mut r.files.icons.clone(), &image).is_none());
 }
 
 #[test]
@@ -173,9 +208,9 @@ fn work_is_a_queue_that_can_be_taken_out() {
     r.files.tell_gizmo(id, 1, "wait").unwrap();
     r.files.tell_gizmo(id, 1, "wait").unwrap();
     r.until(|f| gizmo(f, id).bars.len() == 2 && gizmo(f, id).bars.iter().all(|b| b.label == "a slow pot"));
-    assert_eq!(super::printer::flag(&r.files.objects[&id]).unwrap().0, super::printer::Flag::Queue(2));
+    assert_eq!(super::printer::Flag::of(gizmo(&r.files, id)), super::printer::Flag::Queue(2));
     let models = r.files.models();
-    assert_eq!(models.len(), 3, "a body, a hood, and the light in the tube");
+    assert!(models.len() > 5, "a body, a bolt, the light in the tube, and what is in the bays");
     assert!(models.iter().all(|m| m.mesh < super::meshes().len()));
     let bar = gizmo(&r.files, id).bars[0].clone();
     assert_eq!((bar.detail.as_str(), bar.status.as_str(), bar.doing), ("Step 1 of 2", "50%", Doing::Running(Some(50))));
@@ -346,7 +381,7 @@ fn the_photo_printer_is_in_the_drawer_and_says_that_it_is_not_set_up() {
     assert!(extra.speak && extra.printer);
     r.until(|f| asks(f, id) == ["Ask the agent"]);
     let needs = gizmo(&r.files, id).needs.as_ref().unwrap();
-    assert_eq!(super::printer::flag(&r.files.objects[&id]).unwrap().0, super::printer::Flag::Asks);
+    assert_eq!(super::printer::Flag::of(gizmo(&r.files, id)), super::printer::Flag::Asks);
     assert!(needs.input.is_some_and(|i| gizmo(&r.files, id).design.inputs[i].id == "environment") && needs.text.contains("Not set up"), "{}", needs.text);
     press(&mut r, id, "agent-setup");
     r.until(|f| f.tasks.len() == 1);

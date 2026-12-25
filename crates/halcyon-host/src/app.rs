@@ -3042,6 +3042,7 @@ fn run_inner(
             files.show_legend(&legend.step(pads, held, now));
         }
         mpanels.file_opacity = files.sync(&mut retained, head.map_or(Vec3::ZERO, |h| h.0), now);
+        mpanels.file_scale = files.scales();
         for f in files.take_feel() {
             match f {
                 crate::files::Feel::Hover(h) => haptics.pulse(h, Haptic::Hover),
