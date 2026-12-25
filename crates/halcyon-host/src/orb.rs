@@ -181,6 +181,11 @@ impl Orbs {
         self.list.iter_mut().for_each(|o| o.release_grab(hand, button));
     }
 
+    /// The agents whose orbs are being moved, for the agent module.
+    pub fn held_json(&self) -> String {
+        serde_json::json!(self.list.iter().filter(|o| o.grab.is_some()).map(|o| o.backend.id()).collect::<Vec<_>>()).to_string()
+    }
+
     /// Their offsets by agent, for the agent module.
     pub fn poses_json(&self) -> String {
         let all: serde_json::Map<_, _> = self.list.iter().map(|o| (o.backend.id().to_string(), serde_json::json!([o.offset.x, o.offset.y, o.offset.z]))).collect();

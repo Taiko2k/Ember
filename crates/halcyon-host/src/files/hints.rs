@@ -221,7 +221,7 @@ impl Files {
         }
         if let Some(folder) = self.pressed_on_page(hand) {
             // Not dragged yet.
-            return Some(if folder { "Open" } else { "Menu" });
+            return Some(if folder { "Open" } else { "Let go" });
         }
         if let Some(there) = self.lets_go(hand) {
             return Some(there);
@@ -234,8 +234,10 @@ impl Files {
     fn pointed_hints(&self, hand: usize, speaking: bool, out: &mut Hints) {
         let Some(id) = self.over[hand].or(self.on_node[hand].map(|n| n.0)).or(self.on_tile[hand].map(|t| t.0)) else {
             if let Some(folder) = self.item_on_page(hand).filter(|_| !speaking) {
-                out.press(if folder { "Open" } else { "Menu" });
-                out.add(Button::Trigger, Way::Hold, if folder { "Menu, or drag" } else { "Drag out" });
+                if folder {
+                    out.press("Open");
+                }
+                out.add(Button::Trigger, Way::Hold, "Menu, or drag");
             }
             return;
         };

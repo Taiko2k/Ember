@@ -421,7 +421,7 @@ impl Store {
         let agents = Backend::ALL.map(|b| Choice { id: b.id(), name: b.label(), installed: self.given_agents.contains(&b) || b.find().is_some() }).into();
         let values = self.effective();
         let ui_language = values.language.resolve(self.system_language);
-        let local_model = self.local_model().or_else(|| Some(crate::agent::local::usual(self.local_models.as_deref()?)?.name.as_str()));
+        let local_model = self.local_model_used();
         serde_json::to_string(&Signal { agents, values, ui_sound_commands: true, ui_language, local_models: self.local_models.as_deref(), local_offers: &self.local_offers, ollama_down: self.ollama_down, local_model }).unwrap_or_default()
     }
 
@@ -482,6 +482,11 @@ impl Store {
     }
 
     /// The model that was chosen for the local agent.
+    /// The one that answers: the chosen one, or else the usual one of those that are here.
+    pub fn local_model_used(&self) -> Option<&str> {
+        self.local_model().or_else(|| Some(crate::agent::local::usual(self.local_models.as_deref()?)?.name.as_str()))
+    }
+
     pub fn local_model(&self) -> Option<&str> {
         self.local_model_given.as_deref().or(self.local_model.as_deref())
     }

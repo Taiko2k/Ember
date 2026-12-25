@@ -506,6 +506,7 @@ fn run_inner(
     let mut last_orb_sent: Vec<(Backend, Vec3)> = Vec::new();
     let mut last_agent_json = String::new();
     let mut last_orb_json = String::new();
+    let mut last_held_json = String::new();
     let mut stats = Stats::new(snapshot);
     let mut visible = !steamvr;
     let mut running = rt.is_none();
@@ -2622,6 +2623,9 @@ fn run_inner(
             last_voice_json = j.clone();
             modules.broadcast(Topic::Bridge, Event::BusSignal { name: "Voice".into(), body: j });
         }
+        if let Some(a) = team.get_mut(Backend::Local) {
+            a.call(settings.local_model_used());
+        }
         if team.rev() != last_agent_rev {
             last_agent_rev = team.rev();
             last_agent_json = team.to_json().to_string();
@@ -2633,6 +2637,10 @@ fn run_inner(
             last_orb_sent = o.iter().map(|o| (o.backend, o.offset)).collect();
             last_orb_json = o.poses_json();
             modules.broadcast(Topic::Bridge, Event::BusSignal { name: "OrbPose".into(), body: last_orb_json.clone() });
+        }
+        if let Some(held) = orbs.as_ref().map(Orbs::held_json).filter(|h| *h != last_held_json) {
+            last_held_json = held;
+            modules.broadcast(Topic::Bridge, Event::BusSignal { name: "OrbHeld".into(), body: last_held_json.clone() });
         }
 
         // ---- modules: events in, outputs into the retained tree
@@ -2722,7 +2730,7 @@ fn run_inner(
                         if let Some(g) = &games {
                             modules.push_subscribed(module, Topic::Bridge, Event::BusSignal { name: "Games".into(), body: g.last_json().to_string() });
                         }
-                        for (name, body) in [("Voice", &last_voice_json), ("Agent", &last_agent_json), ("OrbPose", &last_orb_json), ("Keymap", &last_keymap_json), ("Gizmos", &last_drawer)] {
+                        for (name, body) in [("Voice", &last_voice_json), ("Agent", &last_agent_json), ("OrbPose", &last_orb_json), ("OrbHeld", &last_held_json), ("Keymap", &last_keymap_json), ("Gizmos", &last_drawer)] {
                             if !body.is_empty() {
                                 modules.push_subscribed(module, Topic::Bridge, Event::BusSignal { name: name.into(), body: body.clone() });
                             }

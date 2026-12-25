@@ -320,6 +320,11 @@ mod tests {
         assert_eq!(t.ask(Backend::Claude, "c", "{}"), Err(Some(Backend::Codex)));
         let v = t.to_json();
         assert_eq!((v["agents"][0]["forgets"].as_bool(), v["agents"][2]["forgets"].as_bool()), (Some(false), Some(true)));
+        let rev = t.rev();
+        t.get_mut(Backend::Local).unwrap().call(Some("gemma4:12b"));
+        assert_ne!(t.rev(), rev);
+        let v = t.to_json();
+        assert_eq!((v["agents"][2]["model"].as_str(), v["agents"][0]["model"].is_null()), (Some("gemma4:12b"), true));
         t.get_mut(Backend::Local).unwrap().forget();
         t.get_mut(Backend::Codex).unwrap().forget();
         assert!(t.get(Backend::Local).unwrap().bubbles.is_empty() && !t.get(Backend::Codex).unwrap().bubbles.is_empty());

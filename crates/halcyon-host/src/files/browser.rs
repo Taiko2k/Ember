@@ -1062,11 +1062,11 @@ impl Files {
         at + (self.eye - at).normalize_or_zero() * MENU_FRONT
     }
 
-    /// The folder that the trigger has been held on since then or longer, and where its menu
+    /// The file or folder that the trigger has been held on since then or longer, and where its menu
     /// stands. The press is over with that.
-    pub(super) fn held_on_page(&mut self, since: f64) -> Option<(usize, PathBuf, Vec3)> {
-        let p = self.browser.press.take_if(|p| p.entry.kind == Kind::Folder && p.since <= since)?;
-        Some((p.hand, p.entry.path, self.before_page(p.at)))
+    pub(super) fn held_on_page(&mut self, since: f64) -> Option<(usize, Entry, Vec3)> {
+        let p = self.browser.press.take_if(|p| p.since <= since)?;
+        Some((p.hand, p.entry, self.before_page(p.at)))
     }
 
     fn drag_from_page(&mut self) {
@@ -1106,16 +1106,13 @@ impl Files {
         log::info!("[files] object {out} comes out of the file manager");
     }
 
-    /// The trigger came up without a drag: a folder opens, a file has a menu. False: it was not
-    /// pressed on the page.
+    /// The trigger came up without a drag: a folder opens. A file has its menu only when it is held.
+    /// False: it was not pressed on the page.
     pub(super) fn click_page(&mut self) -> bool {
         let Some(p) = self.browser.press.take() else { return false };
         if p.entry.kind == Kind::Folder {
             self.browser.go(p.entry.path, self.now);
             self.feel.push(Feel::Click(p.hand));
-        } else {
-            let path = p.entry.path;
-            self.open_proxy(p.hand, path, p.entry.kind, self.before_page(p.at), PAGE);
         }
         true
     }
@@ -1362,6 +1359,15 @@ mod tests {
             self.frame();
         }
 
+        /// Until the menu is there.
+        fn hold(&mut self, name: &str) {
+            self.press(name);
+            for _ in 0..60 {
+                self.frame();
+            }
+            self.release();
+        }
+
         fn release(&mut self) {
             self.files.released(self.now, false, Some(HAND));
             self.frame();
@@ -1476,10 +1482,12 @@ mod tests {
     }
 
     #[test]
-    fn a_click_on_a_file_opens_its_menu() {
+    fn a_file_has_its_menu_after_a_hold_and_not_after_a_click() {
         let mut r = Rig::new("menu");
         r.press("new.txt");
         r.release();
+        assert!(r.files.menu.is_none() && r.files.objects.is_empty(), "a click does nothing");
+        r.hold("new.txt");
         let (id, _) = r.files.menu.as_ref().unwrap();
         let o = &r.files.objects[id];
         assert!(o.menu_proxy && o.body.pos.z > TIP.z + 0.1, "it stands clear of the page");
@@ -1499,8 +1507,7 @@ mod tests {
             r.files.menu.is_some()
         };
         let open = |r: &mut Rig| {
-            r.press("new.txt");
-            r.release();
+            r.hold("new.txt");
             r.on = None;
             let (id, m) = r.files.menu.as_ref().unwrap();
             let o = &r.files.objects[id];
@@ -1545,8 +1552,7 @@ mod tests {
     #[test]
     fn a_panel_in_front_does_not_keep_the_laser_off_the_menu() {
         let mut r = Rig::new("menu-behind");
-        r.press("new.txt");
-        r.release();
+        r.hold("new.txt");
         on_row(&mut r, super::super::menu::TRASH);
         assert!(r.files.press(1));
         assert!(r.files.menu.as_ref().unwrap().1.second.is_some(), "it asks first");
@@ -1556,8 +1562,7 @@ mod tests {
     fn a_press_elsewhere_or_no_page_closes_the_menu() {
         let mut r = Rig::new("menu-press");
         let open = |r: &mut Rig| {
-            r.press("new.txt");
-            r.release();
+            r.hold("new.txt");
             assert!(r.files.menu.is_some());
         };
         open(&mut r);
@@ -1574,8 +1579,7 @@ mod tests {
     #[test]
     fn the_other_laser_does_not_keep_the_menu() {
         let mut r = Rig::new("menu-other");
-        r.press("new.txt");
-        r.release();
+        r.hold("new.txt");
         r.on = None;
         for _ in 0..30 {
             // The one that opened it goes away; the other one rests a little beside it.
@@ -1615,8 +1619,7 @@ mod tests {
     fn what_has_an_object_in_the_room_is_marked_until_that_is_gone() {
         let mut r = Rig::new("marked");
         let marked = |r: &Rig| r.page()["items"].as_array().unwrap().iter().filter(|i| i["out"] == json!(true)).map(|i| i["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
-        r.press("new.txt");
-        r.release();
+        r.hold("new.txt");
         r.frame();
         assert!(marked(&r).is_empty(), "a menu is no object");
         r.files.close_menu();

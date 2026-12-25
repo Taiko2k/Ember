@@ -150,7 +150,7 @@ const MENU_IDLE: f64 = 8.0;
 /// has been, m, for this long, s. On the way to the menu it only comes closer.
 const MENU_AWAY: f32 = 0.05;
 const MENU_AWAY_S: f64 = 0.15;
-/// The trigger held this long on a folder without a drag opens its menu, s.
+/// The trigger held this long on a folder, or a file of the page, without a drag opens its menu, s.
 const FOLDER_HOLD: f64 = 0.5;
 /// How long a note beside an object stays: that something is on its way, or that it failed, s.
 const NOTE_S: f64 = 2.5;
@@ -2426,12 +2426,12 @@ impl Files {
         self.open_menu(hand, id);
     }
 
-    /// The trigger is held on a folder and doesn't drag it: its menu opens. Letting go does nothing
-    /// then.
+    /// The trigger is held on a folder, or on a file of the page, and doesn't drag it: its menu opens.
+    /// Letting go does nothing then.
     fn hold_folder(&mut self) {
         let now = self.now;
-        if let Some((hand, path, at)) = self.held_on_page(now - FOLDER_HOLD) {
-            return self.open_proxy(hand, path, Kind::Folder, at, browser::PAGE);
+        if let Some((hand, entry, at)) = self.held_on_page(now - FOLDER_HOLD) {
+            return self.open_proxy(hand, entry.path, entry.kind, at, browser::PAGE);
         }
         let Some(d) = self.tile_drag.take_if(|d| !d.moved && d.entry.kind == Kind::Folder && now - d.since >= FOLDER_HOLD) else { return };
         if let Some(o) = self.objects.get(&d.folder).filter(|o| o.body.real() && o.expanded) {

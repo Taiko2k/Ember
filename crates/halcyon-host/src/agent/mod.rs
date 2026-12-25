@@ -114,6 +114,8 @@ pub struct Agent {
     /// For the local agent: what the next request points at, and what its worker has yet to take.
     sight: Option<std::sync::Arc<sight::Sight>>,
     sights: local::Sights,
+    /// The model's name, for the label of the local agent.
+    called: Option<String>,
     /// What the local agent asks of the objects.
     pub desk: tools::Desk,
 }
@@ -193,6 +195,7 @@ impl Agent {
             growing: None,
             sight: None,
             sights: Default::default(),
+            called: None,
             desk: Default::default(),
         }
     }
@@ -205,6 +208,14 @@ impl Agent {
                 let _ = p.tx.send(local::model_line(model));
             }
             log::info!("[agent] local: {model} chosen");
+        }
+    }
+
+    /// The model that answers, as its label says.
+    pub fn call(&mut self, model: Option<&str>) {
+        if self.called.as_deref() != model {
+            self.called = model.map(Into::into);
+            self.rev += 1;
         }
     }
 
@@ -529,6 +540,7 @@ impl Agent {
             "state": self.state,
             "busy": self.busy,
             "pending_approval": self.pending_approval(),
+            "model": self.called,
             "bubbles": self.bubbles.iter().collect::<Vec<_>>(),
         })
     }

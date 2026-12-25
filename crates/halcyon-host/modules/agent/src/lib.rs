@@ -35,6 +35,9 @@ const MM_PER_PX: f32 = 0.0011;
 const BUBBLES_SIZE: [f32; 2] = [420.0, 640.0];
 /// Metres per panel pixel of a label.
 const LABEL_MM: f32 = 0.0008;
+/// The badge with the model's name below a label: its height and the gap above it, px.
+const MODEL_H: f32 = 32.0;
+const MODEL_GAP: f32 = 6.0;
 const TRANSCRIPT_W: f32 = 540.0;
 const TRANSCRIPT_MM: f32 = 0.00066;
 /// The transcript widget in the right controller's aim frame: above and a little ahead.
@@ -74,6 +77,9 @@ struct AgentView {
     /// The conversation is only here, and can be forgotten.
     #[serde(default)]
     forgets: bool,
+    /// Which model answers, if that is worth saying.
+    #[serde(default)]
+    model: Option<String>,
     state: String,
     busy: bool,
     pending_approval: bool,
@@ -86,6 +92,12 @@ struct State {
     voice: VoiceView,
     agents: Vec<AgentView>,
     orbs: BTreeMap<String, [f32; 3]>,
+    /// The agents whose orbs are being moved.
+    #[serde(default)]
+    held: Vec<String>,
+    /// Where the panels around each orb look: they only turn to the user while it is moved.
+    #[serde(default)]
+    facing: BTreeMap<String, [f32; 3]>,
     /// The last bubble that was on show, by agent.
     #[serde(default)]
     read: BTreeMap<String, u64>,
@@ -130,6 +142,13 @@ fn sign(name: &str) -> String {
     }
 }
 
+/// A model's name for its badge: without the publisher and what says nothing.
+fn short_model(name: &str) -> String {
+    let n = name.rsplit('/').next().unwrap_or(name);
+    let n = n.strip_suffix(":latest").unwrap_or(n);
+    if n.chars().count() > 24 { n.chars().take(23).chain(['…']).collect() } else { n.into() }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 enum Btn {
     Allow(String),
@@ -158,8 +177,8 @@ pub struct AgentModule {
     transcript: Panel,
     bubbles: Panel,
     stop: Panel,
-    /// By slot, with what each says: name, status, whether it is the chosen one.
-    labels: BTreeMap<u32, (Panel, Option<(String, &'static str, bool)>)>,
+    /// By slot, with what each says: name, status, whether it is the chosen one, model.
+    labels: BTreeMap<u32, (Panel, Option<(String, &'static str, bool, String)>)>,
     rebuild: [bool; 3],
     full: bool,
     bubble_scroll: Option<(Id, Id)>,
@@ -169,7 +188,7 @@ pub struct AgentModule {
     viewer: Viewer,
 }
 
-/// Where the user's head is, from the anchor: what the panels around the orbs turn to. It
+/// Where the user's head is, from the anchor: what the panels around an orb turn to while it is moved. It
 /// follows the head at ease and ignores small movements, so that text stays still to read.
 struct Viewer {
     at: [f32; 3],
@@ -191,10 +210,14 @@ impl Viewer {
         }
         self.moving = far > if self.moving { 0.01 } else { 0.06 };
         if self.moving {
-            let part = 1.0 - (-dt_ms.clamp(0.0, 100.0) / 120.0).exp();
-            [0, 1, 2].into_iter().for_each(|i| self.at[i] += away[i] * part);
+            ease(&mut self.at, head, dt_ms);
         }
     }
+}
+
+fn ease(at: &mut [f32; 3], to: [f32; 3], dt_ms: f32) {
+    let part = 1.0 - (-dt_ms.clamp(0.0, 100.0) / 120.0).exp();
+    [0, 1, 2].into_iter().for_each(|i| at[i] += (to[i] - at[i]) * part);
 }
 
 /// `head` in the frame of `anchor`.
@@ -471,16 +494,18 @@ impl AgentModule {
         self.stop.buttons.push((bt, Btn::Stop));
     }
 
-    /// A pill below the orb: the model's sign, its name and its status. The chosen one is outlined.
-    fn build_label(panel: &mut Panel, name: &str, status: &str, selected: bool) {
+    /// A pill below the orb: the agent's sign, its name and its status. The chosen one is outlined.
+    /// Below it is a badge with the model, if there is one.
+    fn build_label(panel: &mut Panel, name: &str, status: &str, selected: bool, model: &str) {
         let ui = &mut panel.ui;
         ui.clear();
         let root = ui.root();
+        let col = ui.add(root, Div::new().col().items(Align::CENTER).gap(MODEL_GAP));
         let mut pill = Div::new().row().items(Align::CENTER).gap(10.0).pad_xy(10.0, 7.0).card(ui.theme(), 1.0).radius(24.0);
         if selected {
             pill = pill.border(2.0, ui.color("primary"));
         }
-        let pill = ui.add(root, pill);
+        let pill = ui.add(col, pill);
         let (fill, ink) = if selected { ("primary", "on_primary") } else { ("outline", "text") };
         let disc = Div::new().size(34.0, 34.0).center().radius(17.0).fill(Fill::Solid(ui.color(fill)));
         let disc = ui.add(pill, disc);
@@ -499,6 +524,13 @@ impl AgentModule {
             ui.label_styled(pill, status, st, 0.0, false);
         }
         ui.add(pill, Div::new().size(4.0, 1.0));
+        if !model.is_empty() {
+            let badge = Div::new().row().items(Align::CENTER).h(MODEL_H).pad_xy(12.0, 0.0).card(ui.theme(), 1.0).radius(MODEL_H * 0.5);
+            let badge = ui.add(col, badge);
+            let mut st = style(ui, "label", 16.0);
+            st.color = ui.color("text_variant");
+            ui.label_styled(badge, model, st, 0.0, false);
+        }
     }
 
     // ------------------------------------------------------------ input
@@ -580,6 +612,21 @@ impl AgentModule {
         }
     }
 
+    /// What is around an orb turns to the user while that is moved, and otherwise stays as it is.
+    fn turn(&mut self, dt_ms: f32) {
+        let State { orbs, held, facing, visible, .. } = &mut self.st;
+        facing.retain(|id, _| orbs.contains_key(id));
+        if !self.viewer.seen || !*visible {
+            return;
+        }
+        for id in orbs.keys() {
+            let at = facing.entry(id.clone()).or_insert(self.viewer.at);
+            if held.contains(id) {
+                ease(at, self.viewer.at, dt_ms);
+            }
+        }
+    }
+
     // ------------------------------------------------------------ output
 
     fn flush(&mut self, out: &mut Output) {
@@ -588,7 +635,8 @@ impl AgentModule {
         let bubbles_wanted = self.st.visible && orb.is_some() && talked;
         let stop_wanted = self.st.visible && orb.is_some() && busy;
         let transcript_wanted = self.transcript_wanted();
-        let viewer = self.viewer.at;
+        let live = self.viewer.at;
+        let viewer = self.st.agent().and_then(|a| self.st.facing.get(&a.id)).copied().unwrap_or(live);
         let bub_place = orb.map(|o| {
             let ui = &self.bubbles.ui;
             // The host uses the panel centre; the theme's offset is that of a panel hung there.
@@ -667,16 +715,19 @@ impl AgentModule {
             let at = a.and_then(|a| self.st.orbs.get(&a.id));
             let wanted = self.st.visible && at.is_some();
             if let Some(a) = a.filter(|_| wanted) {
-                let now = (a.name.clone(), self.st.status(a), a.selected);
+                let now = (a.name.clone(), self.st.status(a), a.selected, a.model.as_deref().map(short_model).unwrap_or_default());
                 if says.as_ref() != Some(&now) {
-                    Self::build_label(panel, &now.0, now.1, now.2);
+                    Self::build_label(panel, &now.0, now.1, now.2, &now.3);
                     *says = Some(now);
                 }
             }
             let ui = &panel.ui;
+            let viewer = a.and_then(|a| self.st.facing.get(&a.id)).copied().unwrap_or(live);
+            // The panel is placed by its middle: with a badge the pill stays where it is.
+            let lower = if a.is_some_and(|a| a.model.is_some()) { (MODEL_H + MODEL_GAP) * 0.5 * LABEL_MM } else { 0.0 };
             let place = at.map(|&o| {
                 let yaw = yaw_to(o, viewer);
-                upright(beside(o, yaw, 0.0, ui.dim("agent_label.offset_y_m"), ui.dim("agent_label.offset_z_m")), yaw)
+                upright(beside(o, yaw, 0.0, ui.dim("agent_label.offset_y_m") - lower, ui.dim("agent_label.offset_z_m")), yaw)
             });
             sync(panel, PanelId(LABELS + slot), wanted, place, &|s| s[0] * LABEL_MM, false, out);
         }
@@ -769,12 +820,14 @@ impl Module for AgentModule {
                             self.st.orbs = v;
                         }
                     }
+                    "OrbHeld" => self.st.held = serde_json::from_str(body).unwrap_or_default(),
                     _ => {}
                 },
                 Event::Pointer { panel, hand, x, y, kind } if *panel == BUBBLES || *panel == STOP => self.pointer(*panel, *hand, *x, *y, *kind, &mut out),
                 _ => {}
             }
         }
+        self.turn(u.dt_ms);
         self.flush(&mut out);
         (!out.is_empty()).then_some(out)
     }
@@ -829,8 +882,8 @@ mod tests {
         let o = upd(&mut m, vec![sig("OrbPose", ORBS), sig("Agent", &team(AgentView::default()))]).unwrap();
         let shown = |o: &Output| o.panels.iter().filter_map(|p| if let PanelUpdate::Set { id, .. } = p { Some(id.0) } else { None }).collect::<Vec<_>>();
         assert_eq!(shown(&o), [LABELS, LABELS + 1]);
-        assert_eq!(m.labels[&0].1, Some(("Codex".into(), "", true)));
-        assert_eq!(m.labels[&1].1, Some(("Claude".into(), "New reply", false)));
+        assert_eq!(m.labels[&0].1, Some(("Codex".into(), "", true, String::new())));
+        assert_eq!(m.labels[&1].1, Some(("Claude".into(), "New reply", false, String::new())));
         // Claude is chosen: its reply is on show and read, also after that.
         let swap = |on: &str| {
             let mut v: serde_json::Value = serde_json::from_str(&team(AgentView::default())).unwrap();
@@ -841,7 +894,7 @@ mod tests {
         assert!(shown(&o).contains(&BUBBLES.0));
         let o = upd(&mut m, vec![sig("Agent", &swap("codex"))]).unwrap();
         assert!(o.panels.iter().any(|p| matches!(p, PanelUpdate::Remove { id: BUBBLES })));
-        assert_eq!(m.labels[&1].1, Some(("Claude".into(), "", false)));
+        assert_eq!(m.labels[&1].1, Some(("Claude".into(), "", false, String::new())));
         // Switched off: the label goes with the orb.
         let o = upd(&mut m, vec![sig("OrbPose", r#"{"codex":[0.9,0.5,0.1]}"#)]).unwrap();
         assert!(o.panels.iter().any(|p| matches!(p, PanelUpdate::Remove { id } if id.0 == LABELS + 1)));
@@ -886,6 +939,41 @@ mod tests {
             }
             assert!([BUBBLES.0, STOP.0, LABELS].iter().all(|p| seen.contains(p)), "{seen:?}");
         }
+    }
+
+    #[test]
+    fn they_only_turn_while_the_orb_is_moved() {
+        let mut m = AgentModule::new();
+        let bubble = BubbleView { id: 1, kind: "agent".into(), text: "Hi".into(), ..Default::default() };
+        let body = team(AgentView { bubbles: vec![bubble], ..Default::default() });
+        let mut frames = |head: [f32; 3], events: Vec<Event>| {
+            let poses = halcyon_proto::Poses { head: Pose { pos: head, rot: [0.0, 0.0, 0.0, 1.0] }, anchor: Some(Pose { pos: [0.0; 3], rot: [0.0, 0.0, 0.0, 1.0] }), ..Default::default() };
+            m.update(&Update { events, poses: Some(poses.clone()), dt_ms: 11.0, ..Default::default() });
+            (0..200).for_each(|_| drop(m.update(&Update { poses: Some(poses.clone()), dt_ms: 11.0, ..Default::default() })));
+            (m.bubbles.pose.clone().unwrap(), m.labels[&0].0.pose.clone().unwrap(), m.labels[&1].0.pose.clone().unwrap())
+        };
+        let first = frames([0.0, 0.4, 0.9], vec![sig("OrbPose", ORBS), sig("Agent", &body)]);
+        assert_eq!(frames([1.5, 0.4, 0.9], vec![]), first, "the user walks about");
+        let moved = frames([1.5, 0.4, 0.9], vec![sig("OrbHeld", r#"["codex"]"#)]);
+        assert!(moved.0 != first.0 && moved.1 != first.1);
+        assert_eq!(moved.2, first.2, "not those of another agent");
+        let (z, at) = front(&moved.0);
+        let to = [1.5 - at[0], 0.9 - at[2]];
+        assert!((z[0] * to[0] + z[2] * to[1]) / to[0].hypot(to[1]) > 0.99);
+        assert_eq!(frames([-1.0, 0.4, 0.9], vec![sig("OrbHeld", "[]")]), moved, "let go, it stays");
+    }
+
+    #[test]
+    fn a_badge_says_which_model_it_is() {
+        assert_eq!(["gemma4:12b", "llava:latest", "hf.co/Someone/Qwen3.8-27B-GGUF:Q4_K_M"].map(short_model), ["gemma4:12b", "llava", "Qwen3.8-27B-GGUF:Q4_K_M"]);
+        assert_eq!(short_model(&"x".repeat(40)).chars().count(), 24);
+        let mut m = AgentModule::new();
+        let mut size = |model: Option<&str>| {
+            upd(&mut m, vec![sig("OrbPose", ORBS), sig("Agent", &team(AgentView { model: model.map(Into::into), ..Default::default() }))]);
+            m.labels[&0].0.size
+        };
+        let (without, with) = (size(None), size(Some("gemma4:12b")));
+        assert!((with[1] - without[1] - MODEL_H - MODEL_GAP).abs() < 0.6, "{without:?} {with:?}");
     }
 
     #[test]

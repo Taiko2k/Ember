@@ -104,7 +104,12 @@ fn describe(s: &Subject) -> Seen {
         }
         Subject::Page { folder, item: Some(item) } => {
             let seen = file(item);
-            Seen { text: format!("In the file manager, which shows the folder {}: {}", folder.display(), seen.text), ..seen }
+            let mut text = format!("In the file manager, which shows the folder {}: {}", folder.display(), seen.text);
+            // "This folder" is the one on show, though the laser is on a file in it.
+            if item.is_file() && seen.text.len() < LONGEST_TEXT / 2 {
+                text.push_str(&format!("\nIt is in that folder. {}", file(folder).text));
+            }
+            Seen { text, ..seen }
         }
         Subject::Gizmo(n) => Seen::only(format!("A tool of Halcyon called \"{n}\". No picture of it is attached.")),
     }
@@ -254,7 +259,8 @@ mod tests {
         let page = |item: Option<&str>| describe(&Subject::Page { folder: d.clone(), item: item.map(|n| d.join(n)) });
         let shown = d.display().to_string();
         assert!(page(None).text.contains(&shown) && page(None).text.contains("c.png\nsub/"), "{}", page(None).text);
-        assert!(page(Some("a.txt")).text.contains(&shown) && page(Some("a.txt")).text.ends_with("Grüße"));
+        assert!(page(Some("a.txt")).text.contains(&shown) && page(Some("a.txt")).text.contains("Grüße\nIt is in that folder. The folder"));
+        assert!(page(Some("a.txt")).text.ends_with("c.png\nsub/") && !page(Some("sub")).text.contains("a.txt"));
         assert!(page(Some("c.png")).picture.is_some());
         std::fs::remove_dir_all(d).unwrap();
         assert!(cut(&"ä".repeat(LONGEST_TEXT + 1)).contains("goes on"));
