@@ -17,6 +17,8 @@ use halcyon_env::{DeviceContext, Env, EnvConfig, EnvMode, View};
 
 const COLOR: vk::Format = vk::Format::R8G8B8A8_SRGB;
 const DEPTH: vk::Format = vk::Format::D32_SFLOAT;
+/// What the host spends on a sky per frame.
+const SLICE: std::time::Duration = std::time::Duration::from_millis(4);
 
 struct Target {
     image: vk::Image,
@@ -107,20 +109,18 @@ fn main() -> Result<()> {
     let ctx = Ctx::new(validation, test_reload)?;
     let mut cfg = EnvConfig::new(COLOR, DEPTH);
     cfg.prepare_afterglow = afterglow || test_reload;
+    cfg.start_afterglow = afterglow && !test_reload;
     cfg.params_path = params;
     cfg.shader_dir = shaders;
     let t = std::time::Instant::now();
-    let mut env = Env::new(
-        &DeviceContext {
-            instance: ctx.instance.clone(),
-            physical_device: ctx.pdev,
-            device: ctx.device.clone(),
-            queue: ctx.queue,
-            queue_family_index: ctx.qfi,
-        },
-        cfg,
-    )
-    .map_err(|e| anyhow!(e))?;
+    let dev = DeviceContext {
+        instance: ctx.instance.clone(),
+        physical_device: ctx.pdev,
+        device: ctx.device.clone(),
+        queue: ctx.queue,
+        queue_family_index: ctx.qfi,
+    };
+    let mut env = Env::new(&dev, cfg).map_err(|e| anyhow!(e))?;
     let r = env.last_report().clone();
     println!("Env::new total {:.0} ms", t.elapsed().as_secs_f64() * 1e3);
     println!("  shader compile + pipelines: {:.0} ms", r.compile.as_secs_f64() * 1e3);
@@ -142,6 +142,13 @@ fn main() -> Result<()> {
     }
 
     if test_reload {
+        // As with SteamVR: no sky at all.
+        let mut none = EnvConfig::new(COLOR, DEPTH);
+        none.bake_at_start = false;
+        let bare = Env::new(&dev, none).map_err(|e| anyhow!(e))?;
+        anyhow::ensure!(bare.is_bare() && bare.last_report().sky_bake.is_none(), "a sky that nobody asked for");
+        drop(bare);
+        println!("started without a sky");
         let result = test_hot_reload(&ctx, &mut env, &reload_dir);
         let _ = std::fs::remove_dir_all(&reload_dir);
         drop(env);
@@ -223,40 +230,52 @@ fn test_hot_reload(ctx: &Ctx, env: &mut Env, dir: &Path) -> Result<()> {
     let result = (|| {
         ctx.render(env, &target, &views, None)?;
         let before = ctx.read_layer0(&target)?;
-        let old_sky = sky_of(env);
         let primary = env.params().clone();
-        anyhow::ensure!(env.set_afterglow(true));
-        anyhow::ensure!(env.params() == &primary.afterglow() && sky_of(env) != old_sky);
-        ctx.render(env, &target, &views, None)?;
-        anyhow::ensure!(ctx.read_layer0(&target)? != before, "sky selection did not change the view");
-        env.set_afterglow(false);
-        ctx.render(env, &target, &views, None)?;
-        anyhow::ensure!(ctx.read_layer0(&target)? == before && sky_of(env) == old_sky);
-        println!("Afterglow switch and return to the original bake passed");
-
-        // Freed skies leave the view black, and come back the same, the seen one first.
-        env.free_skies(0);
+        // Only the selected sky is there: a switch is black until the other is baked.
+        let bake = |env: &mut Env| -> Result<(u32, std::time::Duration)> {
+            let (mut parts, mut slowest) = (0, std::time::Duration::ZERO);
+            loop {
+                let t = std::time::Instant::now();
+                let done = env.rebake_sky(SLICE).map_err(anyhow::Error::msg)?;
+                slowest = slowest.max(t.elapsed());
+                parts += 1;
+                if done {
+                    return Ok((parts, slowest));
+                }
+            }
+        };
+        anyhow::ensure!(env.set_afterglow(true) && env.params() == &primary.afterglow() && !env.has_sky());
+        env.free_other_sky(0);
         unsafe { env.retire_completed(0) };
         ctx.render(env, &target, &views, None)?;
-        anyhow::ensure!(!env.has_skies() && sky_of(env).is_none());
-        anyhow::ensure!(ctx.read_layer0(&target)?.iter().all(|b| *b == 0), "a freed sky is still drawn");
-        let (mut parts, mut seen, mut slowest) = (0, None, std::time::Duration::ZERO);
-        loop {
-            let t = std::time::Instant::now();
-            let done = env.rebake_skies(1 << 19).map_err(anyhow::Error::msg)?;
-            slowest = slowest.max(t.elapsed());
-            parts += 1;
-            if seen.is_none() && sky_of(env).is_some() {
-                seen = Some(parts);
-            }
-            if done {
-                break;
-            }
-        }
-        anyhow::ensure!(env.has_skies() && seen.is_some_and(|s| s < parts), "the seen sky was not first");
+        anyhow::ensure!(ctx.read_layer0(&target)?.iter().all(|b| *b == 0), "a sky that isn't there is drawn");
+        let (dusk_parts, dusk_slowest) = bake(env)?;
         ctx.render(env, &target, &views, None)?;
-        anyhow::ensure!(ctx.read_layer0(&target)? == before, "the sky came back different");
-        println!("freed and rebaked in {parts} parts, the seen sky after {}, the slowest {:.1} ms", seen.unwrap(), slowest.as_secs_f64() * 1e3);
+        let dusk = ctx.read_layer0(&target)?;
+        anyhow::ensure!(dusk != before && dusk.iter().any(|b| *b != 0), "sky selection did not change the view");
+
+        // A change of mind while the first is baked again.
+        env.set_afterglow(false);
+        env.free_other_sky(0);
+        anyhow::ensure!(!env.rebake_sky(SLICE).map_err(anyhow::Error::msg)?);
+        env.set_afterglow(true);
+        anyhow::ensure!(!env.rebake_sky(SLICE).map_err(anyhow::Error::msg)?);
+        env.set_afterglow(false);
+        let (parts, slowest) = bake(env)?;
+        env.free_other_sky(0);
+        unsafe { env.retire_completed(0) };
+        ctx.render(env, &target, &views, None)?;
+        anyhow::ensure!(env.has_sky() && ctx.read_layer0(&target)? == before, "the sky came back different");
+
+        // Without any, a reload bakes none either.
+        env.free_skies(0);
+        unsafe { env.retire_completed(0) };
+        let report = env.reload_shaders().map_err(anyhow::Error::msg)?;
+        anyhow::ensure!(env.is_bare() && report.sky_bake.is_none());
+        bake(env)?;
+        ctx.render(env, &target, &views, None)?;
+        anyhow::ensure!(ctx.read_layer0(&target)? == before);
+        println!("rebaked: Aurora in {parts} parts, the slowest {:.1} ms; Afterglow in {dusk_parts}, {:.1} ms", slowest.as_secs_f64() * 1e3, dusk_slowest.as_secs_f64() * 1e3);
         let old_sky = sky_of(env);
 
         let sky = dir.join("sky_bake.frag");

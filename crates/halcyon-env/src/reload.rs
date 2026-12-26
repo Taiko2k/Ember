@@ -157,15 +157,21 @@ pub(super) struct Baked {
 }
 
 impl Build {
+    pub(super) fn look(&self, dusk: bool) -> Option<&Look> {
+        if dusk { self.afterglow.as_ref() } else { Some(&self.primary) }
+    }
+
     pub(super) fn looks(&self) -> impl Iterator<Item = &Look> {
         std::iter::once(&self.primary).chain(&self.afterglow)
     }
 
-    /// The same without the skies.
-    pub(super) fn bare(&self) -> Self {
+    /// The same with no other sky than this one, or none at all.
+    pub(super) fn with_only(&self, dusk: Option<bool>) -> Self {
         let mut b = Self { generation: Arc::new(()), ..self.clone() };
-        b.primary.baked = None;
-        if let Some(l) = &mut b.afterglow {
+        if dusk != Some(false) {
+            b.primary.baked = None;
+        }
+        if let Some(l) = b.afterglow.as_mut().filter(|_| dusk != Some(true)) {
             l.baked = None;
         }
         b
@@ -181,16 +187,15 @@ pub(super) struct Rebake {
 }
 
 impl Rebake {
-    /// The sky that is seen comes first. None if all are there.
-    pub(super) fn start(shared: &Shared, gpu: &Gpu, build: &Build, seen_dusk: bool) -> Result<Option<Self>, String> {
-        let look = |dusk: bool| if dusk { build.afterglow.as_ref() } else { Some(&build.primary) };
-        let Some((dusk, look)) = [seen_dusk, !seen_dusk].into_iter().find_map(|d| look(d).filter(|l| l.baked.is_none()).map(|l| (d, l))) else { return Ok(None) };
+    /// None if it is there.
+    pub(super) fn start(shared: &Shared, gpu: &Gpu, build: &Build, dusk: bool) -> Result<Option<Self>, String> {
+        let Some(look) = build.look(dusk).filter(|l| l.baked.is_none()) else { return Ok(None) };
         let baker = shared.sky_baker(gpu, &build.compiled, &look.params.sky)?;
         Ok(Some(Self { base: build.generation.clone(), dusk, baker }))
     }
 
-    pub(super) fn is_for(&self, build: &Build) -> bool {
-        Arc::ptr_eq(&self.base, &build.generation)
+    pub(super) fn is_for(&self, build: &Build, dusk: bool) -> bool {
+        self.dusk == dusk && Arc::ptr_eq(&self.base, &build.generation)
     }
 
     pub(super) fn step(&mut self, gpu: &Gpu, texels: u32) -> Result<bool, String> {
@@ -282,6 +287,10 @@ impl Shared {
         Ok(shared)
     }
 
+    pub(super) fn starts_with_afterglow(&self) -> bool {
+        self.cfg.prepare_afterglow && self.cfg.start_afterglow
+    }
+
     pub(super) fn mtimes(&self) -> Vec<Option<SystemTime>> {
         shaders::mtimes(
             self.cfg.shader_dir.as_deref(),
@@ -349,7 +358,17 @@ impl Shared {
         };
         let (dm, ds) = dither_for(self.cfg.color_format);
         let same_shader = old.is_some_and(|b| same_bake_shader(b, SkyBake));
-        let mut look = |params: Params, previous: Option<&Look>| -> Result<Look, String> {
+        // A reload bakes no sky that was not there.
+        let start_dusk = self.starts_with_afterglow();
+        let mut look = |params: Params, dusk: bool| -> Result<Look, String> {
+            let previous = old.and_then(|b| b.look(dusk));
+            let wanted = match old {
+                Some(_) => previous.is_some_and(|p| p.baked.is_some()),
+                None => self.cfg.bake_at_start && dusk == start_dusk,
+            };
+            if !wanted {
+                return Ok(Look { params, baked: None });
+            }
             let kept = previous.and_then(|p| Some((p, p.baked.as_ref()?)));
             let sky = match kept {
                 Some((prev, baked)) if same_shader && prev.params.sky == params.sky => baked.sky.clone(),
@@ -370,18 +389,9 @@ impl Shared {
             };
             Ok(Look { params, baked: Some(Baked { bindings, sky }) })
         };
-        let primary = look(params, old.map(|b| &b.primary))?;
+        let primary = look(params, false)?;
         let afterglow = if self.cfg.prepare_afterglow {
-            match look(primary.params.afterglow(), old.and_then(|b| b.afterglow.as_ref())) {
-                Ok(dusk) => Some(dusk),
-                // Don't lose a working pair on hot reload. At startup allow
-                // devices with insufficient VRAM to run with the primary sky.
-                Err(e) if old.is_some_and(|b| b.afterglow.is_some()) => return Err(e),
-                Err(e) => {
-                    log::warn!("Afterglow unavailable: {e}");
-                    None
-                }
-            }
+            Some(look(primary.params.afterglow(), true)?)
         } else {
             None
         };

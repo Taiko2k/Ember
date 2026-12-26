@@ -85,8 +85,8 @@ pub static QUIT: AtomicBool = AtomicBool::new(false);
 const STREAMS_REST: Duration = Duration::from_secs(120);
 /// A game has been in front for so long when the skies are freed: some only show up for a moment.
 const SKY_LEAVES: Duration = Duration::from_secs(10);
-/// So much of a sky is baked per frame (about 3 ms on a fast card; a sky has 75 million).
-const SKY_TEXELS: u32 = 1 << 19;
+/// So long per frame a sky is baked, until it is there.
+const SKY_SLICE: Duration = Duration::from_millis(4);
 const SKY_RETRY: Duration = Duration::from_secs(10);
 /// The dimmed sky behind the dashboard: how dark, how long it takes to appear (s), its half
 /// size and how far behind the main window it stands (m).
@@ -291,7 +291,10 @@ fn run_inner(
     let mut settings = crate::panels::settings::Store::load(crate::panels::settings::default_path(), args.overrides);
     settings.given_agents = [(crate::agent::Backend::Codex, &args.codex), (crate::agent::Backend::Claude, &args.claude)].into_iter().filter(|(_, p)| p.is_some()).map(|(b, _)| b).collect();
     let mut env_cfg = EnvConfig::new(color_format, depth_format);
+    // SteamVR draws a background of its own.
+    env_cfg.bake_at_start = projection_layers;
     env_cfg.prepare_afterglow = projection_layers;
+    env_cfg.start_afterglow = settings.effective().afterglow;
     env_cfg.view_count = 2;
     env_cfg.reverse_z = false;
     env_cfg.shader_dir = Some(args.env_dir.join("shaders"));
@@ -305,7 +308,8 @@ fn run_inner(
     env.set_mode(EnvMode::Home);
     settings.set_afterglow_available(env.has_afterglow());
     let mut ui = unsafe { UiGfx::new(&vkc, icons.clone())? };
-    if projection_layers { ui.prepare_skies(&vkc, &mut env, settings.effective().afterglow); }
+    ui.select_sky(&mut env, settings.effective().afterglow);
+    ui.follow_sky(&vkc, &env);
     let mut theme_file = read_theme(&args.theme);
     let mut theme_afterglow = settings.effective().afterglow;
     let mut theme_text = theme_for_sky(&theme_file, theme_afterglow);
@@ -876,7 +880,7 @@ fn run_inner(
                         settings.set_afterglow_available(true);
                         modules.broadcast(Topic::Bridge, Event::BusSignal { name: crate::panels::settings::SIGNAL.into(), body: settings.to_json() });
                     }
-                    if projection_layers { ui.prepare_skies(&vkc, &mut env, settings.effective().afterglow); }
+                    ui.forget_skies();
                     mpanels.mark_all_dirty();
                 }
                 Some(Err(e)) => log::error!("[env] reload FAILED (previous version stays in use): {e}"),
@@ -1100,12 +1104,13 @@ fn run_inner(
             log::info!("[stream] {}", if rest { "hidden for a while: the window streams pause" } else { "shown again: the window streams go on" });
         }
 
-        // ---- the skies take much graphics memory, which a game may want
-        if !over_game {
+        // ---- a sky takes much graphics memory: only the one that is seen is there, and none in a game
+        if !over_game && projection_layers {
             game_since = None;
-            if !env.has_skies() && now_i >= sky_retry {
-                match env.rebake_skies(SKY_TEXELS) {
-                    Ok(true) => log::info!("[env] the skies are back"),
+            env.free_other_sky(frame_no - 1);
+            if !env.has_sky() && now_i >= sky_retry {
+                match env.rebake_sky(SKY_SLICE) {
+                    Ok(true) => log::info!("[env] the sky is there"),
                     Ok(false) => {}
                     Err(e) => {
                         log::error!("[env] the sky is not back yet: {e}");
@@ -1113,9 +1118,12 @@ fn run_inner(
                     }
                 }
             }
-        } else if !visible && now_i.duration_since(*game_since.get_or_insert(now_i)) >= skies_after && !env.is_bare() {
+            if ui.follow_sky(&vkc, &env) {
+                mpanels.mark_all_dirty();
+            }
+        } else if over_game && !visible && now_i.duration_since(*game_since.get_or_insert(now_i)) >= skies_after && !env.is_bare() {
             env.free_skies(frame_no - 1);
-            log::info!("[env] over a game: the skies leave the graphics card");
+            log::info!("[env] over a game: the sky leaves the graphics card");
         }
         // Every frame is waited for.
         unsafe { env.retire_completed(frame_no - 1) };

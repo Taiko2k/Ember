@@ -200,7 +200,7 @@ def hidden(apps):
     c = cost()
     print("   later:", c)
     check("later nothing comes and nothing is sent to the GPU", c["frames"] == 0 and c["gpu_ms"] == 0, str(c))
-    check("the skies have left", log("the skies leave the graphics card"))
+    check("the sky has left", log("the sky leaves the graphics card"))
     check("the monitor stays", size_of(layout()) == [3840, 2160] and layout()["ready"] and len(layout()["tiles"]) == 3, str(size_of(layout())))
 
     # What happens in the meantime is seen on return.
@@ -234,8 +234,10 @@ def hidden(apps):
     print("-- the game ends")
     t = time.monotonic()
     ctl("over-game", "off")
-    ok = wait("the skies", 10, lambda: log("the skies are back"))
-    check("the skies come back", ok, f"after {time.monotonic() - t:.1f} s")
+    ok = wait("the sky", 10, lambda: log("the sky is there"))
+    check("the sky comes back", ok, f"after {time.monotonic() - t:.1f} s")
+    p = picture("sky")
+    check("and the windows with it", p.get("Pink", 0) > 1500, str(p))
 
 
 def size_of(l):  # noqa: E741

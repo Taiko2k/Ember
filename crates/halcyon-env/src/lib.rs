@@ -62,8 +62,12 @@ pub struct EnvConfig {
     pub shader_dir: Option<PathBuf>,
     /// TOML look parameters (see `env-params.toml`). Missing file = built-in defaults.
     pub params_path: Option<PathBuf>,
-    /// Bake Afterglow alongside the configured sky for instant switching.
+    /// Offer Afterglow beside the configured sky.
     pub prepare_afterglow: bool,
+    /// Begin with Afterglow, if it is offered.
+    pub start_afterglow: bool,
+    /// Bake the first sky in [Env::new]. Else there is none until [Env::rebake_sky].
+    pub bake_at_start: bool,
 }
 
 impl EnvConfig {
@@ -76,6 +80,8 @@ impl EnvConfig {
             shader_dir: None,
             params_path: None,
             prepare_afterglow: false,
+            start_afterglow: false,
+            bake_at_start: true,
         }
     }
 }
@@ -166,8 +172,9 @@ impl Env {
                 (build, report, Some(e))
             }
         };
+        let afterglow = shared.starts_with_afterglow();
         Ok(Self {
-            gpu, shared, active, retired: Vec::new(), mode: EnvMode::Home, afterglow: false, rebake: None, mtimes, last_error, last_report,
+            gpu, shared, active, retired: Vec::new(), mode: EnvMode::Home, afterglow, rebake: None, mtimes, last_error, last_report,
         })
     }
 
@@ -183,7 +190,8 @@ impl Env {
         self.active.afterglow.is_some()
     }
 
-    /// Select a pre-baked sky without touching the queue. Returns the actual selection.
+    /// Select a sky without touching the queue. Returns the actual selection. It is seen once it is
+    /// baked: see [Env::free_other_sky] and [Env::rebake_sky].
     pub fn set_afterglow(&mut self, enabled: bool) -> bool {
         self.afterglow = enabled && self.active.afterglow.is_some();
         self.afterglow
@@ -226,9 +234,9 @@ impl Env {
         Some((s.image, s.view, s.format, s.extent))
     }
 
-    /// Every sky is there.
-    pub fn has_skies(&self) -> bool {
-        self.active.looks().all(|l| l.baked.is_some())
+    /// The selected sky is there.
+    pub fn has_sky(&self) -> bool {
+        self.look().baked.is_some()
     }
 
     /// No sky is there, nor on its way.
@@ -237,31 +245,52 @@ impl Env {
     }
 
     /// Gives the memory of the skies back, such as during a game. Nothing is drawn until
-    /// [Env::rebake_skies] has made them again. `last_old_frame` as for [Env::apply_reload]; the
+    /// [Env::rebake_sky] has made one again. `last_old_frame` as for [Env::apply_reload]; the
     /// memory is free after [Env::retire_completed].
     pub fn free_skies(&mut self, last_old_frame: u64) {
         self.rebake = None;
         if self.active.looks().any(|l| l.baked.is_some()) {
-            let bare = Arc::new(self.active.bare());
-            let old = std::mem::replace(&mut self.active, bare);
-            self.retired.push((last_old_frame, old));
+            self.keep_only(None, last_old_frame);
         }
     }
 
-    /// Bakes about `texels` more of the freed skies on the render queue, and waits for them. The sky
-    /// that is selected comes first, and is drawn as soon as it is complete. True once all are there.
-    pub fn rebake_skies(&mut self, texels: u32) -> Result<bool, String> {
-        if self.rebake.as_ref().is_none_or(|r| !r.is_for(&self.active)) {
+    /// Gives back the memory of the sky that isn't selected, if it is there.
+    pub fn free_other_sky(&mut self, last_old_frame: u64) {
+        if self.active.look(!self.afterglow).is_some_and(|l| l.baked.is_some()) {
+            self.keep_only(Some(self.afterglow), last_old_frame);
+        }
+    }
+
+    fn keep_only(&mut self, dusk: Option<bool>, last_old_frame: u64) {
+        let less = Arc::new(self.active.with_only(dusk));
+        let old = std::mem::replace(&mut self.active, less);
+        self.retired.push((last_old_frame, old));
+    }
+
+    /// Bakes the selected sky on the render queue for about this long, and waits for it. True once it
+    /// is there. Skies differ much in what they cost, and so do the parts of one.
+    pub fn rebake_sky(&mut self, time: Duration) -> Result<bool, String> {
+        if self.rebake.as_ref().is_none_or(|r| !r.is_for(&self.active, self.afterglow)) {
             self.rebake = Rebake::start(&self.shared, &self.gpu, &self.active, self.afterglow)?;
         }
         let Some(mut r) = self.rebake.take() else { return Ok(true) };
-        if r.step(&self.gpu, texels)? {
-            // The outgoing build has no sky of its own, and shares the rest.
+        let end = std::time::Instant::now() + time;
+        let done = loop {
+            // A few rows.
+            if r.step(&self.gpu, 1 << 16)? {
+                break true;
+            }
+            if std::time::Instant::now() >= end {
+                break false;
+            }
+        };
+        if done {
+            // The outgoing build shares all it has with the new one.
             self.active = Arc::new(r.finish(&self.shared, &self.gpu, &self.active)?);
         } else {
             self.rebake = Some(r);
         }
-        Ok(self.has_skies())
+        Ok(self.has_sky())
     }
 
     /// Re-read the shader files and the params file, recompile, and re-bake what changed.

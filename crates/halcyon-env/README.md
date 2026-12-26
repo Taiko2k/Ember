@@ -49,14 +49,16 @@ any thread; a `sky_bake.frag` override is not reflected. `read_sky` stays for de
 space (y down, depth 0..1, or 1..0 with `reverse_z`); infinite far planes are fine. `eye` is the
 eye position in the same space (grid fade distance, sky ray origin).
 
-## Freeing the skies
+## One sky at a time
 
-`free_skies(last_old_frame)` gives the memory of the skies back, such as while a game is in front.
-Until they are baked again the view is black: `record_draw` records nothing and `sky_image()` is
-`None`. `rebake_skies(texels)` bakes a part per call on the render queue and waits for it, so call
-it once per frame; the selected sky comes first and is drawn as soon as it is complete. At 2^19
-texels a frame a sky takes about 150 frames. The first call for a sky also creates its pipeline
-(about 30 ms).
+Only the selected sky is in graphics memory. `Env::new` bakes the first one (`start_afterglow`
+chooses which), or none with `bake_at_start = false`. After `set_afterglow` call
+`free_other_sky(last_old_frame)`; `free_skies(last_old_frame)` gives back every sky, such as while a
+game is in front. Until the selected sky is baked the view is black: `record_draw` records nothing
+and `sky_image()` is `None`.
+
+`rebake_sky(time)` bakes the selected sky on the render queue for about that long and waits for it,
+so call it once per frame until it returns true. A reload bakes no sky that wasn't there.
 
 ## Frame-loop integration
 

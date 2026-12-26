@@ -19,6 +19,7 @@ const ENV_H: u32 = 128;
 pub struct UiGfx {
     pub renderer: Renderer,
     home_envs: [Option<EnvId>; 2],
+    fresh: [bool; 2],
     afterglow: bool,
 }
 
@@ -29,19 +30,24 @@ impl UiGfx {
     pub unsafe fn new(vkc: &VkContext, icons: Icons) -> Result<Self> {
         let ctx = GpuCtx { instance: vkc.instance.clone(), phys: vkc.physical_device, device: vkc.device.clone(), queue: vkc.queue, queue_family: vkc.queue_family };
         let renderer = unsafe { Renderer::new(ctx, Fonts::embedded().blobs().to_vec(), Box::new(icons)) }.map_err(|e| anyhow!("halcyon-ui renderer: {e}"))?;
-        Ok(Self { renderer, home_envs: [None; 2], afterglow: false })
+        Ok(Self { renderer, home_envs: [None; 2], fresh: [false; 2], afterglow: false })
     }
 
-    /// Keep the glass maps ready too, so switching skies needs no readback.
-    pub fn prepare_skies(&mut self, vkc: &VkContext, env: &mut halcyon_env::Env, afterglow: bool) {
-        for dusk in [false, true] {
-            if env.set_afterglow(dusk) == dusk
-                && let Err(e) = self.prepare_map(vkc, env, dusk)
-            {
-                log::error!("[ui] glass lighting map: {e:#}");
-            }
+    /// Makes the glass map of the selected sky, once that is there; it is kept when the sky goes. True
+    /// if it is new. Call between frames.
+    pub fn follow_sky(&mut self, vkc: &VkContext, env: &halcyon_env::Env) -> bool {
+        let dusk = self.afterglow as usize;
+        if self.fresh[dusk] || !env.has_sky() {
+            return false;
         }
-        self.select_sky(env, afterglow);
+        // If it fails, it is not tried again every frame.
+        self.fresh[dusk] = true;
+        self.prepare_map(vkc, env, self.afterglow).map_err(|e| log::error!("[ui] glass lighting map: {e:#}")).is_ok()
+    }
+
+    /// The skies have changed: their maps are made anew.
+    pub fn forget_skies(&mut self) {
+        self.fresh = [false; 2];
     }
 
     pub fn select_sky(&mut self, env: &mut halcyon_env::Env, afterglow: bool) {
