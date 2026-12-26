@@ -88,11 +88,14 @@ pub fn register(api: &Api) -> Result<()> {
     let actions = path("actions.json")?;
     let key = CString::new(APP_KEY)?;
     unsafe {
-        let e = api.apps.AddApplicationManifest.unwrap()(app.as_ptr().cast_mut(), true);
-        ensure!(
-            e == 0,
-            "temporary OpenVR manifest registration failed ({e})"
-        );
+        // tools/install-steamvr.py may have registered it for good; don't put a temporary entry over that.
+        if !api.apps.IsApplicationInstalled.unwrap()(key.as_ptr().cast_mut()) {
+            let e = api.apps.AddApplicationManifest.unwrap()(app.as_ptr().cast_mut(), true);
+            ensure!(
+                e == 0,
+                "temporary OpenVR manifest registration failed ({e})"
+            );
+        }
         let e = api.apps.IdentifyApplication.unwrap()(std::process::id(), key.as_ptr().cast_mut());
         ensure!(e == 0, "OpenVR IdentifyApplication failed ({e})");
         let e = api.input.SetActionManifestPath.unwrap()(actions.as_ptr().cast_mut());

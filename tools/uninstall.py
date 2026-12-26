@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Undo tools/install-extension.sh, tools/install-kde.sh and tools/install-envision-host-plugin.sh.
+"""Undo tools/install-extension.sh, install-kde.sh, install-envision-host-plugin.sh and install-steamvr.py.
 
-  tools/uninstall.py             remove the GNOME extension, the KDE bridge, the Envision plugin and the SteamVR files
+  tools/uninstall.py             remove the GNOME extension, the KDE bridge, the Envision plugin and the SteamVR entry
   tools/uninstall.py --purge     also delete Halcyon's settings, speech models and logs (asks first)
   tools/uninstall.py --dry-run   only show what would be removed
 
 Only removes files Halcyon is known to create; anything else in its folders is left and listed.
 Never touches the checkout, screenshots, or Monado's, SteamVR's and Envision's own files, apart
-from taking Halcyon out of Envision's plugin list.
+from taking Halcyon out of Envision's plugin list and SteamVR's app list.
 """
 import argparse
 import ast
@@ -30,6 +30,7 @@ STEAMVR = [
     "halcyon.vrmanifest", "actions.json", "bindings_knuckles.json", "bindings_oculus_touch.json",
     "bindings_vive_controller.json", "bindings_holographic_controller.json", "bindings_generic.json",
 ]
+STEAMVR_KEY = "org.halcyon.host"
 AUDIO_RECOVERY = ("audio-session.json", "patchbay-recovery.json")
 
 
@@ -43,6 +44,7 @@ CONFIG = base("XDG_CONFIG_HOME", ".config")
 STATE = base("XDG_STATE_HOME", ".local/state")
 CACHE = base("XDG_CACHE_HOME", ".cache")
 RUNTIME = Path(os.environ.get("XDG_RUNTIME_DIR") or "/tmp")
+STEAMVR_MANIFEST = DATA / "halcyon/openvr/halcyon.vrmanifest"
 
 dry = False
 
@@ -78,6 +80,29 @@ def remove_empty(p):
     if not dry and p.is_dir() and not p.is_symlink() and not any(p.iterdir()):
         p.rmdir()
         print(f"removed {p}")
+
+
+def write_json(p, value):
+    """Write through a link, and never leave a half-written file."""
+    real = p.resolve()
+    tmp = real.with_name(f".{real.name}.halcyon-{os.getpid()}")
+    tmp.write_text(json.dumps(value, indent=2, ensure_ascii=False))
+    if real.exists():
+        shutil.copymode(real, tmp)
+    tmp.replace(real)
+
+
+def steamvr_configs():
+    """SteamVR's settings folders, the one in use first."""
+    listing = CONFIG / "openvr/openvrpaths.vrpath"
+    try:
+        dirs = json.loads(listing.read_text()).get("config") or []
+        return [Path(d) for d in dirs if Path(d).is_dir()]
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError, AttributeError, TypeError) as e:
+        print(f"note: could not read {listing}: {e}", file=sys.stderr)
+        return []
 
 
 def extension():
@@ -136,12 +161,7 @@ def envision():
             print(f"{'would take' if dry else 'took'} Halcyon out of the plugin list in {cfg}")
             if not dry:
                 conf["xr_plugins"] = keep
-                # Write through a link, and never leave a half-written file.
-                real = cfg.resolve()
-                tmp = real.with_name(f".{real.name}.halcyon-{os.getpid()}")
-                tmp.write_text(json.dumps(conf, indent=2, ensure_ascii=False))
-                shutil.copymode(real, tmp)
-                tmp.replace(real)
+                write_json(cfg, conf)
 
     for p in ours:
         remove(p)
@@ -152,6 +172,31 @@ def envision():
 
 
 def steamvr():
+    for folder in steamvr_configs():
+        listing = folder / "appconfig.json"
+        own = folder / f"vrappconfig/{STEAMVR_KEY}.vrappconfig"  # whether SteamVR starts it
+        try:
+            conf = json.loads(listing.read_text())
+            paths = conf.get("manifest_paths") or []
+            keep = [p for p in paths if p != str(STEAMVR_MANIFEST)]
+        except FileNotFoundError:
+            paths = keep = []
+        except (OSError, ValueError, AttributeError, TypeError) as e:
+            print(f"note: could not read {listing}: {e}", file=sys.stderr)
+            paths = keep = []
+        if keep == paths and not there(own):
+            continue
+        # SteamVR writes its list back when it quits.
+        if running("vrserver"):
+            print("note: SteamVR is running, so Halcyon stays in its app list. "
+                  "Quit SteamVR and run this again.", file=sys.stderr)
+            continue
+        if keep != paths:
+            print(f"{'would take' if dry else 'took'} Halcyon out of the app list in {listing}")
+            if not dry:
+                conf["manifest_paths"] = keep
+                write_json(listing, conf)
+        remove(own)
     d = DATA / "halcyon/openvr"
     for name in STEAMVR:
         remove(d / name)

@@ -59,6 +59,8 @@ It picks the voice backend for you (ROCm if installed, else Vulkan) and tells yo
    The first time, approve Halcyon on your desktop: in the dialog on GNOME, in the notification on KDE.
 3. Optional: add Halcyon to Envision with `tools/install-envision-host-plugin.sh`, then enable "Halcyon" in Envision's plugin list.
 
+4. Optional, for SteamVR: quit SteamVR and run `tools/install-steamvr.py` to add Halcyon to SteamVR's app list. To start it with SteamVR, switch it on in SteamVR's settings, under **Startup / Shutdown > Choose Startup Overlay Apps**. After moving this folder, run the script again.
+
 Speech models are offered for download in the headset the first time you use dictation.
 
 ## Controls
@@ -111,7 +113,7 @@ More in [its own README](scaffolds/comfy-printer/README.md).
 
 ## Uninstall
 
-Quit Halcyon and Envision, then run:
+Quit Halcyon, Envision and SteamVR, then run:
 
 ```sh
 tools/uninstall.py
@@ -122,7 +124,7 @@ On GNOME, log out and back in to finish. This removes:
 - **GNOME:** the extension.
 - **KDE Plasma:** the bridge's two files (its permission to use KWin, and how D-Bus starts it).
 - **Envision:** the Halcyon plugin and its entry in the plugin list.
-- **SteamVR:** the files Halcyon wrote for it. Halcyon only registers with SteamVR while it runs, so there is no entry to remove. If you changed Halcyon's bindings in SteamVR, SteamVR keeps those itself.
+- **SteamVR:** the files Halcyon wrote for it, its entry in SteamVR's app list and its autostart setting. If you changed Halcyon's bindings in SteamVR, SteamVR keeps those itself.
 - **Monado:** nothing to remove. If the playspace is still shifted, restart Monado.
 
 To also delete Halcyon's settings, speech models and logs, add `--purge`. Use `--dry-run` to see what would be removed first. Screenshots in `Pictures/Halcyon` are kept.

@@ -37,7 +37,8 @@ takes a screenshot when the shortcut is enabled and Halcyon is visible.
 | Vive wand | Left application menu |
 | Windows Mixed Reality | Left menu |
 
-Registration lasts for this session. Halcyon writes the application manifest,
+Registration lasts for this session, unless `tools/install-steamvr.py` has added Halcyon to
+SteamVR's app list for good (`tools/uninstall.py` takes it out). Halcyon writes the application manifest,
 actions and default bindings under `$XDG_DATA_HOME/halcyon/openvr/` (default
 `$HOME/.local/share/halcyon/openvr/`). It leaves SteamVR autostart unchanged.
 The game input block uses action-set priority for shared controls. Valve's SDK
