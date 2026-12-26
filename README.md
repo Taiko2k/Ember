@@ -17,6 +17,7 @@ Halcyon acts as a shell and window manager to use your computer in VR. It works 
  - Dictation support
  - Audio device patchbay with auto switching
 
+Note: This is an experimental vibe-code project.
 
 ## Requirements
 
