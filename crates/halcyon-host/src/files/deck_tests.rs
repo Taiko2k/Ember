@@ -169,7 +169,7 @@ fn printer(name: &str) -> (Rig, u32, PathBuf) {
     let to = root.join("comfy-printer");
     std::fs::create_dir_all(&to).unwrap();
     let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scaffolds/comfy-printer");
-    for file in ["scaffold.toml", "printer.svg", "open-folder.svg", "regenerate.svg", "create-printer.svg"] {
+    for file in ["scaffold.toml", "printer.svg", "open-folder.svg", "open-page.svg", "regenerate.svg", "create-printer.svg"] {
         std::fs::copy(from.join(file), to.join(file)).unwrap();
     }
     std::fs::write(to.join("main.py"), QUIET).unwrap();
@@ -618,13 +618,13 @@ fn its_settings_and_its_menu_are_one_list() {
     r.run(&[], 5);
     click(&mut r, id, at::MENU.0);
     let labels = |r: &Rig| r.files.menu.as_ref().unwrap().1.items.iter().map(|i| i.label.clone()).collect::<Vec<_>>();
-    assert_eq!(labels(&r), ["Shape", "Dismiss", "Open folder", "Open models", "Open outputs"]);
+    assert_eq!(labels(&r), ["Shape", "Dismiss", "Open folder", "Open models", "Open outputs", "Open web interface"]);
     // It stays one when the settings change, and every row can be pressed.
     let mut other = shape();
     other.picks.chosen = Some("portrait".into());
     gizmo(&mut r, id).options = vec![other];
     r.files.renew_settings(id);
-    assert_eq!(labels(&r).len(), 5);
+    assert_eq!(labels(&r).len(), 6);
     let press = |r: &mut Rig, i: usize| {
         let to = r.files.aim_menu(0, false, Some(i)).unwrap();
         r.files.point(0, super::tests::front(to), 9.0);

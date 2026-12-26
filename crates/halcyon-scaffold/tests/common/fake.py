@@ -78,6 +78,10 @@ def work(message):
         say(type="make", job=job, gizmo="printer", tag="x" * 5000)
         say(type="make", job=job, gizmo="printer", tag="same as this")
         say(type="make", job=job, gizmo="printer", tag="again")
+    elif item == "page":
+        for url in ("file:///etc/passwd", "ssh://host", "http://", "http://a b", "-x", "http://127.0.0.1:1/a?b=1"):
+            say(type="open", job=job, url=url)
+        say(type="result", job=job, files=[])
     elif item in ("open", "open-spoken"):
         say(type="open", job=job, folder="relative")
         say(type="open", job=job, folder="/not/there")

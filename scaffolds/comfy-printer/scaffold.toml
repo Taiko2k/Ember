@@ -62,6 +62,11 @@ id = "open-outputs"
 label = "Open outputs"
 icon = "open-folder.svg"
 
+[[gizmo.menu]]
+id = "open-page"
+label = "Open web interface"
+icon = "open-page.svg"
+
 [[menu]]
 id = "regenerate"
 label = "Regenerate"

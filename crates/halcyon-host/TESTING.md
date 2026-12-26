@@ -342,6 +342,7 @@ does, in every state and during a launch, and `cost_of_the_photo_printer -- --ig
 - [ ] The prompt above a print is readable. "Change prompt" opens it; "Print again" prints the new one.
 - [ ] Drag a print onto the Picture cartridge: the same settings, another seed.
 - [ ] Open models and Open outputs open Files on the dashboard.
+- [ ] Open web interface opens ComfyUI in the browser, and its window can be used in VR.
 - [ ] Make a print fail (stop ComfyUI in the middle): the agent is offered, and hears of it only after a press.
 - [ ] On SteamVR, which has no 3D body: the sheet with its flag, controls and queue still works, and pictures come out beside it.
 

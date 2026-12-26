@@ -426,6 +426,12 @@ impl Scaffolds {
                     object.into_iter().for_each(|o| self.works(o));
                 }
             }
+            Event::Page { job, url, .. } => {
+                if let Some((job, object, _)) = self.ended(job) {
+                    self.say(Say::Page { job, url });
+                    object.into_iter().for_each(|o| self.works(o));
+                }
+            }
             Event::Failed { job, object, text, detail, inputs, .. } => self.failed(job, object.as_deref(), text, detail, inputs),
             Event::Cancelled { job, .. } => {
                 if let Some((job, object, _)) = self.ended(job) {

@@ -36,12 +36,14 @@ pub struct Actions {
     rx: mpsc::Receiver<Done>,
     /// Another place for the trash and its helpers' data, for the tests.
     data_home: Option<PathBuf>,
+    #[cfg(test)]
+    pub pages: std::cell::RefCell<Vec<String>>,
 }
 
 impl Actions {
     pub fn new() -> Self {
         let (tx, rx) = mpsc::channel();
-        Self { tx, rx, data_home: None }
+        Self { tx, rx, data_home: None, #[cfg(test)] pages: Default::default() }
     }
 
     #[cfg(test)]
@@ -56,6 +58,18 @@ impl Actions {
             Job::Show => done.problem = show(&files, "ShowItems").err(),
             Job::Trash => (done.trashed, done.problem) = trash(&files, data_home.as_deref()),
             Job::Rename | Job::NewFolder => {}
+        });
+    }
+
+    /// A web page, in the default browser.
+    pub fn page(&self, object: u32, url: String) {
+        // Not on the desktop of whoever runs the tests.
+        #[cfg(test)]
+        self.pages.borrow_mut().push(url.clone());
+        self.run(object, Job::Open, move |done| {
+            if !cfg!(test) && !launched(gio("open").arg(url)) {
+                done.problem = Some("The web page couldn't be opened".into());
+            }
         });
     }
 
@@ -106,12 +120,13 @@ fn open(files: &[PathBuf]) -> Result<(), String> {
     if !files.iter().any(|f| exists(f)) {
         return Err("The file is no longer there".into());
     }
+    let ok = launched(gio("open").args(files.iter().map(|f| halcyon_dnd::uri(f))));
+    ok.then_some(()).ok_or_else(|| "No app opens this file".into())
+}
+
+fn launched(c: &mut Command) -> bool {
     // The app inherits these, and lives longer than Halcyon.
-    let status = gio("open").args(files.iter().map(|f| halcyon_dnd::uri(f))).stdout(Stdio::null()).stderr(Stdio::null()).status();
-    match status {
-        Ok(s) if s.success() => Ok(()),
-        _ => Err("No app opens this file".into()),
-    }
+    c.stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
 }
 
 /// `org.freedesktop.FileManager1`, which GNOME's and KDE's file managers answer.

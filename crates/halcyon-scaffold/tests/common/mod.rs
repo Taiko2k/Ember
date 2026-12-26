@@ -96,6 +96,9 @@ extensions = ["txt"]
 [[gizmo.menu]]
 id = "open"
 label = "Open folder"
+[[gizmo.menu]]
+id = "page"
+label = "Open page"
 "#;
 
 /// Waits for an event that `pick` takes; others are skipped.

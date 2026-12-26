@@ -92,9 +92,11 @@ pub(crate) enum FromScaffold {
         gizmo: String,
         tag: String,
     },
+    /// One of the two.
     Open {
         job: String,
-        folder: String,
+        folder: Option<String>,
+        url: Option<String>,
     },
     Set {
         object: String,

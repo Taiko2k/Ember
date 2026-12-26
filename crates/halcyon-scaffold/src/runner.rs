@@ -16,6 +16,12 @@ use crate::process::{Process, Report, describe};
 use crate::protocol::{Action, Field, FromScaffold, GizmoOption, tidy};
 use crate::temp::{TempStore, make_folder, remove};
 
+/// An address that may be given to the browser: nothing that starts an app or opens a file.
+fn is_page(url: &str) -> bool {
+    let rest = url.strip_prefix("http://").or_else(|| url.strip_prefix("https://"));
+    rest.is_some_and(|r| !r.is_empty() && !r.starts_with('/')) && url.len() <= 2000 && url.chars().all(|c| c.is_ascii_graphic())
+}
+
 const APPLIES_LIMIT: Duration = Duration::from_millis(500);
 const READY_LIMIT: Duration = Duration::from_secs(10);
 const STOP_LIMIT: Duration = Duration::from_secs(2);
@@ -105,6 +111,8 @@ pub enum Event {
     Make { scaffold: String, job: JobId, gizmo: String, tag: String },
     /// Show this folder in the file manager. It exists, but can be anywhere.
     Open { scaffold: String, job: JobId, object: Option<String>, folder: PathBuf },
+    /// Show this web page in the browser. It is http or https.
+    Page { scaffold: String, job: JobId, object: Option<String>, url: String },
     /// `text` is for the user, `detail` for the agent if the user asks it. Without a job it is about the
     /// scaffold or the object. `inputs` are the inputs of the object that have to be set first; if there are
     /// any, show those nodes instead of an ordinary error.
@@ -1174,15 +1182,19 @@ impl Manager {
                     _ => log::warn!("scaffold {id}: ignored a `make` that isn't allowed"),
                 }
             }
-            FromScaffold::Open { job, folder } => {
+            FromScaffold::Open { job, folder, url } => {
                 if self.tidy_forgotten(&job) {
                     return;
                 }
-                let folder = PathBuf::from(folder);
+                let folder = folder.map(PathBuf::from).filter(|f| f.is_absolute() && f.is_dir());
+                let url = url.filter(|u| is_page(u));
                 let from_menu = |job: &JobId| self.jobs.get(job).is_some_and(|j| j.menu);
-                match self.known(generation, &job) {
-                    Some((job, object)) if from_menu(&job) && folder.is_absolute() && folder.is_dir() => {
+                match (self.known(generation, &job).filter(|j| from_menu(&j.0)), folder, url) {
+                    (Some((job, object)), Some(folder), None) => {
                         self.end_job(job, Some(Event::Open { scaffold, job, object, folder }));
+                    }
+                    (Some((job, object)), None, Some(url)) => {
+                        self.end_job(job, Some(Event::Page { scaffold, job, object, url }));
                     }
                     _ => log::warn!("scaffold {id}: ignored an `open` that isn't allowed"),
                 }

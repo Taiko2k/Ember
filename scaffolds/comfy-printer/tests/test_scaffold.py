@@ -799,6 +799,15 @@ class Installation(Case):
         app.send("menu", job="o", item="open-outputs", choice=None, object="p1")
         self.assertEqual(app.wait("open", job="o")["folder"], os.path.join(root, "output"))
 
+    def test_the_web_interface(self):
+        app = self.halcyon(settings={"path": self.install()})   # not running yet
+        app.take()
+        app.send("menu", job="w", item="open-page", choice=None, object="p1")
+        opened = app.wait("open", job="w")
+        self.assertEqual(opened["url"], f"http://127.0.0.1:{self.port}")
+        self.assertNotIn("folder", opened)
+        self.assertTrue(answers(self.port))
+
     def test_folders_that_were_moved(self):
         for words, models_, outputs in (
             ([], "/c/models", "/c/output"),

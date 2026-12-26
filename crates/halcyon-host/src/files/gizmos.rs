@@ -526,7 +526,7 @@ impl Files {
             Say::Options { object, .. } | Say::Needs { object, .. } | Say::Set { object, .. } | Say::Progress { object, .. } | Say::Failed { object, .. }
             | Say::Crop { object, .. } | Say::Live { object, .. } | Say::Board { object, .. } | Say::Picture { object, .. } | Say::Preview { object, .. } | Say::Queue { object, .. } => Some(*object),
             Say::Question { object, .. } | Say::Settings { object, .. } | Say::Task { object, .. } | Say::Adopt { object, .. } => Some(*object),
-            Say::Result { .. } | Say::Made { .. } | Say::Open { .. } | Say::Make { .. } | Say::Offers { .. } => None,
+            Say::Result { .. } | Say::Made { .. } | Say::Open { .. } | Say::Page { .. } | Say::Make { .. } | Say::Offers { .. } => None,
         };
         if let Say::Failed { job: Some(job), text, .. } = &say
             && let Some(errand) = self.errands.iter().position(|e| e.job == *job && e.maker == maker)
@@ -638,6 +638,14 @@ impl Files {
             Say::Open { job, folder } => {
                 let Some((id, _)) = self.finish(maker, job) else { return };
                 self.show_folder(id, folder);
+            }
+            Say::Page { job, url } => {
+                let Some((id, _)) = self.finish(maker, job) else { return };
+                let now = self.now;
+                if let Some(o) = self.objects.get_mut(&id) {
+                    o.tell("Opening in your browser", false, now, NOTE_S);
+                }
+                self.actions.page(id, url);
             }
             Say::Make { job, gizmo, tag } => {
                 let Some((id, hand)) = self.finish(maker, job) else { return };

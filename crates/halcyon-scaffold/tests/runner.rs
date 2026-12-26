@@ -378,6 +378,10 @@ fn a_gizmos_menu_and_open() {
 
     let job = runner.menu("fake", "open", None, &png());
     assert_eq!(opened(drain(&runner, 0.5)), [Event::Open { scaffold: "fake".into(), job, object: None, folder }]);
+    // A web page, and nothing else that has an address.
+    let job = runner.gizmo_menu("fake", "g1", "page");
+    let pages: Vec<_> = drain(&runner, 0.5).into_iter().filter(|e| matches!(e, Event::Page { .. } | Event::Result { .. })).collect();
+    assert_eq!(pages, [Event::Page { scaffold: "fake".into(), job, object: Some("g1".into()), url: "http://127.0.0.1:1/a?b=1".into() }]);
     // Not from something that was said, and no item or gizmo that isn't there.
     let job = runner.spoken("fake", "g1", "open-spoken");
     assert_eq!(end(&runner, job, 5.0), Ok(vec![]));

@@ -541,6 +541,9 @@ class App(Finder):
         if message.get("item") in ("open-folder", "open-models", "open-outputs"):
             self.spawn(self.open_folder, task, message["item"][5:])
             return
+        if message.get("item") == "open-page":
+            self.spawn(self.open_page, task)
+            return
         if message.get("item") == "change-prompt" and isinstance(files, list) and len(files) == 1:
             text = str(message.get("choice") or "").strip()
             if text and len(text.encode("utf-8", "replace")) <= MAX_PROMPT:
@@ -967,6 +970,13 @@ class App(Finder):
             self.fail(task, "It isn't certain which folder the running ComfyUI is in.")
         else:
             self.fail(task, "This ComfyUI is on another computer, so its folder can't be opened here.")
+
+    def open_page(self, task):
+        """Shows ComfyUI's own page in the browser. It has to run for that."""
+        try:
+            self.end(task, "open", url=self.need_server(task).address)
+        except ComfyError as error:
+            self.fail(task, error.text, error.detail, error.inputs)
 
     def regenerate(self, task, path, text=None):
         """Makes a picture again, with `text` as its prompt if there is one."""

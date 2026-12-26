@@ -228,6 +228,8 @@ pub enum Say {
     /// `inputs`: these are not set. Without a text, it is said elsewhere.
     Failed { job: Option<u64>, object: u32, text: String, inputs: Vec<String> },
     Open { job: u64, folder: PathBuf },
+    /// A web page, for the browser.
+    Page { job: u64, url: String },
     Make { job: u64, gizmo: String, tag: String },
     /// A picture to choose a part of, or none any more.
     Crop { object: u32, picture: Option<crop::Picture> },

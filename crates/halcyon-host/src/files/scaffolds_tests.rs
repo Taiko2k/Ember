@@ -42,6 +42,9 @@ label = "Home"
 type = "folder"
 
 [[gizmo.menu]]
+id = "page"
+label = "Open page"
+[[gizmo.menu]]
 id = "folder"
 label = "Open folder"
 
@@ -115,6 +118,8 @@ for line in sys.stdin:
         say("applies", ask=m["ask"], yes=words != "plain", text=words)
     elif kind == "menu" and m["item"] == "folder":
         say("open", job=m["job"], folder=out)
+    elif kind == "menu" and m["item"] == "page":
+        say("open", job=m["job"], url="http://127.0.0.1:1")
     elif kind == "menu":
         fire(m["job"], m["choice"], "again")
     elif kind == "stop":
@@ -360,6 +365,18 @@ fn its_folder_opens_on_the_dashboard() {
     r.until(|f| gizmo(f, id).jobs.is_empty());
     assert!(r.files.page_signals().iter().any(|s| s.0 == super::browser::OPEN_SIGNAL));
     assert!(r.files.page_signals().is_empty(), "once");
+}
+
+#[test]
+fn its_web_page_opens_in_the_browser() {
+    let (mut r, id) = kiln();
+    r.files.jobs += 1;
+    let (job, maker) = (r.files.jobs, gizmo(&r.files, id).maker);
+    r.files.gizmo(id).unwrap().jobs.push((job, 0));
+    r.files.makers[maker].ask(super::gizmo::Ask::Menu { job, object: id, item: "page".into() });
+    r.until(|f| gizmo(f, id).jobs.is_empty());
+    assert_eq!(*r.files.actions.pages.borrow(), ["http://127.0.0.1:1"]);
+    assert_eq!(r.files.objects[&id].note.as_ref().unwrap().text, "Opening in your browser");
 }
 
 #[test]
