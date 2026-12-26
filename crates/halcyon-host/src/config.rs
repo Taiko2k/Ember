@@ -226,6 +226,8 @@ pub fn parse() -> Result<Args> {
     while let Some(arg) = it.next() {
         let mut val = |n: &str| it.next().with_context(|| format!("{arg} needs {n}"));
         match arg.as_str() {
+            // SteamVR passes one empty argument when it starts an app that has none in its manifest.
+            "" => {}
             "--runtime" => runtime = val("auto|openxr|openvr")?,
             "--direct" => {}
             "--headless" => a.headless = true,
