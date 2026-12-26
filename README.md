@@ -1,17 +1,10 @@
 # ![Halcyon XR](data/branding/halcyon-xr-banner-dark-3x1.png)
 
-Welcome to Halcyon. What is this you ask? Its three things:
+Welcome to Halcyon, a VR overlay dashboard.
 
- 1. A VR overlay dashboard (Think [WayVR](https://github.com/wayvr-org/wayvr) or SteamVR)
- 2. A general purpose shell to use your computer in VR (Like GNOME)
- 3. An agentic harness (For running cloud or local AI agents)
-
-It works on Linux (GNOME or KDE Plasma) with Monado (OpenXR) or SteamVR (OpenVR).
+Its acts as a shell and window manager to use your computer in VS. It works on Linux (GNOME or KDE Plasma) with Monado (OpenXR) or SteamVR (OpenVR).
 
 Windows can be placed from your desktop into the VR environment and back again. You can manage, move and drag and drop files in 3D space.
-
-So, Halcyon is a like an AI VR OS overlay for Linux. Its very in DEV atm so may blow up your computer. Running models can be very VRAM intensive, but its still intended to be a useful dashboard by itself.
-
 
 ![Halcyon’s dashboard in Aurora with Files open in dark mode showing sample folders and files](data/branding/halcyon-xr-files.webp)
 
@@ -31,7 +24,7 @@ So, Halcyon is a like an AI VR OS overlay for Linux. Its very in DEV atm so may 
 - [Monado](https://monado.freedesktop.org/) (for example through Envision) or SteamVR
 - Rust with the WASM target: `rustup target add wasm32-unknown-unknown`
 - For voice (optional): ROCm on AMD, or otherwise `cmake`, `clang`, `glslc` and the Vulkan headers
-- A GPU with lots of VRAM (Suggested)
+- A GPU with lots of VRAM (For AI stuff only)
 
 ## Build
 
@@ -62,6 +55,10 @@ It picks the voice backend for you (ROCm if installed, else Vulkan) and tells yo
 4. Optional, for SteamVR: quit SteamVR and run `tools/install-steamvr.py` to add Halcyon to SteamVR's app list. To start it with SteamVR, switch it on in SteamVR's settings, under **Startup / Shutdown > Choose Startup Overlay Apps**. After moving this folder, run the script again.
 
 Speech models are offered for download in the headset the first time you use dictation.
+
+## Known issues
+
+ - XWayland windows can bug out once sent back to the desktop
 
 ## Controls
 
