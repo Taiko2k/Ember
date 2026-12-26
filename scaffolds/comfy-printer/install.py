@@ -140,6 +140,21 @@ def serving(port):
     return folder if folder and not missing(folder) else None
 
 
+def apart():
+    """What to put before a command so that systemd counts it as an app of its own, or nothing.
+
+    When the computer's memory runs out and something is killed, systemd ends the rest of that app
+    with it. ComfyUI is the likeliest one, and would take the whole VR session along.
+    """
+    words = ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--description=ComfyUI for Halcyon", "--"]
+    try:
+        done = subprocess.run([*words, "true"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=3)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    return words if done.returncode == 0 else []
+
+
 class Child:
     """A ComfyUI that this scaffold started, reachable from this machine only."""
 
@@ -153,7 +168,7 @@ class Child:
         keeper = os.path.join(os.path.dirname(os.path.abspath(__file__)), "keeper.py")
         try:
             self.process = subprocess.Popen(
-                [sys.executable, "-B", keeper, *self.command],
+                [*apart(), sys.executable, "-B", keeper, *self.command],
                 cwd=folder, env=_environment(), start_new_session=True,
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             )

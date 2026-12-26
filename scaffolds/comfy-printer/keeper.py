@@ -3,6 +3,7 @@
 Usage: keeper.py PROGRAM ARGUMENT...
 Its stdin is a pipe that the scaffold holds open and never writes to. When that
 closes, for whatever reason (also a crash), ComfyUI is stopped.
+It is also the first to go if the computer runs out of memory.
 """
 
 import os
@@ -12,7 +13,19 @@ import sys
 import threading
 
 
+def go_first():
+    """If the memory runs out, the system is to end ComfyUI rather than something of the desktop."""
+    try:
+        with open("/proc/self/oom_score_adj", "r+", encoding="ascii") as file:
+            if int(file.read()) < 500:
+                file.seek(0)
+                file.write("500")
+    except (OSError, ValueError):
+        pass
+
+
 def main():
+    go_first()
     child = subprocess.Popen(sys.argv[1:], stdin=subprocess.DEVNULL, start_new_session=True)
 
     def watch():

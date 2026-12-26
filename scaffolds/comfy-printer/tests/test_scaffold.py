@@ -735,6 +735,31 @@ class Installation(Case):
         app.send("run", job="odd", object="p1")
         self.assertIn("doesn't know", app.wait("error", job="odd")["text"])
 
+    def test_it_runs_apart_from_the_vr_session(self):
+        def group(pid):
+            with open(f"/proc/{pid}/cgroup", encoding="ascii") as file:
+                return file.read()
+        if not install.apart():
+            self.skipTest("no systemd for the user")
+        app = self.halcyon(settings={"path": self.install()})
+        app.take()
+        app.wait("options")
+        comfy = next(int(p) for p in os.listdir("/proc") if p.isdigit() and self.command_has(p, f"{self.port}")
+                     and not self.command_has(p, "keeper.py"))
+        self.assertNotEqual(group(comfy), group(app.process.pid))
+        with open(f"/proc/{comfy}/oom_score_adj", encoding="ascii") as file:
+            self.assertGreaterEqual(int(file.read()), 500)
+        app.process.kill()                                  # it still ends with the printer
+        self.assertTrue(until(lambda: not os.path.exists(f"/proc/{comfy}")))
+
+    @staticmethod
+    def command_has(pid, word):
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as file:
+                return any(w.endswith(word.encode()) for w in file.read().split(b"\0"))
+        except OSError:
+            return False
+
     def test_agent_setup(self):
         app = self.halcyon()
         app.take()

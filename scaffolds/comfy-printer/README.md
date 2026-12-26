@@ -38,7 +38,7 @@ If there is none, it shows a question mark and asks for the **ComfyUI environmen
 
 If ComfyUI doesn't start, or a print fails, the printer says so and offers to ask the agent. Nothing goes to the agent before you press the button. After you said no to a failed start it isn't offered again, unless ComfyUI has worked in between.
 
-A ComfyUI that the printer started ends with it. One that was already running is left alone.
+A ComfyUI that the printer started ends with it. With systemd it runs as an app of its own, so if the computer runs out of memory, only ComfyUI is ended, and not the VR session with it. One that was already running is left alone.
 
 **On another computer:** write its address into `settings.json` in the scaffold's data folder while Halcyon isn't running:
 
