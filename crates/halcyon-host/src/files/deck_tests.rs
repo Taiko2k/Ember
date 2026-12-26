@@ -262,6 +262,11 @@ fn photo_printer_pictures() {
     r.files.reshape(id);
     r.run(&[], 20);
     shot(&mut r, "04-printing", 0.0, 0.12, Vec3::ZERO, 0.42);
+    for (percent, text, name) in [(Some(43), "Loading the model", "15-loading"), (None, "Waiting for graphics memory", "16-waiting")] {
+        let was = gizmo(&mut r, id).busy.replace((percent, text.into()));
+        shot(&mut r, name, 0.0, 0.12, Vec3::ZERO, 0.42);
+        gizmo(&mut r, id).busy = was;
+    }
     r.files.on_part[0] = Some((id, Part::Queue));
     r.files.press(0);
     r.run(&[], 20);

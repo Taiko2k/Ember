@@ -16,7 +16,7 @@ pub enum Window {
     /// It isn't set up, or has a question.
     Asks,
     /// `picture`: how it looks so far, if whoever makes it says so: image id and size, px.
-    Develops { percent: Option<u8>, picture: Option<(String, (u32, u32))> },
+    Develops { percent: Option<u8>, text: String, picture: Option<(String, (u32, u32))> },
 }
 
 /// A bay with an input.
@@ -102,7 +102,7 @@ impl Look {
             Window::Empty => out.push(rounded(Rect::new(0.0, 0.0, 1.0, 1.0), 0.0, Rgba::TRANSPARENT, None)),
             // Not as text, which has a largest size that it could reach near to the eyes.
             Window::Asks => out.push(image("file:question", size.x * 0.5, size.y * 0.5, 78.0, AMBER)),
-            Window::Develops { percent, picture } => {
+            Window::Develops { percent, text, picture } => {
                 let done = percent.map_or(0.0, |p| f32::from(p.min(100)) / 100.0);
                 out.push(Primitive::PushClip { rect: all, radii: Radii::all(8.0) });
                 out.push(rounded(all, 0.0, Rgba::new(13, 19, 26, 255), None));
@@ -122,6 +122,16 @@ impl Look {
                     }
                     if percent.is_some() {
                         out.push(rounded(Rect::new(all.x, y - 1.2, all.w, 2.4), 1.2, Rgba::new(214, 246, 255, 255), None));
+                    }
+                    // What it is at: loading and printing look the same otherwise.
+                    let lines = self.wrap(text, 11.0, all.w - 12.0, 3);
+                    let mut y = all.y + 14.0;
+                    for line in &lines {
+                        self.centered(line, 11.0, 600, WHITE, all.x + 6.0, y, all.w - 12.0, &mut out);
+                        y += 14.5;
+                    }
+                    if let Some(p) = percent {
+                        self.centered(&format!("{p}%"), 20.0, 700, WHITE, all.x, y + 3.0, all.w, &mut out);
                     }
                 }
                 out.push(Primitive::PopClip);
@@ -207,7 +217,7 @@ mod tests {
     #[test]
     fn everything_is_on_its_part_and_only_what_changes_is_drawn() {
         let mut look = Look::new();
-        let mut d = Deck { window: Window::Develops { percent: Some(40), picture: None }, count: Flag::Queue(120), queue: Dots::Open, print: Dots::Lit, dots: Dots::Lit, off: false, bays: vec![bay(0, "Prompt", true, 24), bay(1, "Model", true, 0), bay(2, "Picture", false, 0), bay(3, "Incomprehensible", false, 24)] };
+        let mut d = Deck { window: Window::Develops { percent: Some(40), text: "Waiting for graphics memory".into(), picture: None }, count: Flag::Queue(120), queue: Dots::Open, print: Dots::Lit, dots: Dots::Lit, off: false, bays: vec![bay(0, "Prompt", true, 24), bay(1, "Model", true, 0), bay(2, "Picture", false, 0), bay(3, "Incomprehensible", false, 24)] };
         let all = look.deck(&d, None);
         for list in all.iter().flatten() {
             crate::panels::module_panels::validate(list, look.fonts.table_info().hash).unwrap();
@@ -223,7 +233,7 @@ mod tests {
         assert!(all.iter().all(Option::is_some));
         let was = d.clone();
         assert!(look.deck(&d, Some(&was)).iter().all(Option::is_none));
-        d.window = Window::Develops { percent: Some(41), picture: None };
+        d.window = Window::Develops { percent: Some(41), text: "Waiting for graphics memory".into(), picture: None };
         assert_eq!(look.deck(&d, Some(&was)).map(|l| l.is_some()), [true, false, false]);
         d = Deck { count: Flag::Failed, ..was.clone() };
         assert_eq!(look.deck(&d, Some(&was)).map(|l| l.is_some()), [false, true, false]);

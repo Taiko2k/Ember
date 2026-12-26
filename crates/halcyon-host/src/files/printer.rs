@@ -362,7 +362,7 @@ pub(super) fn view(o: &Object, glow: &dyn Fn(Node) -> Glow, lit: Option<Part>, m
         _ if g.needs.is_some() => Window::Asks,
         // The picture itself is there.
         (_, Some(t)) if t < Shot::OUT => Window::Empty,
-        (Some((percent, _)), _) if g.unfinished() => Window::Develops { percent: *percent, picture: g.picture.clone() },
+        (Some((percent, text)), _) if g.unfinished() => Window::Develops { percent: *percent, text: text.clone(), picture: g.picture.clone() },
         _ => Window::Empty,
     };
     Some(Deck {

@@ -231,14 +231,18 @@ class App(Finder):
     @staticmethod
     def needed(server, graph):
         """The largest model of a workflow and the bytes it takes. ComfyUI loads one after the other."""
-        sizes, most = {}, ("The picture model", 0)
-        for folder, names in workflow.model_files(graph):
-            if folder not in sizes:
-                sizes[folder] = server.sizes(folder)
-            size = sum(sizes[folder].get(n, 0) for n in names)
+        most, loaders = ("The picture model", 0), workflow.loaders(graph)
+        for node, size in App.loads(server, graph).items():
             if size > most[1]:
-                most = (models.label(names[-1]), size)
+                most = (models.label(loaders[node][1][-1]), size)
         return most[0], int(most[1] or UNKNOWN) + WORK
+
+    @staticmethod
+    def loads(server, graph):
+        """The bytes of the model files that each node loads."""
+        loaders = workflow.loaders(graph)
+        sizes = {folder: server.sizes(folder) for folder in {folder for folder, _ in loaders.values()}}
+        return {node: sum(sizes[folder].get(n, 0) for n in names) for node, (folder, names) in loaders.items()}
 
     def release(self, task):
         """Its models may leave the card from now on."""
@@ -830,6 +834,10 @@ class App(Finder):
             lambda *step: self.progress(task, *step),
             lambda entry, error: self.finished(task, stem, number, entry, error),
         )
+        pids = list(install.listeners(server.port)) if is_local(server.host) else []
+        if len(pids) == 1:
+            job.loads = self.loads(server, graph)
+            job.bytes_read = lambda: install.bytes_read(pids[0])
         with self.lock:
             if task.over:
                 return

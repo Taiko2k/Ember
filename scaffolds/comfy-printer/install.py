@@ -102,13 +102,9 @@ def free_port(wanted=DEFAULT_PORT):
     raise InstallError("There is no free port for ComfyUI.")
 
 
-def serving(port):
-    """The ComfyUI folder of the program that listens on this port of this machine,
-    or None if that isn't certain. Works for programs of the same user.
-
-    It goes by the system's own records (proc(5)) and not by what the server says:
-    behind a tunnel or in a container, its paths would be those of another system.
-    """
+def listeners(port):
+    """The programs that listen on this port of this machine, by the system's own records
+    (proc(5)). Only those of the same user are found."""
     sockets = set()
     for table in ("/proc/net/tcp", "/proc/net/tcp6"):
         try:
@@ -118,13 +114,36 @@ def serving(port):
             continue
         sockets |= {f"socket:[{row[9]}]" for row in rows
                     if row[3] == "0A" and int(row[1].rpartition(":")[2], 16) == port}   # 0A: listening
-    folders = set()
     for pid in filter(str.isdigit, os.listdir("/proc")) if sockets else ():
-        here = f"/proc/{pid}/"
         try:
-            with os.scandir(here + "fd") as handles:
+            with os.scandir(f"/proc/{pid}/fd") as handles:
                 if not any(os.readlink(handle.path) in sockets for handle in handles):
                     continue
+        except OSError:
+            continue   # it has ended, or belongs to someone else
+        yield pid
+
+
+def bytes_read(pid):
+    """What a program has read from the disk since it started, or None."""
+    try:
+        with open(f"/proc/{pid}/io", encoding="ascii") as file:
+            return next(int(line.split()[1]) for line in file if line.startswith("read_bytes:"))
+    except (OSError, ValueError, StopIteration):
+        return None
+
+
+def serving(port):
+    """The ComfyUI folder of the program that listens on this port of this machine,
+    or None if that isn't certain. Works for programs of the same user.
+
+    It doesn't go by what the server says: behind a tunnel or in a container, its paths
+    would be those of another system.
+    """
+    folders = set()
+    for pid in listeners(port):
+        here = f"/proc/{pid}/"
+        try:
             if not os.path.samefile(here + "root", "/"):
                 return None
             with open(here + "cmdline", "rb") as file:

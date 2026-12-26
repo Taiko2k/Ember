@@ -138,13 +138,18 @@ FILES = {
 
 def model_files(graph):
     """The model files of a workflow, as (folder, names) for each node that loads some."""
-    found = []
-    for node in graph.values():
+    return list(loaders(graph).values())
+
+
+def loaders(graph):
+    """The same by the id of the node."""
+    found = {}
+    for key, node in graph.items():
         fields, folder = FILES.get(node["class_type"], ((), ""))
         names = [node["inputs"].get(f) for f in fields]
         names = [n for n in names if isinstance(n, str) and n]
         if names:
-            found.append((folder, names))
+            found[key] = (folder, names)
     return found
 
 

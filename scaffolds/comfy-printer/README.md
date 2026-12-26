@@ -15,6 +15,7 @@ A small photo printer to hold. Give it a prompt, by voice, by typing or from a t
 - **The queue:** the number on the printer shows how many pictures are left. Press it for the list, each picture with its prompt, how far it is and a button that takes it out. It opens by itself when a print fails.
 - **The prompt stays on the print,** above it. **Change prompt** in the print's menu opens it in a text box, and **Print again** prints the new one with the same workflow.
 - **Open folder, Open models** and **Open outputs,** in the printer's menu, show ComfyUI's folders in Files on the dashboard, if it is certain where they are.
+- While ComfyUI loads a model from this computer, the printer shows how far it is. ComfyUI doesn't say, so it goes by how much of the files has been read.
 - **Open web interface,** in the same menu, opens ComfyUI's own page in your browser, and starts ComfyUI first if it has to.
 
 ## Models

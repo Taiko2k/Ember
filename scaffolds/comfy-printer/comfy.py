@@ -69,6 +69,24 @@ class Job:
         self.missing_since = None
         self.sampling = False
         self.step = (None, "")           # the last progress while sampling
+        self.loads = {}                  # the bytes of the model files that each node loads
+        self.bytes_read = None           # says how much ComfyUI has read from the disk, if that is known
+        self.to_read = self.read_before = 0
+        self.loaded = 0.0
+
+    def load(self, ready):
+        """Models are loaded from now on, except those of the nodes that are `ready` already."""
+        self.to_read = sum(size for node, size in self.loads.items() if node not in ready)
+        self.read_before = self.bytes_read() if self.to_read and self.bytes_read else None
+
+    def loading(self):
+        """ComfyUI doesn't say how far it is with loading, so it goes by what it has read. If that is
+        nothing, the files are in memory, or it can't be told."""
+        read = self.bytes_read() if self.to_read and self.read_before is not None else None
+        if read is not None:
+            # Reading isn't quite all of it.
+            self.loaded = max(self.loaded, min(round((read - self.read_before) / self.to_read, 2), 0.99))
+        return self.loaded or None, "Loading the model"
 
 
 class Server:
@@ -271,6 +289,10 @@ class Server:
                         self._lose(error)
                         continue
                 next_look = time.monotonic() + (LOOK_LIVE if live else LOOK_ALONE)
+            with self.changed:
+                loading = [j for j in self.jobs.values() if j.to_read and not j.sampling]
+            for job in loading:
+                job.on_progress(*job.loading())
             wait = max(0.02, min(next_look - time.monotonic(), 0.5))
             if live is None:
                 time.sleep(wait)
@@ -307,7 +329,7 @@ class Server:
             if job.prompt_id in running:
                 job.missing_since = None
                 if not job.sampling:
-                    job.on_progress(None, "Loading the model")
+                    job.on_progress(*job.loading())
             elif job.prompt_id in waiting:
                 job.missing_since = None
                 ahead = len(running) + waiting.index(job.prompt_id)
@@ -365,6 +387,9 @@ class Server:
                 job.on_progress(*job.step)
         elif kind == "execution_start":
             job.on_progress(None, "Loading the model")
+        elif kind == "execution_cached":
+            ready = data.get("nodes")
+            job.load({str(n) for n in ready} if isinstance(ready, list) else set())
         elif kind == "execution_error":
             self._finish(job, None, _node_error(data))
         elif kind == "execution_interrupted":

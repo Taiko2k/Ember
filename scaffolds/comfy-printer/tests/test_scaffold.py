@@ -22,6 +22,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 FOLDER = os.path.dirname(HERE)
 sys.path[:0] = [HERE, FOLDER]
 
+import comfy
 import install
 import models
 import workflow
@@ -469,6 +470,41 @@ class Models(Case):
         self.assertEqual((fast.steps, fast.cfg, fast.size), (4, 1.0, 1024))
         self.assertEqual(workflow.file_stem("../..\0/:*"), "Picture")
         self.assertLessEqual(len(workflow.file_stem("雪" * 500).encode()), 180)
+
+
+class Loading(Case):
+    def test_how_far_it_is(self):
+        said, read = [], [500]
+        job = comfy.Job(lambda *step: said.append(step), None)
+        job.loads, job.bytes_read = {"1": 600, "2": 400, "3": 5000}, lambda: read[0]
+        server = comfy.Server("127.0.0.1:1")
+        server.jobs[job.prompt_id] = job
+
+        def hear(kind, **data):
+            server._hear(json.dumps({"type": kind, "data": {"prompt_id": job.prompt_id, **data}}))
+        hear("execution_start")
+        self.assertEqual(said[-1], (None, "Loading the model"))
+        hear("execution_cached", nodes=["3", "8"])        # that one is loaded already
+        self.assertEqual(job.loading()[0], None)
+        for more, fraction in ((250, 0.25), (650, 0.65), (640, 0.65), (3000, 0.99)):
+            read[0] = 500 + more
+            self.assertEqual(job.loading(), (fraction, "Loading the model"))
+        # Nothing to load, or nobody who can tell.
+        hear("execution_cached", nodes=["1", "2", "3"])
+        self.assertEqual(job.to_read, 0)
+        other = comfy.Job(None, None)
+        other.loads = {"1": 5}
+        other.load(set())
+        self.assertEqual(other.loading(), (None, "Loading the model"))
+        other.bytes_read = lambda: None                   # the program has ended
+        other.load(set())
+        self.assertEqual(other.loading(), (None, "Loading the model"))
+
+    def test_who_is_asked(self):
+        with socket.create_server(("127.0.0.1", 0)) as sock:
+            self.assertEqual(list(install.listeners(sock.getsockname()[1])), [str(os.getpid())])
+        self.assertGreaterEqual(install.bytes_read(os.getpid()), 0)
+        self.assertIsNone(install.bytes_read("nobody"))
 
 
 class Inputs(Case):
