@@ -769,6 +769,14 @@ fn run_inner(
                         }
                     }
                 }
+                Request::OverGame { on, reply } => reply.send(if rt.is_none() {
+                    env.set_mode(if on { EnvMode::OverGame } else { EnvMode::Home });
+                    modules.broadcast(Topic::Overlay, Event::OverGame(on));
+                    log::info!("[dev] over a game: {on}");
+                    Ok(())
+                } else {
+                    Err("needs --headless".into())
+                }),
                 Request::Pads { name, reply } => {
                     fake_pads = crate::legend::Pad::named(&name);
                     reply.send(if fake_pads.is_some() || name.is_empty() { Ok(()) } else { Err(format!("unknown controllers {name}")) });

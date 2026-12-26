@@ -12,6 +12,7 @@
 //!   halcyonctl aim TARGET       SetAim (--fake-aim): dock:X,Y | win:N,X,Y | default
 //!   halcyonctl voice ACTION [ARG]  dictate-start|dictate-stop|agent-start|agent-stop|cancel|stop|select AGENT|say TEXT|phrase TEXT|approve [ID]|deny [ID]|state
 //!   halcyonctl pads [NAME]      Controllers that the control legend shows: index | touch | generic | simple | steamvr:TYPE; none = the real ones
+//!   halcyonctl over-game on|off  As if a game were in front (--headless only)
 //!   halcyonctl click [BUTTON]   Click (--fake-aim): left (default) | right
 
 use anyhow::{Context, Result, bail};
@@ -70,13 +71,21 @@ fn run() -> Result<()> {
             let name = args.get(1).map(String::as_str).unwrap_or("");
             proxy.call_method("Pads", &(name,)).context("Pads")?;
         }
+        Some("over-game") => {
+            let on = match args.get(1).map(String::as_str) {
+                Some("on") => true,
+                Some("off") => false,
+                _ => bail!("over-game on|off"),
+            };
+            proxy.call_method("OverGame", &(on,)).context("OverGame")?;
+        }
         Some("voice") => {
             let a = args.get(1).context("voice ACTION [ARG]")?;
             let arg = args.get(2..).map(|r| r.join(" ")).unwrap_or_default();
             let r: String = proxy.call("Voice", &(a.as_str(), arg.as_str())).context("Voice")?;
             println!("{r}");
         }
-        _ => bail!("usage: halcyonctl voice ACTION [ARG] |  halcyonctl capture [DIR] | screenshot | reload | list | toggle | stats | context | snapshot [LABEL] | get-snapshot [ID] | aim TARGET | pads [NAME] | click [left|right]"),
+        _ => bail!("usage: halcyonctl voice ACTION [ARG] |  halcyonctl capture [DIR] | screenshot | reload | list | toggle | stats | context | snapshot [LABEL] | get-snapshot [ID] | aim TARGET | pads [NAME] | over-game on|off | click [left|right]"),
     }
     Ok(())
 }
