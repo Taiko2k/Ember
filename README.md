@@ -4,6 +4,8 @@ Welcome to Halcyon, a VR dashboard overlay.
 
 Halcyon acts as a shell and window manager to use your computer in VR. It works on Linux (GNOME or KDE Plasma) with Monado (OpenXR) or SteamVR (OpenVR).
 
+Window management is achieved via a bridge extension to your GNOME or KDE desktop.
+
 ![Halcyon’s dashboard in Aurora with Files open in dark mode showing sample folders and files](data/branding/halcyon-xr-files.webp)
 
 ## Features
