@@ -23,8 +23,8 @@ Halcyon acts as a shell and window manager to use your computer in VR. It works 
 - GNOME Shell 49–51, or KDE Plasma 6.8 or newer
 - [Monado](https://monado.freedesktop.org/) (for example through Envision) or SteamVR
 - Rust with the WASM target: `rustup target add wasm32-unknown-unknown`
-- For voice (optional): ROCm on AMD, or otherwise `cmake`, `clang`, `glslc` and the Vulkan headers
-- A GPU with lots of VRAM (For AI stuff only)
+- For dictation (optional): ROCm on AMD, or otherwise `cmake`, `clang`, `glslc` and the Vulkan headers
+- For local LLM (optional): Ollama and a GPU with lots of VRAM
 
 ## Build
 
