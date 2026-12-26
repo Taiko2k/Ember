@@ -54,7 +54,7 @@
           }
         },
         {
-          "path": "/user/hand/left/input/menu",
+          "path": "/user/hand/left/input/application_menu",
           "mode": "button",
           "inputs": {
             "click": {
@@ -90,7 +90,7 @@
           }
         },
         {
-          "path": "/user/hand/right/input/menu",
+          "path": "/user/hand/right/input/application_menu",
           "mode": "button",
           "inputs": {
             "click": {

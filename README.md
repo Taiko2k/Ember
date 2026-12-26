@@ -97,7 +97,7 @@ Point at a browser window while you ask any agent, and it gets the page's addres
  - For floating objects you want to dismiss, aim pointer and press **Y**
 
 
-On SteamVR, click the right thumbstick to show or hide the dashboard (Index controllers; [others use a menu button](crates/halcyon-host/README.md#steamvr-openvr-overlay)). Moving the playspace isn't available there.
+On SteamVR, click the right thumbstick to show or hide the dashboard (Index and Touch controllers; [others use a menu button](crates/halcyon-host/README.md#steamvr-openvr-overlay)). Moving the playspace isn't available there.
 
 
 ### Comfy printer

@@ -914,7 +914,8 @@ fn run_inner(
                     RtEvent::Running(on) => running = on,
                     RtEvent::Focused(on) => focused = on,
                     RtEvent::Exit => break 'main,
-                    RtEvent::Toggle(source) => if !visible { toggles.push(source); },
+                    // SteamVR's dashboard tab opens it, or brings it back to where the user is now.
+                    RtEvent::Toggle(source) => if visible { place_pending = true } else { toggles.push(source) },
                     RtEvent::OverGame(over) => {
                         env.set_mode(if over { EnvMode::OverGame } else { EnvMode::Home });
                         modules.broadcast(Topic::Overlay, Event::OverGame(over));

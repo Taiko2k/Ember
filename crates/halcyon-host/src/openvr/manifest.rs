@@ -159,16 +159,27 @@ mod tests {
                     outputs.push(x["output"].as_str().unwrap());
                 }
             }
+            // What SteamVR's own profiles call them. It ignores any other name without a word.
+            let known: &[&str] = match v["controller_type"].as_str().unwrap() {
+                "knuckles" => &["trigger", "grip", "thumbstick", "a", "b"],
+                "oculus_touch" => &["trigger", "grip", "joystick", "a", "b", "x", "y"],
+                "vive_controller" => &["trigger", "grip", "trackpad", "application_menu"],
+                "holographic_controller" => &["trigger", "grip", "joystick", "application_menu"],
+                _ => &["trigger", "grip", "joystick", "menu"],
+            };
             for source in b["sources"].as_array().unwrap() {
+                let name = source["path"].as_str().unwrap().rsplit('/').next().unwrap();
+                assert!(known.contains(&name), "{file}: {name}");
                 for x in source["inputs"].as_object().unwrap().values() {
                     let output = x["output"].as_str().unwrap();
                     if output == "/actions/halcyon/in/toggle" {
                         let (hand, input) = match v["controller_type"].as_str().unwrap() {
-                            "knuckles" => ("right", "joystick"),
-                            "vive_controller" => ("left", "application_menu"),
-                            "oculus_touch" | "holographic_controller" | "generic" => {
-                                ("left", "menu")
+                            "knuckles" => ("right", "thumbstick"),
+                            "oculus_touch" => ("right", "joystick"),
+                            "vive_controller" | "holographic_controller" => {
+                                ("left", "application_menu")
                             }
+                            "generic" => ("left", "menu"),
                             _ => panic!("unexpected controller"),
                         };
                         assert_eq!(source["path"], format!("/user/hand/{hand}/input/{input}"));

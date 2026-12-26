@@ -121,7 +121,7 @@ impl Pad {
                 (Bound::Simple, _) => Part::Menu,
                 (Bound::OpenXr { menu }, _) => menu.then_some(Part::Menu)?,
                 // A click of the stick.
-                (Bound::SteamVr, Model::Index) => (hand == RIGHT).then_some(Part::Stick)?,
+                (Bound::SteamVr, Model::Index | Model::Touch) => (hand == RIGHT).then_some(Part::Stick)?,
                 (Bound::SteamVr, _) => (hand != RIGHT).then_some(Part::Menu)?,
             },
         };
@@ -274,7 +274,7 @@ mod tests {
                 let part = match path.nth(1).unwrap() {
                     "trigger" => Part::Trigger,
                     "grip" => Part::Grip,
-                    "joystick" | "trackpad" => Part::Stick,
+                    "joystick" | "thumbstick" | "trackpad" => Part::Stick,
                     "a" | "x" => Part::Low,
                     "b" | "y" => Part::High,
                     "menu" | "application_menu" => Part::Menu,

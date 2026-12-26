@@ -24,6 +24,8 @@ Set `HALCYON_OPENVR_LIB` if the system loader and standard Steam directories
 cannot find `libopenvr_api.so`. The client needs the interfaces listed in the
 [checked-in bindings](../halcyon-openvr-sys/README.md).
 
+Halcyon opens in front of you, wherever you are by then. If it is already open, its dashboard tab brings it there.
+
 Halcyon starts hidden on SteamVR. Select its dashboard tab and dismiss the SteamVR
 dashboard, press Enter in the host terminal, or run `target/host/release/halcyonctl toggle`.
 The system button stays with SteamVR. Rebind **Toggle Halcyon** in SteamVR Input
@@ -32,8 +34,7 @@ takes a screenshot when the shortcut is enabled and Halcyon is visible.
 
 | Controller | Toggle |
 | --- | --- |
-| Index | Right thumbstick click |
-| Touch | Left menu |
+| Index, Touch | Right thumbstick click |
 | Vive wand | Left application menu |
 | Windows Mixed Reality | Left menu |
 

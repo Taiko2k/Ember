@@ -81,15 +81,6 @@
           }
         },
         {
-          "path": "/user/hand/left/input/menu",
-          "mode": "button",
-          "inputs": {
-            "click": {
-              "output": "/actions/halcyon/in/toggle"
-            }
-          }
-        },
-        {
           "path": "/user/hand/right/input/trigger",
           "mode": "trigger",
           "inputs": {
@@ -113,6 +104,9 @@
           "inputs": {
             "position": {
               "output": "/actions/halcyon/in/stick"
+            },
+            "click": {
+              "output": "/actions/halcyon/in/toggle"
             }
           }
         },
