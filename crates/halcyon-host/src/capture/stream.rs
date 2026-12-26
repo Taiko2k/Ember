@@ -242,6 +242,8 @@ enum Cmd {
     /// Done with this buffer: requeue it (if it still exists).
     Release { pwb: usize, serial: u64 },
     Dashboard(DashboardUpdate),
+    /// Whether the desktop is to send frames.
+    Active(bool),
     Quit,
 }
 
@@ -334,6 +336,11 @@ impl Capture {
 
     pub fn release(&self, f: &Frame) {
         let _ = self.cmd.send(Cmd::Release { pwb: f.pwb, serial: f.serial });
+    }
+
+    /// Without frames the stream stays connected, and so does the monitor that it keeps.
+    pub fn set_active(&self, on: bool) {
+        let _ = self.cmd.send(Cmd::Active(on));
     }
 
     pub fn stop(&mut self) {
@@ -497,6 +504,11 @@ fn run(
         }
         Cmd::Dashboard(DashboardUpdate::TileReady { size, job }) => {
             st_cmd.borrow_mut().tile_frames.insert(job, (size, Instant::now()));
+        }
+        Cmd::Active(on) => {
+            if let Err(e) = stream_cmd.set_active(on) {
+                log::warn!("stream {node_id}: {} failed: {e}", if on { "resuming" } else { "pausing" });
+            }
         }
         Cmd::Quit => ml.quit(),
     });

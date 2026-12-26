@@ -132,6 +132,7 @@ pub(super) struct Shared {
     sky_sampler: vk::Sampler,
 }
 
+#[derive(Clone)]
 pub(super) struct Build {
     pub(super) generation: Arc<()>,
     sources: Sources,
@@ -142,10 +143,72 @@ pub(super) struct Build {
     pub(super) grid_pipe: Arc<DrawPipeline>,
 }
 
+#[derive(Clone)]
 pub(super) struct Look {
     pub(super) params: Params,
+    /// None while its memory is freed.
+    pub(super) baked: Option<Baked>,
+}
+
+#[derive(Clone)]
+pub(super) struct Baked {
     pub(super) bindings: Arc<DrawBindings>,
     pub(super) sky: Arc<Image>,
+}
+
+impl Build {
+    pub(super) fn looks(&self) -> impl Iterator<Item = &Look> {
+        std::iter::once(&self.primary).chain(&self.afterglow)
+    }
+
+    /// The same without the skies.
+    pub(super) fn bare(&self) -> Self {
+        let mut b = Self { generation: Arc::new(()), ..self.clone() };
+        b.primary.baked = None;
+        if let Some(l) = &mut b.afterglow {
+            l.baked = None;
+        }
+        b
+    }
+}
+
+/// A sky that is baked again, a part per frame.
+pub(super) struct Rebake {
+    /// The build that it is for.
+    base: Arc<()>,
+    dusk: bool,
+    baker: bake::Baker,
+}
+
+impl Rebake {
+    /// The sky that is seen comes first. None if all are there.
+    pub(super) fn start(shared: &Shared, gpu: &Gpu, build: &Build, seen_dusk: bool) -> Result<Option<Self>, String> {
+        let look = |dusk: bool| if dusk { build.afterglow.as_ref() } else { Some(&build.primary) };
+        let Some((dusk, look)) = [seen_dusk, !seen_dusk].into_iter().find_map(|d| look(d).filter(|l| l.baked.is_none()).map(|l| (d, l))) else { return Ok(None) };
+        let baker = shared.sky_baker(gpu, &build.compiled, &look.params.sky)?;
+        Ok(Some(Self { base: build.generation.clone(), dusk, baker }))
+    }
+
+    pub(super) fn is_for(&self, build: &Build) -> bool {
+        Arc::ptr_eq(&self.base, &build.generation)
+    }
+
+    pub(super) fn step(&mut self, gpu: &Gpu, texels: u32) -> Result<bool, String> {
+        self.baker.step(gpu, texels)
+    }
+
+    /// The build with this sky.
+    pub(super) fn finish(self, shared: &Shared, gpu: &Gpu, build: &Build) -> Result<Build, String> {
+        let mut b = Build { generation: Arc::new(()), ..build.clone() };
+        let look = if self.dusk { b.afterglow.as_mut() } else { Some(&mut b.primary) };
+        if let Some(l) = look {
+            let (dm, ds) = dither_for(shared.cfg.color_format);
+            let sky = Arc::new(self.baker.into_image());
+            let bindings = Arc::new(DrawBindings::new(shared, gpu, &sky, &params::draw_gpu(&l.params.grid, dm, ds))?);
+            l.baked = Some(Baked { bindings, sky });
+        }
+        Ok(b)
+    }
 }
 
 impl Shared {
@@ -287,8 +350,9 @@ impl Shared {
         let (dm, ds) = dither_for(self.cfg.color_format);
         let same_shader = old.is_some_and(|b| same_bake_shader(b, SkyBake));
         let mut look = |params: Params, previous: Option<&Look>| -> Result<Look, String> {
-            let sky = match previous {
-                Some(prev) if same_shader && prev.params.sky == params.sky => prev.sky.clone(),
+            let kept = previous.and_then(|p| Some((p, p.baked.as_ref()?)));
+            let sky = match kept {
+                Some((prev, baked)) if same_shader && prev.params.sky == params.sky => baked.sky.clone(),
                 _ => {
                     let t = Instant::now();
                     let img = self.bake_sky(gpu, &compiled, &params.sky)
@@ -299,12 +363,12 @@ impl Shared {
                 }
             };
             let draw = params::draw_gpu(&params.grid, dm, ds);
-            let bindings = match previous {
-                Some(prev) if Arc::ptr_eq(&sky, &prev.sky)
-                    && draw.v == params::draw_gpu(&prev.params.grid, dm, ds).v => prev.bindings.clone(),
+            let bindings = match kept {
+                Some((prev, baked)) if Arc::ptr_eq(&sky, &baked.sky)
+                    && draw.v == params::draw_gpu(&prev.params.grid, dm, ds).v => baked.bindings.clone(),
                 _ => Arc::new(DrawBindings::new(self, gpu, &sky, &draw)?),
             };
-            Ok(Look { params, bindings, sky })
+            Ok(Look { params, baked: Some(Baked { bindings, sky }) })
         };
         let primary = look(params, old.map(|b| &b.primary))?;
         let afterglow = if self.cfg.prepare_afterglow {
@@ -385,6 +449,15 @@ impl Shared {
     }
 
     fn bake_sky(&self, gpu: &Gpu, c: &Compiled, p: &SkyParams) -> Result<Image, String> {
+        let mut baker = self.sky_baker(gpu, c, p)?;
+        // Let render submissions interleave with smaller stripes on a shared queue.
+        let stripe = if gpu.shares_queue() { 1 << 18 } else { 4 << 20 };
+        while !baker.step(gpu, stripe)? {}
+        Ok(baker.into_image())
+    }
+
+    /// With the largest image that there is memory for.
+    fn sky_baker(&self, gpu: &Gpu, c: &Compiled, p: &SkyParams) -> Result<bake::Baker, String> {
         let mut last = String::from("no usable size");
         for ext in self.sky_sizes(p.resolution) {
             let img = match gpu.create_image(
@@ -408,16 +481,7 @@ impl Shared {
                     std::mem::size_of_val(&gpu_params),
                 )
             };
-            let r = bake::render_fullscreen(
-                gpu,
-                c.get(ShaderId::FullscreenVert),
-                c.get(ShaderId::SkyBake),
-                bytes,
-                &img,
-            )
-            .and_then(|_| bake::finish_image(gpu, &img));
-            r?;
-            return Ok(img);
+            return bake::Baker::new(gpu, c.get(ShaderId::FullscreenVert), c.get(ShaderId::SkyBake), bytes, img);
         }
         Err(last)
     }

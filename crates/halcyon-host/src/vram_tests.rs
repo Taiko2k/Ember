@@ -186,3 +186,32 @@ fn waiting_ends_when_it_is_cancelled() {
         assert!(prints.join().unwrap());
     });
 }
+
+#[test]
+fn a_game_sends_away_what_is_not_in_use() {
+    let r = Rig::new();
+    drop(r.load(Who::Speech, 2));
+    drop(r.load(Who::Pictures, 6));
+    let thinks = r.load(Who::Agent, 9);
+    r.left();
+    r.vram.clear_idle();
+    // They are told on threads of their own.
+    let gone = |who: Who| {
+        let end = Instant::now() + Duration::from_secs(5);
+        while r.vram.held(who).is_some() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    gone(Who::Speech);
+    gone(Who::Pictures);
+    let mut left = r.left();
+    left.sort_by_key(|w| *w as usize);
+    assert_eq!(left, vec![Who::Speech, Who::Pictures]);
+    assert!(r.vram.held(Who::Agent).is_some(), "it is in use");
+    drop(thinks);
+    // Nothing is sent away twice, and there may be nothing at all.
+    r.vram.clear_idle();
+    r.vram.clear_idle();
+    gone(Who::Agent);
+    assert_eq!(r.left(), vec![Who::Agent]);
+}

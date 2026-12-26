@@ -213,22 +213,52 @@ fn main() -> Result<()> {
     ctx.destroy()
 }
 
+fn sky_of(env: &Env) -> Option<vk::Image> {
+    env.sky_image().map(|s| s.0)
+}
+
 fn test_hot_reload(ctx: &Ctx, env: &mut Env, dir: &Path) -> Result<()> {
     let target = ctx.target(128)?;
     let views = eye_views(0.0, 0.0, 100.0);
     let result = (|| {
         ctx.render(env, &target, &views, None)?;
         let before = ctx.read_layer0(&target)?;
-        let old_sky = env.sky_image().0;
+        let old_sky = sky_of(env);
         let primary = env.params().clone();
         anyhow::ensure!(env.set_afterglow(true));
-        anyhow::ensure!(env.params() == &primary.afterglow() && env.sky_image().0 != old_sky);
+        anyhow::ensure!(env.params() == &primary.afterglow() && sky_of(env) != old_sky);
         ctx.render(env, &target, &views, None)?;
         anyhow::ensure!(ctx.read_layer0(&target)? != before, "sky selection did not change the view");
         env.set_afterglow(false);
         ctx.render(env, &target, &views, None)?;
-        anyhow::ensure!(ctx.read_layer0(&target)? == before && env.sky_image().0 == old_sky);
+        anyhow::ensure!(ctx.read_layer0(&target)? == before && sky_of(env) == old_sky);
         println!("Afterglow switch and return to the original bake passed");
+
+        // Freed skies leave the view black, and come back the same, the seen one first.
+        env.free_skies(0);
+        unsafe { env.retire_completed(0) };
+        ctx.render(env, &target, &views, None)?;
+        anyhow::ensure!(!env.has_skies() && sky_of(env).is_none());
+        anyhow::ensure!(ctx.read_layer0(&target)?.iter().all(|b| *b == 0), "a freed sky is still drawn");
+        let (mut parts, mut seen, mut slowest) = (0, None, std::time::Duration::ZERO);
+        loop {
+            let t = std::time::Instant::now();
+            let done = env.rebake_skies(1 << 19).map_err(anyhow::Error::msg)?;
+            slowest = slowest.max(t.elapsed());
+            parts += 1;
+            if seen.is_none() && sky_of(env).is_some() {
+                seen = Some(parts);
+            }
+            if done {
+                break;
+            }
+        }
+        anyhow::ensure!(env.has_skies() && seen.is_some_and(|s| s < parts), "the seen sky was not first");
+        ctx.render(env, &target, &views, None)?;
+        anyhow::ensure!(ctx.read_layer0(&target)? == before, "the sky came back different");
+        println!("freed and rebaked in {parts} parts, the seen sky after {}, the slowest {:.1} ms", seen.unwrap(), slowest.as_secs_f64() * 1e3);
+        let old_sky = sky_of(env);
+
         let sky = dir.join("sky_bake.frag");
         std::fs::write(&sky, "#version 450\nvoid main() { this is not glsl }\n")?;
         let worker = unsafe { env.reload_worker(None, ctx.queue_lock.clone()) };
@@ -240,9 +270,9 @@ fn test_hot_reload(ctx: &Ctx, env: &mut Env, dir: &Path) -> Result<()> {
             bail!("expected a worker compile failure");
         };
         anyhow::ensure!(error.contains("sky_bake.frag"));
-        anyhow::ensure!(env.sky_image().0 == old_sky);
+        anyhow::ensure!(sky_of(env) == old_sky);
         anyhow::ensure!(env.poll_reload().transpose().is_err() && env.last_error().is_some());
-        anyhow::ensure!(env.sky_image().0 == old_sky);
+        anyhow::ensure!(sky_of(env) == old_sky);
 
         // Change the sky drastically. Keeping an invalid draw override on disk verifies
         // that a sky-only batch uses the last good draw stage from its snapshot.
@@ -288,13 +318,13 @@ fn test_hot_reload(ctx: &Ctx, env: &mut Env, dir: &Path) -> Result<()> {
         unsafe { env.retire_completed(serial) };
         let report = applied.map_err(anyhow::Error::msg)?;
         anyhow::ensure!(report.sky_bake.is_some());
-        anyhow::ensure!(env.sky_image().0 != old_sky);
+        anyhow::ensure!(sky_of(env) != old_sky);
         ctx.render(env, &target, &views, None)?;
         serial += 1;
         anyhow::ensure!(ctx.read_layer0(&target)? != before, "reloaded draw pixels did not change");
 
         // A grid-only parameter change replaces only the draw uniform.
-        let stable_sky = env.sky_image().0;
+        let stable_sky = sky_of(env);
         let floor_views = eye_views(0.0, -45.0, 100.0);
         ctx.render(env, &target, &floor_views, None)?;
         serial += 1;
@@ -317,7 +347,7 @@ fn test_hot_reload(ctx: &Ctx, env: &mut Env, dir: &Path) -> Result<()> {
         unsafe { env.retire_completed(serial) };
         anyhow::ensure!(report.sky_bake.is_none() && report.compile.is_zero());
         anyhow::ensure!(env.apply_reload(stale, serial).is_err());
-        anyhow::ensure!(env.params() == &params && env.sky_image().0 == stable_sky);
+        anyhow::ensure!(env.params() == &params && sky_of(env) == stable_sky);
         ctx.render(env, &target, &floor_views, None)?;
         serial += 1;
         anyhow::ensure!(ctx.read_layer0(&target)? != old_floor, "reloaded grid pixels did not change");
@@ -328,7 +358,7 @@ fn test_hot_reload(ctx: &Ctx, env: &mut Env, dir: &Path) -> Result<()> {
             .join().expect("reload thread panicked").map_err(anyhow::Error::msg)?;
         let report = env.apply_reload(job, serial).map_err(anyhow::Error::msg)?;
         unsafe { env.retire_completed(serial) };
-        anyhow::ensure!(report.sky_bake.is_none() && env.sky_image().0 == stable_sky);
+        anyhow::ensure!(report.sky_bake.is_none() && sky_of(env) == stable_sky);
 
         let file = dir.join("env-params.toml");
         std::fs::write(&file, "[grid]\nopacity_typo = 0.6\n")?;
@@ -725,7 +755,7 @@ fn compare_lighting(env: &Env) -> Result<()> {
     let t = std::time::Instant::now();
     let cpu = env.lighting_map(w, h);
     let cpu_ms = t.elapsed().as_secs_f64() * 1e3;
-    let sky_w = env.sky_image().3.width;
+    let sky_w = env.sky_image().context("no sky")?.3.width;
     let t = std::time::Instant::now();
     let (rw, rh, rgb) = env.read_sky(sky_w / w).map_err(|e| anyhow!(e))?;
     let read_ms = t.elapsed().as_secs_f64() * 1e3;

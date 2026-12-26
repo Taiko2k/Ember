@@ -152,6 +152,8 @@ pub struct Games {
     thread: Option<JoinHandle<()>>,
     sent: u64,
     last_json: String,
+    known: Vec<u32>,
+    began: bool,
 }
 
 impl Games {
@@ -167,7 +169,7 @@ impl Games {
         if thread.is_none() {
             log::error!("[games] could not start the poller thread");
         }
-        Games { shared, stop, thread, sent: 0, last_json: "[]".into() }
+        Games { shared, stop, thread, sent: 0, last_json: "[]".into(), known: Vec::new(), began: false }
     }
 
     /// The `Games` signal body when it changed since the last call.
@@ -177,8 +179,16 @@ impl Games {
             return None;
         }
         self.sent = s.generation;
+        let ids: Vec<u32> = s.sessions.iter().map(|g| g.id).collect();
+        self.began |= ids.iter().any(|id| !self.known.contains(id));
+        self.known = ids;
         self.last_json = serde_json::to_string(&s.sessions).unwrap_or_else(|_| "[]".into());
         Some(self.last_json.clone())
+    }
+
+    /// Whether a game has begun since the last call, as far as [`Games::poll_json`] has heard.
+    pub fn has_begun(&mut self) -> bool {
+        std::mem::take(&mut self.began)
     }
 
     /// The last body sent (for a reloaded module).
@@ -367,7 +377,7 @@ mod tests {
 
     #[test]
     fn quit_refuses_unknown_and_unreliable_sessions() {
-        let g = Games { shared: Arc::new(Mutex::new(Snapshot::default())), stop: Arc::new(AtomicBool::new(true)), thread: None, sent: 0, last_json: String::new() };
+        let g = Games { shared: Arc::new(Mutex::new(Snapshot::default())), stop: Arc::new(AtomicBool::new(true)), thread: None, sent: 0, last_json: String::new(), known: Vec::new(), began: false };
         assert!(g.quit("{}").is_err());
         assert!(g.quit(r#"{"id": 3}"#).unwrap_err().contains("no such"));
         {
@@ -383,6 +393,25 @@ mod tests {
         }
         assert!(g.quit(r#"{"id": 3}"#).unwrap_err().contains("refusing"));
         assert_eq!(terminate(i32::MAX), Err("quitting games is disabled in tests".into()));
+    }
+
+    #[test]
+    fn a_game_begins_once() {
+        let mut g = Games { shared: Arc::default(), stop: Arc::new(AtomicBool::new(true)), thread: None, sent: 0, last_json: String::new(), known: Vec::new(), began: false };
+        let mut now = |ids: &[u32], state: &'static str| {
+            {
+                let mut s = g.shared.lock().unwrap();
+                s.generation += 1;
+                s.sessions = ids.iter().map(|id| GameSession { id: *id, name: "Example".into(), state, app_id: None, icon: String::new(), icon_ok: false, quit: false }).collect();
+            }
+            g.poll_json();
+            g.has_begun()
+        };
+        assert!(now(&[7], "active"));
+        assert!(!now(&[7], "focused"), "it is the same one");
+        assert!(now(&[7, 9], "focused"));
+        assert!(!now(&[9], "focused") && !now(&[], "focused"));
+        assert!(now(&[7], "focused"), "started again");
     }
 
     #[test]

@@ -31,6 +31,7 @@ pub struct Feed {
     implicit_warned: bool,
     /// The copy changes in this frame.
     fresh: bool,
+    paused: bool,
 }
 
 /// A picture to draw a window from.
@@ -66,7 +67,7 @@ pub struct Pending {
 impl Feed {
     fn start(node: u32, size: Option<(u32, u32)>, modifiers: &Arc<Modifiers>, importer: &Importer) -> Result<Self> {
         let capture = Capture::start(node, size, modifiers.clone(), importer.opaque_fd_timeline_ok)?;
-        Ok(Self { capture, cache: Cache::new(), copy: None, room: (0.0, 0.0), implicit_warned: false, fresh: false })
+        Ok(Self { capture, cache: Cache::new(), copy: None, room: (0.0, 0.0), implicit_warned: false, fresh: false, paused: false })
     }
 
     /// Drops the imports of buffers that are gone; the error, if the stream failed.
@@ -173,6 +174,18 @@ impl Feeds {
             self.failed.insert(node);
         }
         errors
+    }
+
+    /// Whether the desktop may stop sending pictures, as nobody sees them. A stream without a picture
+    /// yet still gets its first. Call every frame.
+    pub fn rest(&mut self, on: bool) {
+        for f in std::iter::once(&mut self.monitor).chain(self.windows.values_mut()) {
+            let pause = on && f.copy.is_some();
+            if pause != f.paused {
+                f.paused = pause;
+                f.capture.set_active(!pause);
+            }
+        }
     }
 
     /// Takes the newest frame of every stream. Pass the result to `record`, wait for and signal

@@ -53,7 +53,7 @@ impl UiGfx {
     /// longitude) so the glass sees soft light, not stars. Call between frames (uses the queue).
     fn prepare_map(&mut self, vkc: &VkContext, env: &halcyon_env::Env, dusk: bool) -> Result<()> {
         let t = std::time::Instant::now();
-        let (sky, _, _, ext) = env.sky_image();
+        let (sky, _, _, ext) = env.sky_image().ok_or_else(|| anyhow!("the sky is freed"))?;
         let (w, h, rgb) = unsafe { downsample_sky(vkc, sky, ext) }?;
         let mut px: Vec<[f32; 4]> = rgb.chunks_exact(4).map(|c| [c[0], c[1], c[2], 1.0]).collect();
         blur(&mut px, w as usize, h as usize, 6);

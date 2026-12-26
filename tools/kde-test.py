@@ -328,7 +328,7 @@ def picture(name):
     for y in range(0, p.get_height(), 2):
         for x in range(0, p.get_width(), 2):
             r, g, b = data[y * stride + x * n:y * stride + x * n + 3]
-            for title, (cr, cg, cb) in {**COLOURS, "menu": (255, 255, 0), "dialog": (0, 0xC0, 0xC0)}.items():
+            for title, (cr, cg, cb) in {**COLOURS, "menu": (255, 255, 0), "olive": (0x80, 0x80, 0), "dialog": (0, 0xC0, 0xC0)}.items():
                 if abs(r - cr) < 14 and abs(g - cg) < 14 and abs(b - cb) < 14:
                     count[title] = count.get(title, 0) + 1
     return count
@@ -365,7 +365,7 @@ def click(title, fx, fy, button="left"):
 def input_part():
     before = desk()
     spawn("host", [BIN + "/halcyon-host", "--headless-bridge", "--fake-aim", "--no-voice", "--no-agent", "--size", "3840x2160",
-                   "--scale", "2.5"], cwd=ROOT, env=WAYLAND)
+                   "--scale", "2.5"], cwd=ROOT, env={**WAYLAND, "HALCYON_REST_AFTER": "2"})
     if not wait("the dashboard", 25, lambda: layout()["ready"]):
         return check("the host opens the dashboard", False)
     m = layout()["monitor"]
@@ -438,6 +438,23 @@ def input_part():
         time.sleep(0.8)
         got = click("Green", 0.5, 0.5)
         check(f"a window pinned {side} can be clicked", len(got) == 1 and got[0][0] == "Green", str(got))
+
+    print("-- hidden for a while")
+    received = lambda: json.loads(ctl("stats"))["stream_received"]  # noqa: E731
+    row("Red", "Green")
+    ctl("toggle")
+    paused = wait("the pause", 6, lambda: "the window streams pause" in open(TMP + "/host.log").read())
+    time.sleep(1.5)
+    n = received()
+    time.sleep(1.5)
+    check("the streams pause", paused and received() == n and layout()["ready"], f"{received() - n} frames")
+    apps["Green"].send_signal(signal.SIGUSR2)
+    time.sleep(0.5)
+    ctl("toggle")
+    time.sleep(1.5)
+    p = picture("back")
+    check("a window that changed meanwhile is shown as it is now", p.get("olive", 0) > 1000 and not p.get("Green"), str(p))
+    check("and the streams go on", received() > n + 30, f"{received() - n} frames")
 
     print("-- leaving")
     host = children[-1]

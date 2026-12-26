@@ -370,6 +370,23 @@ impl Vram {
         self.leave(&mut self.state(), who, Card::default());
     }
 
+    /// A game begins and wants the card: what isn't in use goes. Returns at once.
+    pub fn make_way(&self) {
+        let v = self.clone();
+        let _ = std::thread::Builder::new().name("vram-game".into()).spawn(move || v.clear_idle());
+    }
+
+    fn clear_idle(&self) {
+        let card = (self.0.read)().unwrap_or_default();
+        let mut s = self.state();
+        for w in ALL {
+            let p = &s.places[w as usize];
+            if p.idle().is_some() && !p.leaves() {
+                self.leave(&mut s, w, card);
+            }
+        }
+    }
+
     fn leave(&self, s: &mut State, who: Who, card: Card) {
         let p = &mut s.places[who as usize];
         let (Some(what), Some(free)) = (p.held.as_ref().map(|h| h.what.clone()), p.free.clone()) else { return };

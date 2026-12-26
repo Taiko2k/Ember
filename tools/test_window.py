@@ -2,7 +2,7 @@
 """A test window: one flat colour that a check can recognise, with a white bar that moves at 60 Hz.
 
 Usage: test_window.py TITLE RRGGBB [static]   (static: draws once; prints CLICK TITLE x y; a right click opens a yellow menu,
-SIGUSR1 opens and closes a cyan dialog)
+SIGUSR1 opens and closes a cyan dialog, SIGUSR2 makes it olive)
 """
 import signal
 import sys
@@ -25,10 +25,11 @@ class Fill(Gtk.Widget):
     """Drawn by the GPU, so that large windows still reach 60 Hz."""
 
     step = 0
+    colour = colour
 
     def do_snapshot(self, snapshot):
         w, h = self.get_width(), self.get_height()
-        snapshot.append_color(rgba(colour), Graphene.Rect().init(0, 0, w, h))
+        snapshot.append_color(rgba(self.colour), Graphene.Rect().init(0, 0, w, h))
         snapshot.append_color(rgba("ffffff"), Graphene.Rect().init(20 + self.step % 200, 10, 30, 10))
 
     def tick(self, *_):
@@ -43,6 +44,13 @@ def activate(app):
     window.set_child(fill)
     if "static" not in sys.argv:
         fill.add_tick_callback(fill.tick)
+
+    def olive():
+        fill.colour = "808000"
+        fill.queue_draw()
+        return True
+
+    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR2, olive)
     menu = Gtk.Popover(has_arrow=False)
     css = Gtk.CssProvider()
     css.load_from_string("popover > contents { background: #ffff00; padding: 0; }")

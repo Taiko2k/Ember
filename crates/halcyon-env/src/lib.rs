@@ -17,7 +17,7 @@ mod shaders;
 use ash::vk;
 use glam::{Mat4, Vec3};
 use gpu::Gpu;
-use reload::{Build, Shared};
+use reload::{Build, Rebake, Shared};
 use shaders::{ShaderId, Sources};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -111,6 +111,7 @@ pub struct Env {
     shared: Arc<Shared>,
     mode: EnvMode,
     afterglow: bool,
+    rebake: Option<Rebake>,
     mtimes: Vec<Option<SystemTime>>,
     last_error: Option<String>,
     last_report: ReloadReport,
@@ -166,7 +167,7 @@ impl Env {
             }
         };
         Ok(Self {
-            gpu, shared, active, retired: Vec::new(), mode: EnvMode::Home, afterglow: false, mtimes, last_error, last_report,
+            gpu, shared, active, retired: Vec::new(), mode: EnvMode::Home, afterglow: false, rebake: None, mtimes, last_error, last_report,
         })
     }
 
@@ -219,9 +220,48 @@ impl Env {
     }
 
     /// The baked equirect sky (layout SHADER_READ_ONLY_OPTIMAL), e.g. for a blurred lighting map.
-    pub fn sky_image(&self) -> (vk::Image, vk::ImageView, vk::Format, vk::Extent2D) {
-        let s = &self.look().sky;
-        (s.image, s.view, s.format, s.extent)
+    /// None while it is freed.
+    pub fn sky_image(&self) -> Option<(vk::Image, vk::ImageView, vk::Format, vk::Extent2D)> {
+        let s = &self.look().baked.as_ref()?.sky;
+        Some((s.image, s.view, s.format, s.extent))
+    }
+
+    /// Every sky is there.
+    pub fn has_skies(&self) -> bool {
+        self.active.looks().all(|l| l.baked.is_some())
+    }
+
+    /// No sky is there, nor on its way.
+    pub fn is_bare(&self) -> bool {
+        self.rebake.is_none() && self.active.looks().all(|l| l.baked.is_none())
+    }
+
+    /// Gives the memory of the skies back, such as during a game. Nothing is drawn until
+    /// [Env::rebake_skies] has made them again. `last_old_frame` as for [Env::apply_reload]; the
+    /// memory is free after [Env::retire_completed].
+    pub fn free_skies(&mut self, last_old_frame: u64) {
+        self.rebake = None;
+        if self.active.looks().any(|l| l.baked.is_some()) {
+            let bare = Arc::new(self.active.bare());
+            let old = std::mem::replace(&mut self.active, bare);
+            self.retired.push((last_old_frame, old));
+        }
+    }
+
+    /// Bakes about `texels` more of the freed skies on the render queue, and waits for them. The sky
+    /// that is selected comes first, and is drawn as soon as it is complete. True once all are there.
+    pub fn rebake_skies(&mut self, texels: u32) -> Result<bool, String> {
+        if self.rebake.as_ref().is_none_or(|r| !r.is_for(&self.active)) {
+            self.rebake = Rebake::start(&self.shared, &self.gpu, &self.active, self.afterglow)?;
+        }
+        let Some(mut r) = self.rebake.take() else { return Ok(true) };
+        if r.step(&self.gpu, texels)? {
+            // The outgoing build has no sky of its own, and shares the rest.
+            self.active = Arc::new(r.finish(&self.shared, &self.gpu, &self.active)?);
+        } else {
+            self.rebake = Some(r);
+        }
+        Ok(self.has_skies())
     }
 
     /// Re-read the shader files and the params file, recompile, and re-bake what changed.
@@ -296,11 +336,13 @@ impl Env {
     /// Record the sky and the floor grid. Call inside the caller's `cmd_begin_rendering` for the
     /// projection layer (view mask matching `view_count`, colour + depth attachments of the
     /// configured formats, depth cleared to "far"), before drawing any other 3D object.
-    /// Sets viewport/scissor to `extent`. Draws nothing in `EnvMode::OverGame`.
+    /// Sets viewport/scissor to `extent`. Draws nothing in `EnvMode::OverGame`, nor while the sky is
+    /// freed.
     pub fn record_draw(&self, cmd: vk::CommandBuffer, extent: vk::Extent2D, views: &[View]) {
         if self.mode == EnvMode::OverGame || views.is_empty() {
             return;
         }
+        let Some(baked) = &self.look().baked else { return };
         let v1 = views.get(1).unwrap_or(&views[0]);
         let push = Push {
             view_proj: [views[0].view_proj.to_cols_array(), v1.view_proj.to_cols_array()],
@@ -314,7 +356,7 @@ impl Env {
                 &[vk::Viewport { x: 0.0, y: 0.0, width: extent.width as f32, height: extent.height as f32, min_depth: 0.0, max_depth: 1.0 }],
             );
             d.cmd_set_scissor(cmd, 0, &[vk::Rect2D { offset: vk::Offset2D::default(), extent }]);
-            d.cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::GRAPHICS, self.shared.pipe_layout, 0, &[self.look().bindings.set], &[]);
+            d.cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::GRAPHICS, self.shared.pipe_layout, 0, &[baked.bindings.set], &[]);
             d.cmd_push_constants(
                 cmd,
                 self.shared.pipe_layout,
@@ -332,7 +374,7 @@ impl Env {
     /// Read the baked sky back as linear RGB f32, box-downscaled by `factor` (dev tooling).
     /// Call on the frame thread with exclusive queue access and no outstanding workers.
     pub fn read_sky(&self, factor: u32) -> Result<(u32, u32, Vec<f32>), String> {
-        let sky = &self.look().sky;
+        let sky = &self.look().baked.as_ref().ok_or("the sky is freed")?.sky;
         let (w, h) = (sky.extent.width, sky.extent.height);
         let bpp = if sky.format == vk::Format::R16G16B16A16_SFLOAT { 8 } else { 4 };
         let buf = self.gpu.create_host_buffer((w * h * bpp) as u64, vk::BufferUsageFlags::TRANSFER_DST)?;

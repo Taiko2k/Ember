@@ -81,6 +81,13 @@ use crate::runtime::{FrameInfo, RtEvent, Runtime, RuntimeKind, select};
 
 pub static QUIT: AtomicBool = AtomicBool::new(false);
 
+/// Hidden for so long, the window streams pause. Before that, opening shows the present picture at once.
+const STREAMS_REST: Duration = Duration::from_secs(120);
+/// A game has been in front for so long when the skies are freed: some only show up for a moment.
+const SKY_LEAVES: Duration = Duration::from_secs(10);
+/// So much of a sky is baked per frame (about 3 ms on a fast card; a sky has 75 million).
+const SKY_TEXELS: u32 = 1 << 19;
+const SKY_RETRY: Duration = Duration::from_secs(10);
 /// The dimmed sky behind the dashboard: how dark, how long it takes to appear (s), its half
 /// size and how far behind the main window it stands (m).
 const BACKDROP_OPACITY: f32 = 0.5;
@@ -512,6 +519,16 @@ fn run_inner(
     let mut last_orb_json = String::new();
     let mut last_held_json = String::new();
     let mut stats = Stats::new(snapshot);
+    let mut hidden_since = Instant::now();
+    // Seconds for both, in tests.
+    let after = std::env::var("HALCYON_REST_AFTER").ok().and_then(|s| s.parse().ok()).map(Duration::from_secs);
+    let (streams_after, skies_after) = (after.unwrap_or(STREAMS_REST), after.unwrap_or(SKY_LEAVES));
+    let mut streams_rest = false;
+    let mut placed_gen = None;
+    // The desktop's layout, and which one it is.
+    let mut layout_seen = (None, Arc::new(serde_json::Value::Null));
+    let mut game_since: Option<Instant> = None;
+    let mut sky_retry = Instant::now();
     let mut visible = !steamvr;
     let mut running = rt.is_none();
     let mut focused = rt.is_none();
@@ -1074,6 +1091,35 @@ fn run_inner(
         }
         let over_game = env.mode() == EnvMode::OverGame;
 
+        // ---- hidden for a while: the desktop need not send pictures that nobody sees
+        if visible {
+            hidden_since = now_i;
+        }
+        let rest = now_i.duration_since(hidden_since) >= streams_after;
+        if rest != std::mem::replace(&mut streams_rest, rest) && stream_ctx.is_some() {
+            log::info!("[stream] {}", if rest { "hidden for a while: the window streams pause" } else { "shown again: the window streams go on" });
+        }
+
+        // ---- the skies take much graphics memory, which a game may want
+        if !over_game {
+            game_since = None;
+            if !env.has_skies() && now_i >= sky_retry {
+                match env.rebake_skies(SKY_TEXELS) {
+                    Ok(true) => log::info!("[env] the skies are back"),
+                    Ok(false) => {}
+                    Err(e) => {
+                        log::error!("[env] the sky is not back yet: {e}");
+                        sky_retry = now_i + SKY_RETRY;
+                    }
+                }
+            }
+        } else if !visible && now_i.duration_since(*game_since.get_or_insert(now_i)) >= skies_after && !env.is_bare() {
+            env.free_skies(frame_no - 1);
+            log::info!("[env] over a game: the skies leave the graphics card");
+        }
+        // Every frame is waited for.
+        unsafe { env.retire_completed(frame_no - 1) };
+
         // ---- anchor: centre the primary slot in front of the head at start / on show
         if place_pending {
             if let Some((hp, hr)) = head {
@@ -1103,6 +1149,14 @@ fn run_inner(
         if module_layout.is_none() && fallback_layout.0 != layout_gen {
             fallback_layout = (layout_gen, built_in_layout(link.as_ref(), args, logical));
         }
+        // The state of a bridge that connects anew counts from the start.
+        let layout_key = link.as_ref().map(|l| (Arc::as_ptr(l.state()) as usize, layout_gen));
+        let new_layout = layout_key != layout_seen.0;
+        if new_layout {
+            let json = link.as_ref().map(|l| l.state().layout.lock().unwrap().clone()).unwrap_or(serde_json::Value::Null);
+            layout_seen = (layout_key, Arc::new(json));
+        }
+        let layout_json = layout_seen.1.clone();
         // ---- staging: the extension's layout feeds the predictor; while a layout change is
         // predicted (or previewed) the windows are placed from the predicted layout (FEATURES 2.25).
         if let Some(l) = &link {
@@ -1128,7 +1182,10 @@ fn run_inner(
             last_mpp = Some(m);
         }
         let design_distance = if module_layout.is_some() { halcyon_layout::spec::ANCHOR_DISTANCE_DEFAULT } else { args.distance };
-        let staged_layout = stage.effective(now).map(|ext| {
+        // Nobody sees the windows over a game while hidden: they are only placed anew when the layout changes.
+        let idle = !visible && over_game && placed_gen == Some(layout_gen);
+        placed_gen = Some(layout_gen);
+        let staged_layout = stage.effective(now).filter(|_| !idle).map(|ext| {
             let settings = placement::settings_for_mpp(stage.base(), last_mpp);
             placement::layout_with(ext, design_distance, &settings, visible)
         });
@@ -1137,7 +1194,7 @@ fn run_inner(
             (None, Some((_, w))) => w,
             (None, None) => &fallback_layout.1,
         };
-        if staged_layout.is_none() {
+        if staged_layout.is_none() && !idle {
             if let Some(m) = placement::tile_mpp(win_layout) {
                 last_mpp = Some(m);
             }
@@ -1147,14 +1204,16 @@ fn run_inner(
         } else {
             0.0
         };
-        win_panels = placement::resolve_all(win_layout, &frames, window_curve, design_distance);
-        window_controls.apply_scales(&mut win_panels);
+        if !idle {
+            win_panels = placement::resolve_all(win_layout, &frames, window_curve, design_distance);
+            window_controls.apply_scales(&mut win_panels);
+        }
         // A built-in page covers the row without changing the extension's tiled windows.
         let page_open = dashboard_module.is_some_and(|module| [6, 20, 21, crate::files::browser::PANEL.0].into_iter().any(|id| {
             retained.panels.contains_key(&(module, halcyon_proto::PanelId(id)))
         }));
         // Only draw windows there is a picture of.
-        let stage_out = {
+        let stage_out = if idle { Default::default() } else {
             let has_frame = |k: &str| windows.has_frame(k);
             let captured = |p: &WinPanel| picture_of(p, &stage, stream_ctx.as_ref(), fake_stream.as_ref(), logical, false).is_some();
             let shown: std::collections::HashSet<String> = win_panels.iter().filter(|p| captured(p)).map(|p| p.key.clone()).collect();
@@ -1226,11 +1285,10 @@ fn run_inner(
         let occupied_panel = win_grab.occupied_slot().and_then(|r| slot_panel(OCCUPIED_SLOT_KEY, r));
         let main_panel = win_grab.main_slot().and_then(|r| slot_panel(MAIN_SLOT_KEY, r));
         let win_curved = win_layout.curved || win_panels.iter().any(|p| p.curve_radius > 0.0);
-        if let Some(l) = &link {
+        if link.is_some() && new_layout {
             // Window opens/closes for the context's recent interactions.
-            let lay = l.state().layout.lock().unwrap();
+            let lay = &layout_json;
             let ids: Vec<String> = lay["tiles"].as_array().into_iter().chain(lay["pinned"].as_array()).flatten().filter_map(|t| t["id"].as_str().map(String::from)).collect();
-            drop(lay);
             for id in ids.iter().filter(|i| !last_ids.contains(i)) {
                 ctx.interaction(now, "window_opened", serde_json::json!({ "id": id }));
             }
@@ -1313,7 +1371,6 @@ fn run_inner(
         let mut rays: [Option<(Vec3, Vec3)>; 2] = [None, None];
         let mut bhit: [Option<ButtonHit>; 2] = [None, None];
         let mut control_hit = [None; 2];
-        let layout_json = link.as_ref().map(|l| l.state().layout.lock().unwrap().clone()).unwrap_or(serde_json::Value::Null);
         files.open(windows_shown && layout_json["ready"].as_bool() == Some(true));
         resizer.update(now, shown_panels);
         let resize_preview = resizer.shown();
@@ -2683,6 +2740,10 @@ fn run_inner(
         if let Some(j) = games.as_mut().and_then(|g| g.poll_json()) {
             modules.broadcast(Topic::Bridge, Event::BusSignal { name: "Games".into(), body: j });
         }
+        if games.as_mut().is_some_and(|g| g.has_begun()) {
+            log::info!("[games] a game has begun: models that aren't in use leave the graphics card");
+            crate::vram::shared().make_way();
+        }
         let drawer = files.drawer();
         if drawer != last_drawer {
             last_drawer = drawer;
@@ -3050,7 +3111,10 @@ fn run_inner(
 
         // ---- new frames? (copied into our own images so a footprint change can refilter)
         let (copies, copy_waits, copy_signals) = match stream_ctx.as_mut() {
-            Some(s) => s.take_frames(&vkc)?,
+            Some(s) => {
+                s.rest(streams_rest);
+                s.take_frames(&vkc)?
+            }
             None => Default::default(),
         };
         if !copies.is_empty() {
@@ -3226,7 +3290,10 @@ fn run_inner(
 
         // ---- record
         let mut gpu_ms = None;
-        unsafe {
+        // Hidden over a game there is mostly nothing to do, and then nothing is sent.
+        let gpu_work = render || capture_now || !copies.is_empty() || fake_upload || !jobs.is_empty()
+            || sight_want.is_some() || !sight_jobs.is_empty() || mpanels.films.has_new();
+        if gpu_work { unsafe {
             device.begin_command_buffer(cmd, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT))?;
             device.cmd_reset_query_pool(cmd, query_pool, 0, TS_COUNT);
             device.cmd_write_timestamp2(cmd, vk::PipelineStageFlags2::TOP_OF_PIPE, query_pool, 0);
@@ -3383,7 +3450,7 @@ fn run_inner(
                     stats.w.lasers_ms.push(ms(2, 3));
                 }
             }
-        }
+        } }
         // ---- screenshot: one more small submission after the frame's own, the PNG off-thread
         if shot_now {
             let job = shot_job.take().unwrap();
@@ -3610,7 +3677,7 @@ fn run_inner(
                 c.dashboard_visible = visible;
                 c.env_mode = env_mode;
                 c.env_params = env_params;
-                c.layout = layout_json.clone();
+                c.layout = (*layout_json).clone();
                 c.modules = mods;
                 c.panels = panels;
                 c.dock_items = dock_items;

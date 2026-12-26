@@ -3,10 +3,10 @@
 (its own bus, settings and display; only PipeWire is shared) and halcyon-host --headless-bridge.
 Looks at the picture the host draws and at the clicks the windows get. About a minute.
 
-Two parts run at the same time, each in a GNOME of its own: `input` (pictures, clicks, menus, the
-overview) and `life` (raising, sizes, closing).
+Three parts run at the same time, each in a GNOME of its own: `input` (pictures, clicks, menus, the
+overview), `life` (raising, sizes, closing) and `hidden` (what goes on while a game is in front).
 
-Usage: tools/window-test.py [--keep] [input|life]    (build with tools/build-host.sh first)
+Usage: tools/window-test.py [--keep] [input|life|hidden]    (build with tools/build-host.sh first)
 """
 import atexit
 import json
@@ -24,7 +24,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN = os.path.join(ROOT, os.environ.get("CARGO_TARGET_DIR", "target/host"), "release")
 UUID = "halcyon@halcyon.local"
 KEEP = "--keep" in sys.argv
-PARTS = [a for a in sys.argv[1:] if a in ("input", "life")]
+PARTS = [a for a in sys.argv[1:] if a in ("input", "life", "hidden")]
 
 
 def outside(part):
@@ -50,7 +50,7 @@ def outside(part):
 
 if "TEST_TMP" not in os.environ:
     with ThreadPoolExecutor() as pool:
-        sys.exit(max(pool.map(outside, PARTS or ["input", "life"])))
+        sys.exit(max(pool.map(outside, PARTS or ["input", "life", "hidden"])))
 
 import gi  # noqa: E402
 
@@ -115,7 +115,7 @@ def picture(name):
     for y in range(0, p.get_height(), 2):
         for x in range(0, p.get_width(), 2):
             r, g, b = data[y * stride + x * n:y * stride + x * n + 3]
-            for title, (cr, cg, cb) in {**COLOURS, "menu": (255, 255, 0), "dialog": (0, 0xC0, 0xC0)}.items():
+            for title, (cr, cg, cb) in {**COLOURS, "menu": (255, 255, 0), "olive": (0x80, 0x80, 0), "dialog": (0, 0xC0, 0xC0)}.items():
                 if abs(r - cr) < 14 and abs(g - cg) < 14 and abs(b - cb) < 14:
                     count[title] = count.get(title, 0) + 1
     return count
@@ -170,6 +170,78 @@ def windows():
     return wait("the host's windows", 3, current) or json.loads(ctl("context"))["windows"]
 
 
+def cost(seconds=4):
+    """What the host does meanwhile: ms of CPU per second, and its own figures."""
+    pid = next(p for p in children if "halcyon-host" in p.args[0]).pid
+
+    def used():
+        return sum(int(open(f"/proc/{pid}/task/{t}/schedstat").read().split()[0]) for t in os.listdir(f"/proc/{pid}/task")) / 1e6
+
+    a, first = used(), json.loads(ctl("stats"))
+    time.sleep(seconds)
+    s = json.loads(ctl("stats"))
+    ms = (used() - a) / seconds
+    return {"process_ms_per_s": round(ms, 1), "frame_ms": round(s["cpu_ms"]["avg"], 3), "gpu_ms": round(s["gpu_ms"]["avg"], 4),
+            "frames": s["stream_received"] - first["stream_received"], "hidden": s["hidden_frames"]}
+
+
+def hidden(apps):
+    log = lambda text: text in open(f"{TMP}/host.log").read()  # noqa: E731
+    print("-- hidden over a game")
+    ctl("over-game", "on")
+    ctl("toggle")
+    wait("hidden", 6, lambda: not layout()["view_open"])
+    time.sleep(1)
+    c = cost(1)
+    print("   at first:", c)
+    check("the streams go on at first", c["frames"] > 0 and c["hidden"] > 0, str(c))
+    wait("the pause", 6, lambda: log("the window streams pause"))
+    time.sleep(1.5)
+    c = cost()
+    print("   later:", c)
+    check("later nothing comes and nothing is sent to the GPU", c["frames"] == 0 and c["gpu_ms"] == 0, str(c))
+    check("the skies have left", log("the skies leave the graphics card"))
+    check("the monitor stays", size_of(layout()) == [3840, 2160] and layout()["ready"] and len(layout()["tiles"]) == 3, str(size_of(layout())))
+
+    # What happens in the meantime is seen on return.
+    apps["Green"].send_signal(signal.SIGUSR2)
+    act("halcyon._sizes.set(win('Red'), {width: 1000, height: 600}); halcyon._retile()")
+    time.sleep(1)
+    ctl("toggle")
+    wait("shown", 6, lambda: layout()["view_open"])
+    time.sleep(1)
+    row("Red", "Green", "Blue")
+    p = picture("back")
+    check("a window that changed meanwhile is shown as it is now", p.get("olive", 0) > 1500 and not p.get("Green") and p.get("Red", 0) > 1500, str(p))
+    c = cost(1)
+    check("the streams go on", c["frames"] > 0, str(c))
+    got = click("Red", 0.5, 0.5)
+    check("and a click arrives", got and got[0][0] == "Red", str(got))
+
+    print("-- a window that comes while hidden")
+    ctl("toggle")
+    time.sleep(5)
+    act("halcyon._showWindow(win('Pink'), true)")
+    time.sleep(1.5)
+    c = cost(1)
+    check("the pause goes on", c["frames"] == 0, str(c))
+    ctl("toggle")
+    wait("Pink", 5, lambda: layout()["view_open"] and any(q["title"] == "Pink" for q in layout()["tiles"]))
+    time.sleep(1)
+    p = picture("pink")
+    check("it is there", p.get("Pink", 0) > 1500, str(p))
+
+    print("-- the game ends")
+    t = time.monotonic()
+    ctl("over-game", "off")
+    ok = wait("the skies", 10, lambda: log("the skies are back"))
+    check("the skies come back", ok, f"after {time.monotonic() - t:.1f} s")
+
+
+def size_of(l):  # noqa: E741
+    return [l["desired_width_px"], l["desired_height_px"]]
+
+
 def main():
     subprocess.run(["gsettings", "set", "org.gnome.shell", "enabled-extensions", f"['{UUID}']"])
     subprocess.run(["gsettings", "set", "org.gnome.shell", "welcome-dialog-last-shown-version", "99"])
@@ -193,7 +265,7 @@ def main():
     before = {t: shell(f"{rect}('{t}')") for t in COLOURS}
 
     spawn("host", [BIN + "/halcyon-host", "--headless-bridge", "--fake-aim", "--no-voice", "--no-agent", "--size", "3840x2160",
-                   "--scale", "2.5"], cwd=ROOT, env={**os.environ, "RUST_LOG": os.environ.get("RUST_LOG", "info")})
+                   "--scale", "2.5"], cwd=ROOT, env={**os.environ, "RUST_LOG": os.environ.get("RUST_LOG", "info"), "HALCYON_REST_AFTER": "3" if PARTS == ["hidden"] else "120"})
     if not wait("the dashboard monitor", 20, lambda: layout()["ready"]):
         return
     time.sleep(1.5)
@@ -216,7 +288,9 @@ def main():
     row("Red", "Green", "Blue")
     check("the monitor keeps its size", size() == [3840, 2160], str(size()))
 
-    if PARTS == ["input"]:
+    if PARTS == ["hidden"]:
+        hidden(apps)
+    elif PARTS == ["input"]:
         print("-- input")
         for title in ("Red", "Green", "Blue", "Red"):
             got = click(title, 0.5, 0.5)

@@ -28,7 +28,7 @@ env.set_mode(EnvMode::OverGame);  // another XR app in front: draws nothing (PLA
 env.record_draw(cmd, extent, &[View { view_proj, eye }, View { view_proj, eye }]);
 
 env.params();        // currently applied Params
-env.sky_image();     // baked equirect (GPU image)
+env.sky_image();     // baked equirect (GPU image), None while freed
 env.lighting_map(256, 128); // soft CPU equirect for the glass lighting map (~5 ms, no GPU)
 ```
 
@@ -48,6 +48,15 @@ any thread; a `sky_bake.frag` override is not reflected. `read_sky` stays for de
 `View::view_proj` maps the caller's stage space (y up, floor at `grid.floor_y`) to Vulkan clip
 space (y down, depth 0..1, or 1..0 with `reverse_z`); infinite far planes are fine. `eye` is the
 eye position in the same space (grid fade distance, sky ray origin).
+
+## Freeing the skies
+
+`free_skies(last_old_frame)` gives the memory of the skies back, such as while a game is in front.
+Until they are baked again the view is black: `record_draw` records nothing and `sky_image()` is
+`None`. `rebake_skies(texels)` bakes a part per call on the render queue and waits for it, so call
+it once per frame; the selected sky comes first and is drawn as soon as it is complete. At 2^19
+texels a frame a sky takes about 150 frames. The first call for a sky also creates its pipeline
+(about 30 ms).
 
 ## Frame-loop integration
 

@@ -107,6 +107,11 @@ impl Films {
         Ok(())
     }
 
+    /// Whether [`Self::record`] has anything to do.
+    pub fn has_new(&self) -> bool {
+        self.canvases.values().any(|c| c.chain.acquired.is_some())
+    }
+
     /// Copies the new frames. Outside of a render pass, before anything reads them.
     pub fn record(&mut self, d: &ash::Device, cmd: vk::CommandBuffer) {
         for c in self.canvases.values_mut().filter(|c| c.chain.acquired.is_some()) {
